@@ -11,10 +11,10 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -115,7 +115,7 @@ func (cli *CLI) adoptionSource(ctx context.Context, loaded config.Loaded) (strin
 // Only --adopt requests it, except that ordinary plain init also registers a
 // yard whose legacy record proves its earlier initialization.
 func (cli *CLI) prepareYardAdoption(ctx context.Context, execution *initExecution, request initArguments, ordinary bool) error {
-	runtime, ok := execution.platform.(reconcileruntime.Runtime)
+	runtime, ok := execution.platform.(setup.Platform)
 	if !ok {
 		if request.adopt {
 			return errors.New("yard adoption requires native local assessment")
@@ -125,34 +125,35 @@ func (cli *CLI) prepareYardAdoption(ctx context.Context, execution *initExecutio
 	if request.mode == initConfigs {
 		return nil
 	}
-	state, err := runtime.Incus.ReconcileState(ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName, runtime.SRVPool, runtime.SRVVolume, runtime.Yard.IncusBridge)
+	yard := execution.loaded.Context
+	state, err := runtime.ReconcileState(ctx)
 	if err != nil {
 		if request.adopt {
 			return fmt.Errorf("yard adoption needs read-only native access: %w", err)
 		}
 		return nil
 	}
-	record, recordErr := config.ReadOptionalFileSnapshot(runtime.Yard.Paths.ConfigHome, teardown.LegacyRecordPath(runtime.Yard))
+	record, recordErr := config.ReadOptionalFileSnapshot(yard.Paths.ConfigHome, teardown.LegacyRecordPath(yard))
 	mark := state.ProjectConfig["user.subyard.installation"]
 	if registered := !state.ProjectFound || mark == "1" || mark == domain.AdoptedInstallation; registered && (!request.adopt || cli.registeredInitMigrated) {
-		_, missing := os.Lstat(teardown.LegacyRecordPath(runtime.Yard))
+		_, missing := os.Lstat(teardown.LegacyRecordPath(yard))
 		execution.legacyLeftover = ordinary && !errors.Is(missing, os.ErrNotExist)
 		return nil
 	}
-	local := request.mode == initReconcile && request.profile == "" && execution.bootstrap == nil && runtime.Yard.AccessKind == domain.AccessLocal
+	local := request.mode == initReconcile && request.profile == "" && execution.bootstrap == nil && yard.AccessKind == domain.AccessLocal
 	if recordErr == nil && record.Exists {
-		recordErr = checkLegacyRecord(record, runtime.Yard, execution.hostID, state.Instance.Config["volatile.uuid"])
+		recordErr = checkLegacyRecord(record, yard, execution.hostID, state.Instance.Config["volatile.uuid"])
 	}
 	proven := recordErr == nil && record.Exists
 	if !request.adopt && (!proven || !ordinary || !local) {
-		reason := "existing project " + runtime.Yard.IncusProject + " is not registered to this installation"
+		reason := "existing project " + yard.IncusProject + " is not registered to this installation"
 		if proven {
-			return fmt.Errorf("%s; run yard -Y %s init first to register it", reason, runtime.Yard.YardName)
+			return fmt.Errorf("%s; run yard -Y %s init first to register it", reason, yard.YardName)
 		}
 		if recordErr != nil {
-			reason += "; its legacy record " + teardown.LegacyRecordPath(runtime.Yard) + " does not prove an earlier initialization: " + recordErr.Error()
+			reason += "; its legacy record " + teardown.LegacyRecordPath(yard) + " does not prove an earlier initialization: " + recordErr.Error()
 		}
-		return fmt.Errorf("%s; use yard -Y %s init --adopt to assess registration and initialization together", reason, runtime.Yard.YardName)
+		return fmt.Errorf("%s; use yard -Y %s init --adopt to assess registration and initialization together", reason, yard.YardName)
 	}
 	if !local {
 		return errors.New("yard adoption permits only local plain init; reset, configs and profile expansion are not authorized")
@@ -165,25 +166,25 @@ func (cli *CLI) prepareYardAdoption(ctx context.Context, execution *initExecutio
 		return err
 	}
 	_ = safefs.RepairPath(path, 0o077)
-	registration, err := config.ReadPersistentFileSnapshot(runtime.Yard.Paths.ConfigHome, path)
+	registration, err := config.ReadPersistentFileSnapshot(yard.Paths.ConfigHome, path)
 	if err != nil {
 		return fmt.Errorf("yard adoption cannot inspect the protected local yard registration: %w", err)
 	}
 	var implicitHost config.PersistentFileSnapshot
-	if !registration.Exists && runtime.Yard.YardName == "default" {
+	if !registration.Exists && yard.YardName == "default" {
 		// Published historical default init reads host config without creating a yard
 		// registration. Bind that genuine protected source and the yard's absence;
 		// an unsafe or unreadable explicit record must never select this fallback.
-		_ = safefs.RepairPath(filepath.Join(runtime.Yard.Paths.ConfigHome, "config.env"), 0o077)
-		implicitHost, err = config.ReadPersistentFileSnapshot(runtime.Yard.Paths.ConfigHome, filepath.Join(runtime.Yard.Paths.ConfigHome, "config.env"))
+		_ = safefs.RepairPath(filepath.Join(yard.Paths.ConfigHome, "config.env"), 0o077)
+		implicitHost, err = config.ReadPersistentFileSnapshot(yard.Paths.ConfigHome, filepath.Join(yard.Paths.ConfigHome, "config.env"))
 		if err != nil {
 			return fmt.Errorf("yard adoption cannot inspect the protected implicit-default host configuration: %w", err)
 		}
 		if !implicitHost.Exists {
-			return config.OwnerMetadataError(filepath.Join(runtime.Yard.Paths.ConfigHome, "config.env"), "implicit-default host configuration", "source is missing (observed metadata unavailable); required existing protected mode0600 host configuration", "", nil)
+			return config.OwnerMetadataError(filepath.Join(yard.Paths.ConfigHome, "config.env"), "implicit-default host configuration", "source is missing (observed metadata unavailable); required existing protected mode0600 host configuration", "", nil)
 		}
 		if mode := implicitHost.Identity.Mode & 0777; mode&0o077 != 0 {
-			return config.OwnerMetadataError(filepath.Join(runtime.Yard.Paths.ConfigHome, "config.env"), "implicit-default host configuration", fmt.Sprintf("requires existing private host configuration; observed mode=%04o, required no group or other access", mode), "", nil)
+			return config.OwnerMetadataError(filepath.Join(yard.Paths.ConfigHome, "config.env"), "implicit-default host configuration", fmt.Sprintf("requires existing private host configuration; observed mode=%04o, required no group or other access", mode), "", nil)
 		}
 	} else {
 		if !registration.Exists {
@@ -206,7 +207,7 @@ func (cli *CLI) prepareYardAdoption(ctx context.Context, execution *initExecutio
 			delete(persistedEnv, alias)
 		}
 	}
-	persisted, err := config.Load(config.LoadOptions{Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: runtime.Yard.Paths.OperatorHome, YardName: runtime.Yard.YardName, Environment: persistedEnv})
+	persisted, err := config.Load(config.LoadOptions{Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: yard.Paths.OperatorHome, YardName: yard.YardName, Environment: persistedEnv})
 	if err != nil {
 		return err
 	}
@@ -224,22 +225,22 @@ func (cli *CLI) prepareYardAdoption(ctx context.Context, execution *initExecutio
 	if err != nil {
 		return err
 	}
-	adoption, err := assessYardAdoption(ctx, runtime, source, proven)
+	adoption, err := assessYardAdoption(ctx, runtime, yard, source, proven)
 	if err != nil {
 		return err
 	}
-	hostBefore, err := config.ReadPersistentFileSnapshot(runtime.Yard.Paths.ConfigHome, configsync.HostIDPath(runtime.Yard.Paths.ConfigHome))
+	hostBefore, err := config.ReadPersistentFileSnapshot(yard.Paths.ConfigHome, configsync.HostIDPath(yard.Paths.ConfigHome))
 	if err != nil {
 		return fmt.Errorf("protected owner HostID inspection during yard adoption: %w", err)
 	}
 	if !hostBefore.Exists {
-		return config.OwnerMetadataError(configsync.HostIDPath(runtime.Yard.Paths.ConfigHome), "protected owner HostID", "source is missing during yard adoption", "observed HostID unavailable", nil)
+		return config.OwnerMetadataError(configsync.HostIDPath(yard.Paths.ConfigHome), "protected owner HostID", "source is missing during yard adoption", "observed HostID unavailable", nil)
 	}
 	if hostBefore.Identity.Mode&0o077 != 0 {
-		return config.OwnerMetadataError(configsync.HostIDPath(runtime.Yard.Paths.ConfigHome), "protected owner HostID", fmt.Sprintf("unsafe mode during yard adoption; observed mode=%04o, required no group or other access", hostBefore.Identity.Mode&0777), "", nil)
+		return config.OwnerMetadataError(configsync.HostIDPath(yard.Paths.ConfigHome), "protected owner HostID", fmt.Sprintf("unsafe mode during yard adoption; observed mode=%04o, required no group or other access", hostBefore.Identity.Mode&0777), "", nil)
 	}
 	if strings.TrimSpace(string(hostBefore.Content)) != execution.hostID {
-		return config.OwnerMetadataError(configsync.HostIDPath(runtime.Yard.Paths.ConfigHome), "protected owner HostID", "HostID changed during yard adoption", "", nil)
+		return config.OwnerMetadataError(configsync.HostIDPath(yard.Paths.ConfigHome), "protected owner HostID", "HostID changed during yard adoption", "", nil)
 	}
 	adoption.hostBefore = hostBefore
 	adoption.registrationPath = path
@@ -249,9 +250,8 @@ func (cli *CLI) prepareYardAdoption(ctx context.Context, execution *initExecutio
 	return nil
 }
 
-func assessYardAdoption(ctx context.Context, runtime reconcileruntime.Runtime, source string, initProven bool) (*initYardAdoption, error) {
-	runtime.InitProven = initProven
-	state, resources, metadata, projectBefore, err := runtime.InspectYardAdoption(ctx)
+func assessYardAdoption(ctx context.Context, runtime setup.Platform, yard domain.Context, source string, initProven bool) (*initYardAdoption, error) {
+	state, resources, metadata, projectBefore, err := runtime.InspectYardAdoption(ctx, initProven)
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +259,7 @@ func assessYardAdoption(ctx context.Context, runtime reconcileruntime.Runtime, s
 	if err != nil {
 		return nil, err
 	}
-	epoch, err := uninstall.ReadOwnerEpoch(runtime.Yard.Paths.DataHome)
+	epoch, err := uninstall.ReadOwnerEpoch(yard.Paths.DataHome)
 	if err != nil {
 		return nil, err
 	}
@@ -297,11 +297,11 @@ func (adoption *initYardAdoption) check(ctx context.Context, cli *CLI, execution
 	if source != adoption.source {
 		return fmt.Errorf("%w: yard adoption sealed source binding changed", domain.ErrPlanStale)
 	}
-	runtime, ok := execution.platform.(reconcileruntime.Runtime)
+	runtime, ok := execution.platform.(setup.Platform)
 	if !ok {
 		return domain.ErrPlanStale
 	}
-	actual, err := assessYardAdoption(ctx, runtime, source, adoption.initProven)
+	actual, err := assessYardAdoption(ctx, runtime, execution.loaded.Context, source, adoption.initProven)
 	if err != nil {
 		return fmt.Errorf("%w: inspect yard adoption assessment: %w", domain.ErrPlanStale, err)
 	}
@@ -312,18 +312,18 @@ func (adoption *initYardAdoption) check(ctx context.Context, cli *CLI, execution
 }
 
 func (adoption *initYardAdoption) apply(ctx context.Context, cli *CLI, execution *initExecution) error {
-	runtime := execution.platform.(reconcileruntime.Runtime)
-	writer, ok := runtime.Incus.(ports.ProjectAdopter)
+	runtime := execution.platform.(setup.Platform)
+	writer, ok := runtime.Instances().(ports.ProjectAdopter)
 	if !ok {
 		return errors.New("native atomic project adoption is unavailable")
 	}
 	if err := adoption.check(ctx, cli, execution); err != nil {
 		return err
 	}
-	if err := writer.AdoptProject(ctx, runtime.Yard.IncusProject, adoption.projectBefore, adoption.metadata); err != nil {
+	if err := writer.AdoptProject(ctx, execution.loaded.Context.IncusProject, adoption.projectBefore, adoption.metadata); err != nil {
 		return err
 	}
-	_, _, metadata, current, err := runtime.InspectYardAdoption(ctx)
+	_, _, metadata, current, err := runtime.InspectYardAdoption(ctx, false)
 	if err != nil {
 		return fmt.Errorf("verify yard adoption: %w", err)
 	}
@@ -336,7 +336,7 @@ func (adoption *initYardAdoption) apply(ctx context.Context, cli *CLI, execution
 		return fmt.Errorf("%w: adopted identity changed", domain.ErrPlanStale)
 	}
 	adoption.published = true
-	return teardown.RetireLegacyRecord(runtime.Yard)
+	return teardown.RetireLegacyRecord(execution.loaded.Context)
 }
 
 func (adoption *initYardAdoption) binding() string {

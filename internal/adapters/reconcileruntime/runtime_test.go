@@ -21,6 +21,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/incusclient"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerpublication"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -1706,32 +1707,32 @@ func TestIncusProbeReconcilesNestedBridgeFilter(t *testing.T) {
 	runtime, incus := ownedNestedBridge(t)
 	config := incus.Reconcile.HostBridgeConfig
 	assertStage(t, runtime, "incus", false, "owned nested bridge with the filter on is converted")
-	assertBridgeConversion(t, runtime, BridgeConversionNeeded, "owned bridge")
+	assertBridgeConversion(t, runtime, setup.BridgeConversionNeeded, "owned bridge")
 	incus.Err = errors.New("Incus is unreachable")
-	assertBridgeConversion(t, runtime, BridgeConversionPossible, "unreadable nested bridge")
+	assertBridgeConversion(t, runtime, setup.BridgeConversionPossible, "unreadable nested bridge")
 	incus.Err = nil
 	config["ipv4.firewall"] = "OFF"
 	incus.Reconcile.HostNetworkStatus = "Unavailable"
 	assertStage(t, runtime, "incus", false, "nested bridge is still waiting for Incus to start it")
 	incus.Reconcile.HostNetworkStatus = "Created"
 	assertStage(t, runtime, "incus", true, "nested bridge is usable without the filter")
-	assertBridgeConversion(t, runtime, BridgeConversionNone, "converted bridge")
+	assertBridgeConversion(t, runtime, setup.BridgeConversionNone, "converted bridge")
 
 	// A bridge from before the ownership markers, or another installation's,
 	// is not drift while Incus reports it usable.
 	delete(config, "ipv4.firewall")
 	delete(config, "user.subyard.data_home")
 	assertStage(t, runtime, "incus", true, "working unmarked bridge with the filter on")
-	assertBridgeConversion(t, runtime, BridgeConversionNone, "unmarked bridge")
+	assertBridgeConversion(t, runtime, setup.BridgeConversionNone, "unmarked bridge")
 	incus.Reconcile.HostNetworkStatus = "Unavailable"
 	assertStage(t, runtime, "incus", false, "unusable unmarked bridge stays pending for the preflight refusal")
 
 	writeUIDMap(t, runtime.ProcRoot, identityUIDMap)
 	assertStage(t, runtime, "incus", true, "initial namespace can run the standard filter")
-	assertBridgeConversion(t, runtime, BridgeConversionNone, "initial-namespace")
+	assertBridgeConversion(t, runtime, setup.BridgeConversionNone, "initial-namespace")
 }
 
-func assertBridgeConversion(t *testing.T, runtime Runtime, want BridgeConversion, label string) {
+func assertBridgeConversion(t *testing.T, runtime Runtime, want setup.BridgeConversion, label string) {
 	t.Helper()
 	if got, err := runtime.BridgeFirewallConversion(context.Background()); err != nil || got != want {
 		t.Fatalf("%s: conversion = %v, %v; want %v", label, got, err, want)

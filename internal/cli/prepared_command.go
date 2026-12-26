@@ -21,6 +21,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/remotecontrol"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -199,7 +200,7 @@ type preparedCommand struct {
 	assess           commandAssessment
 	refresh          commandAssessment
 	initExecution    *initExecution
-	identityHookPlan *reconcileruntime.ProjectHookPlan
+	identityHookPlan setup.HookPlan
 	initFacts        string
 	steps            func() []domain.OperationStep
 	stepsComplete    bool
@@ -772,10 +773,10 @@ func (prepared *preparedCommand) prepareOrdinaryInit(ctx context.Context, bootst
 	}
 	prepared.exactState = appoperation.StateDigest(struct {
 		Baseline *initIntegrationBaseline
-		Adoption reconcileruntime.IntegrationPlan
+		Adoption string
 		Inputs   string
 		Captured string
-	}{execution.integrationBaseline, execution.integrationAdoption, execution.inputBaseline.binding(), execution.stateBinding()})
+	}{execution.integrationBaseline, execution.integrationAdoption.Binding, execution.inputBaseline.binding(), execution.stateBinding()})
 	prepared.steps = execution.operationSteps
 	prepared.rootSteps = func(ctx context.Context) []rootStep { return execution.rootSteps(ctx, cli) }
 	prepared.stepsComplete = cli.options.InitPlatform == nil
@@ -869,7 +870,7 @@ func (prepared *preparedCommand) prepareOrdinaryInit(ctx context.Context, bootst
 		}
 		return result, err
 	}
-	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok && execution.mode == initReconcile {
+	if runtime, ok := execution.platform.(reconcileruntime.SetupPlatform); ok && execution.mode == initReconcile {
 		plan, inspected, err := runtime.InspectPersistTransfers(ctx)
 		if err != nil {
 			return err

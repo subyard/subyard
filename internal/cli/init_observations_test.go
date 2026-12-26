@@ -77,7 +77,7 @@ func TestInitStageObservationsPreserveOrderedErrorsAndConditionalReduction(t *te
 		t.Run(fmt.Sprintf("pending=%t", pending), func(t *testing.T) {
 			stages := application.InitStages(domain.Context{})[7:13]
 			var output bytes.Buffer
-			observer := &initStageObserver{Runtime: reconcileruntime.Runtime{Stderr: &output}, stages: stages, results: make([]initStageObservation, len(stages))}
+			observer := &initStageObserver{diagnostics: &output, stages: stages, results: make([]initStageObservation, len(stages))}
 			firstFailure, laterFailure := errors.New("first stage failure"), errors.New("later stage failure")
 			laterDone := make(chan struct{})
 			collectInitStageTail(0, len(stages), func(index int) {
@@ -124,7 +124,7 @@ func TestInitReadyStageObserverKeepsColdAndStoppedTailSerial(t *testing.T) {
 			incus := &testkit.Incus{Reconcile: ports.ReconcileState{InstanceFound: status != "absent"}, Instances: map[string]ports.InstanceInfo{"subyard/yard": {Status: status}}}
 			runtime := reconcileruntime.Runtime{RepositoryRoot: root, Incus: incus, Yard: domain.Context{IncusProject: "subyard", YardInstanceName: "yard"}, Environment: []string{"PATH=/usr/bin:/bin", "CANARY=" + canary}}
 			stages := []application.ReconcileStage{{ID: ports.ReconcileStageMounts, Label: "mounts"}, {ID: ports.ReconcileStageProfileServices, Label: "services"}}
-			runner := initReadyStageObserver(context.Background(), runtime, stages, nil)
+			runner := initReadyStageObserver(context.Background(), nativeSetup(runtime), runtime.Yard, nil, stages, nil)
 			if _, err := os.Stat(canary); !os.IsNotExist(err) {
 				t.Fatalf("cold/stopped planning eagerly observed a tail stage: %v", err)
 			}
@@ -145,7 +145,7 @@ func TestInitStageBatchEligibilityKeepsInjectedAndRepairCallersSerial(t *testing
 		t.Run(scenario, func(t *testing.T) {
 			program := &CLI{}
 			runtime := reconcileruntime.Runtime{Incus: client, Executor: client}
-			execution := &initExecution{platform: runtime, mode: initReconcile}
+			execution := &initExecution{platform: nativeSetup(runtime), mode: initReconcile}
 			switch scenario {
 			case "injected platform":
 				program.options.InitPlatform = newInitPlatformFixture()
@@ -163,9 +163,9 @@ func TestInitStageBatchEligibilityKeepsInjectedAndRepairCallersSerial(t *testing
 				execution.requestedProfile = "sample"
 			case "source":
 				runtime.PreparedSources = &config.ProspectiveFiles{}
-				execution.platform = runtime
+				execution.platform = nativeSetup(runtime)
 			}
-			if program.initBatchEligible(context.Background(), execution) != (scenario == "native") {
+			if program.initBatchEligible(execution) != (scenario == "native") {
 				t.Fatalf("unexpected native batching eligibility for %s", scenario)
 			}
 		})
@@ -184,12 +184,12 @@ func TestInitStageBatchRefreshObservesLaterNativeDriftWithoutConsumingInput(t *t
 	incus := &testkit.Incus{Reconcile: ports.ReconcileState{InstanceFound: true}, Instances: map[string]ports.InstanceInfo{"subyard/yard": {Status: "running"}}}
 	runtime := reconcileruntime.Runtime{RepositoryRoot: root, Incus: incus, Stdin: input, Yard: domain.Context{IncusProject: "subyard", YardInstanceName: "yard"}, Environment: []string{"PATH=/usr/bin:/bin", "STATE=" + state, "CALLS=" + calls}}
 	stages := []application.ReconcileStage{{ID: ports.ReconcileStageMounts, Label: "mounts"}, {ID: ports.ReconcileStageProfileServices, Label: "services"}}
-	approved, err := (application.Reconciler{Stages: stages, Runner: initReadyStageObserver(context.Background(), runtime, stages, nil)}).Plan(context.Background())
+	approved, err := (application.Reconciler{Stages: stages, Runner: initReadyStageObserver(context.Background(), nativeSetup(runtime), runtime.Yard, nil, stages, nil)}).Plan(context.Background())
 	if err != nil || approved.Pending() != 0 || input.Len() != len("operator payload\n") {
 		t.Fatalf("initial read consumed input or required work: plan=%+v err=%v remaining=%d", approved, err, input.Len())
 	}
 	testkit.WriteFile(t, state, []byte("drift"), 0o600)
-	_, err = (application.Reconciler{Stages: stages, Runner: initReadyStageObserver(context.Background(), runtime, stages, nil)}).RefreshApproved(context.Background(), approved)
+	_, err = (application.Reconciler{Stages: stages, Runner: initReadyStageObserver(context.Background(), nativeSetup(runtime), runtime.Yard, nil, stages, nil)}).RefreshApproved(context.Background(), approved)
 	if !errors.Is(err, domain.ErrPlanStale) || !strings.Contains(err.Error(), `init stage "profile-services" now requires work (owner=sample native-exit=1)`) || input.Len() != len("operator payload\n") {
 		t.Fatalf("fresh batch accepted drift or consumed operator input: %v", err)
 	}

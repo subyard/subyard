@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/teardown"
@@ -209,7 +208,7 @@ func TestTeardownAndResetRejectArtifactReplacementBeforeApply(t *testing.T) {
 				}
 				init := &initExecution{loaded: loaded, mode: initReset, resetBaseline: baseline, teardownResources: baseline.Resources()}
 				init.rebuildPlatform(program)
-				runtime := init.platform.(reconcileruntime.Runtime)
+				runtime := nativeRuntime(init.platform)
 				if appoperation.StateDigest(runtime.TeardownArtifacts) != appoperation.StateDigest(baseline.Artifacts()) {
 					t.Fatal("reset platform rebuild lost approved artifact scope")
 				}

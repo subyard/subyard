@@ -12,6 +12,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -99,12 +100,12 @@ func TestInitPlanDisclosesConditionalBubblewrapPolicyBeforeApproval(t *testing.T
 func TestInitPlanDisclosesNestedBridgeConversionOnlyWhenNeeded(t *testing.T) {
 	const interruption = "briefly interrupting networking of running yards on that bridge"
 	for _, scenario := range []struct {
-		conversion reconcileruntime.BridgeConversion
+		conversion setup.BridgeConversion
 		want       string
 	}{
-		{reconcileruntime.BridgeConversionNone, ""},
-		{reconcileruntime.BridgeConversionNeeded, "turn off the incusbr0 IPv4 bridge filter inside a user namespace, " + interruption},
-		{reconcileruntime.BridgeConversionPossible, "if the owned incusbr0 bridge has its IPv4 filter on, turn it off inside a user namespace, " + interruption},
+		{setup.BridgeConversionNone, ""},
+		{setup.BridgeConversionNeeded, "turn off the incusbr0 IPv4 bridge filter inside a user namespace, " + interruption},
+		{setup.BridgeConversionPossible, "if the owned incusbr0 bridge has its IPv4 filter on, turn it off inside a user namespace, " + interruption},
 	} {
 		for _, mode := range []initMode{initReconcile, initReset} {
 			execution := &initExecution{mode: mode, bridgeConversion: scenario.conversion, loaded: config.Loaded{Context: domain.Context{
@@ -127,15 +128,15 @@ func TestInitPlanDisclosesNestedBridgeConversionOnlyWhenNeeded(t *testing.T) {
 		execution := &initExecution{mode: mode, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
 			{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}, Conditional: mode == initReset},
 		}}}
-		if err := execution.assessBridgeConversion(context.Background(), runtime); err != nil || execution.bridgeConversion != reconcileruntime.BridgeConversionNeeded {
+		if err := execution.assessBridgeConversion(context.Background(), nativeSetup(runtime)); err != nil || execution.bridgeConversion != setup.BridgeConversionNeeded {
 			t.Fatalf("mode %v assessed %v, %v", mode, execution.bridgeConversion, err)
 		}
 	}
 	// A converged Incus stage needs no bridge assessment.
-	execution := &initExecution{mode: initReconcile, bridgeConversion: reconcileruntime.BridgeConversionNeeded, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
+	execution := &initExecution{mode: initReconcile, bridgeConversion: setup.BridgeConversionNeeded, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
 		{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}, Converged: true},
 	}}}
-	if err := execution.assessBridgeConversion(context.Background(), reconcileruntime.Runtime{}); err != nil || execution.bridgeConversion != reconcileruntime.BridgeConversionNone {
+	if err := execution.assessBridgeConversion(context.Background(), nativeSetup(reconcileruntime.Runtime{})); err != nil || execution.bridgeConversion != setup.BridgeConversionNone {
 		t.Fatalf("converged Incus stage assessed a conversion: %v, %v", execution.bridgeConversion, err)
 	}
 }
@@ -150,7 +151,7 @@ func TestInitPlanNamesThePackagesOfThePendingIncusStage(t *testing.T) {
 			execution := &initExecution{mode: mode, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
 				{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus, Label: "Install Incus"}, Converged: converged, Conditional: mode == initReset},
 			}}}
-			if err := execution.assessHostPackages(runtime); err != nil {
+			if err := execution.assessHostPackages(nativeSetup(runtime)); err != nil {
 				t.Fatal(err)
 			}
 			disclosed := [][]string{execution.consequences()}

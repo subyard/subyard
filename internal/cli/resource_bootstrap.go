@@ -17,6 +17,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -156,15 +157,15 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 		}
 	}
 	if resourceDefinition == nil && bootstrap.selectionPath == "" {
-		platform := cli.options.InitPlatform
+		platform := asSetupPlatform(cli.options.InitPlatform)
 		if platform == nil {
 			powerYards, err := cli.powerYardContexts(bootstrap.loaded)
 			if err != nil {
 				return nil, err
 			}
-			platform = cli.initPlatform(bootstrap.loaded, powerYards)
+			platform = cli.setupPlatform(bootstrap.loaded, powerYards)
 		}
-		if runtime, ok := platform.(reconcileruntime.Runtime); ok {
+		if runtime, ok := platform.(setup.Platform); ok {
 			ready, state, err := runtime.ProfileProvisionReady(ctx, profile)
 			if err != nil {
 				return nil, err
@@ -225,7 +226,7 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 }
 
 func (execution *initExecution) needsResourceInit() bool {
-	return !execution.hooksOnly() || execution.hookPlan.HasMetadataRepair()
+	return !execution.hooksOnly() || execution.hookPlan != nil && execution.hookPlan.HasMetadataRepair()
 }
 
 // Reserve configured owner ports even when another yard is stopped and its
@@ -334,7 +335,7 @@ func (bootstrap *profileBootstrap) refresh(ctx context.Context, cli *CLI) error 
 		return err
 	}
 	if bootstrap.ready != nil {
-		runtime := bootstrap.ready.platform.(reconcileruntime.Runtime)
+		runtime := bootstrap.ready.platform.(setup.Platform)
 		owned, err := runtime.CheckStage(ctx, ports.ReconcileStageProject)
 		if err != nil {
 			return fmt.Errorf("%w: inspect native project authority: %v", domain.ErrPlanStale, err)

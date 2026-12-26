@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -31,7 +32,7 @@ func TestInitApprovalSurvivesTheRootRequest(t *testing.T) {
 	execution := &initExecution{
 		loaded: config.Loaded{Context: domain.Context{YardName: "default"}}, mode: initReset,
 		runtimePlan: &reconcileruntime.ProfileRuntimePlan{}, hookPlan: &reconcileruntime.ProjectHookPlan{},
-		approvedPersist: &persist, integrationAdoption: reconcileruntime.IntegrationPlan{AdoptionFingerprint: "adoption"},
+		approvedPersist: &persist, integrationAdoption: setup.IntegrationAdoption{Fingerprint: "adoption"},
 		requestedProfile: "selected", provisionProfile: "provisioned",
 		resourceCommand: "resource", resourceArguments: []string{"up"}, resetBaseline: baseline,
 	}
@@ -44,7 +45,7 @@ func TestInitApprovalSurvivesTheRootRequest(t *testing.T) {
 	if err := execution.authorizeRoot(context.Background(), program, io.Discard, "init"); err != nil {
 		t.Fatal(err)
 	}
-	runtime := execution.platform.(reconcileruntime.Runtime)
+	runtime := nativeRuntime(execution.platform)
 	want := reconcileruntime.Runtime{}.WithInitApproval(execution.approval())
 	for _, name := range []string{"RuntimePlan", "HookPlan", "ApprovedPersist", "AdoptLegacyIntegrations", "LegacyIntegrationFingerprint",
 		"InitProfile", "ProvisionProfile", "ResourceCommand", "ResourceArguments", "TeardownResources", "TeardownArtifacts", "TeardownServices"} {

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -17,7 +16,7 @@ import (
 // writeLegacyRecord writes the record as v0.41.0 did, with changed fields.
 func writeLegacyRecord(t *testing.T, execution *initExecution, changed map[string]any) {
 	t.Helper()
-	runtime := execution.platform.(reconcileruntime.Runtime)
+	runtime := nativeRuntime(execution.platform)
 	state, err := runtime.Incus.ReconcileState(context.Background(), runtime.Yard.IncusProject, runtime.Yard.YardInstanceName, "", "", "")
 	requireDiagnosticNoError(t, err)
 	record := map[string]any{

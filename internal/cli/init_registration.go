@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 )
@@ -103,7 +103,7 @@ func (execution *initExecution) checkRegistrationLocked(ctx context.Context, cli
 	if execution.bootstrap == nil {
 		return nil
 	}
-	if _, native := execution.platform.(reconcileruntime.Runtime); execution.bootstrap.profile != "" && !native {
+	if _, native := execution.platform.(setup.Platform); execution.bootstrap.profile != "" && !native {
 		return nil
 	}
 	loaded := execution.loaded

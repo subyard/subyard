@@ -218,7 +218,7 @@ func TestStoppedIdentityInspectionCapturesPrivateApprovalScope(t *testing.T) {
 // legacy record, or the continuation refuses the extra step after a guest start.
 func TestIdentityPrerequisitePlansTheLegacyRecord(t *testing.T) {
 	program, execution, fake := adoptionFixture(t)
-	runtime := execution.platform.(reconcileruntime.Runtime)
+	runtime := nativeRuntime(execution.platform)
 	program.options.InitPlatform = nil
 	uuid := "11111111-1111-1111-1111-111111111111"
 	fake.Reconcile.Instance.Config["volatile.uuid"], fake.Reconcile.Instance.LocalConfig["volatile.uuid"] = uuid, uuid
@@ -230,7 +230,7 @@ func TestIdentityPrerequisitePlansTheLegacyRecord(t *testing.T) {
 	}
 	writeLegacyRecord(t, execution, nil)
 	deferred := func() *initExecution {
-		planned, _, err := program.deferredInitExecution(context.Background(), execution.loaded, initArguments{}, runtime, []domain.Context{runtime.Yard}, nil, true)
+		planned, _, err := program.deferredInitExecution(context.Background(), execution.loaded, initArguments{}, nativeSetup(runtime), []domain.Context{runtime.Yard}, nil, true)
 		requireDiagnosticNoError(t, err)
 		return planned
 	}

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -75,7 +74,7 @@ func TestYardAdoptionPublicVerdictsNameFieldsAndDevices(t *testing.T) {
 	for _, scenario := range []string{"identity", "missing-device"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, execution, native := adoptionFixture(t)
-			runtime := execution.platform.(reconcileruntime.Runtime)
+			runtime := nativeRuntime(execution.platform)
 			instance := &native.Reconcile.Instance
 			want := "user.subyard.name"
 			if scenario == "identity" {

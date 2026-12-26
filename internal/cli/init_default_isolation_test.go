@@ -34,13 +34,13 @@ func newHostInit(instances bool) (*initExecution, reconcileruntime.Runtime, *yar
 		host.Snapshot.Instances = 1
 	}
 	runtime := reconcileruntime.Runtime{Yard: yard, Incus: &testkit.Incus{}, NetworkPolicy: &service}
-	return &initExecution{loaded: config.Loaded{Context: yard}, mode: initReconcile, platform: runtime}, runtime, host
+	return &initExecution{loaded: config.Loaded{Context: yard}, mode: initReconcile, platform: nativeSetup(runtime)}, runtime, host
 }
 
 // planNetworkStage plans init with its network-policy stage alone.
 func planNetworkStage(execution *initExecution) error {
 	return execution.prepareStageObservations(context.Background(),
-		[]application.ReconcileStage{{ID: ports.ReconcileStageNetworkPolicy, Label: "Reconcile same-host yard network policy"}}, false)
+		[]application.ReconcileStage{{ID: ports.ReconcileStageNetworkPolicy, Label: "Reconcile same-host yard network policy"}}, false, nil)
 }
 
 // networkStep is the plan step of the network-policy stage.
@@ -197,7 +197,7 @@ func TestColdInitAndResetShowTheDeclarations(t *testing.T) {
 				execution.plan = application.ReconcilePlan{Steps: []application.ReconcileStep{
 					{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}},
 					{Stage: application.ReconcileStage{ID: ports.ReconcileStageNetworkPolicy}, Conditional: true}}}
-				err = execution.recordNetworkStage(runtime)
+				err = execution.recordNetworkStage(nativeSetup(runtime))
 			}
 			if err != nil || !slices.Equal(execution.networkServices[0], []yardnetwork.HostService{declared}) {
 				t.Fatalf("plan: services=%v err=%v", execution.networkServices, err)
@@ -265,7 +265,7 @@ func TestConditionalStageWithoutIsolationIgnoresBadDeclarations(t *testing.T) {
 	execution.plan = application.ReconcilePlan{Steps: []application.ReconcileStep{
 		{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}},
 		{Stage: application.ReconcileStage{ID: ports.ReconcileStageNetworkPolicy}, Conditional: true}}}
-	if err := execution.recordNetworkStage(runtime); err != nil {
+	if err := execution.recordNetworkStage(nativeSetup(runtime)); err != nil {
 		t.Fatalf("conditional stage without isolation = %v", err)
 	}
 }

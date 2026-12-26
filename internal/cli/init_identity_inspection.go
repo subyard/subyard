@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -25,18 +25,18 @@ import (
 // identityInspectionWithoutIncus reports an unreachable Incus with no pending developer identity
 // rename. Before Incus is reachable no yard instance exists to inspect, and ordinary init installs
 // Incus or reports its own refusal. A pending rename still fails closed on its native query.
-func identityInspectionWithoutIncus(ctx context.Context, runtime reconcileruntime.Runtime) bool {
-	if runtime.Incus == nil {
+func identityInspectionWithoutIncus(ctx context.Context, runtime setup.Platform, yard domain.Context) bool {
+	if runtime.Instances() == nil {
 		return false
 	}
-	if _, err := runtime.Incus.Server(ctx); err == nil {
+	if _, err := runtime.Instances().Server(ctx); err == nil {
 		return false
 	}
-	home := runtime.Yard.Paths.ConfigHome
+	home := yard.Paths.ConfigHome
 	if _, err := os.Lstat(home); os.IsNotExist(err) {
 		return true
 	}
-	marker, err := config.ReadPersistentFileSnapshot(home, config.DeveloperIdentityMarkerPath(home, runtime.Yard.YardName))
+	marker, err := config.ReadPersistentFileSnapshot(home, config.DeveloperIdentityMarkerPath(home, yard.YardName))
 	return err == nil && !marker.Exists
 }
 
@@ -45,11 +45,11 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 	if cli.options.InitPlatform != nil || cli.releaseTransitionChild || bootstrap != nil {
 		return false, nil
 	}
-	runtime := cli.initPlatform(prepared.Loaded, nil).(reconcileruntime.Runtime)
-	if identityInspectionWithoutIncus(ctx, runtime) {
+	runtime, yard := cli.setupPlatform(prepared.Loaded, nil).(setup.Platform), prepared.Loaded.Context
+	if identityInspectionWithoutIncus(ctx, runtime, yard) {
 		return false, nil
 	}
-	instance, err := runtime.Incus.Instance(ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName)
+	instance, err := runtime.Instances().Instance(ctx, yard.IncusProject, yard.YardInstanceName)
 	if errors.Is(err, ports.ErrInstanceNotFound) {
 		return false, nil
 	}
@@ -59,7 +59,7 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 	if !strings.EqualFold(instance.Status, "stopped") {
 		return false, nil
 	}
-	marker, err := config.ReadPersistentFileSnapshot(runtime.Yard.Paths.ConfigHome, config.DeveloperIdentityMarkerPath(runtime.Yard.Paths.ConfigHome, runtime.Yard.YardName))
+	marker, err := config.ReadPersistentFileSnapshot(yard.Paths.ConfigHome, config.DeveloperIdentityMarkerPath(yard.Paths.ConfigHome, yard.YardName))
 	if err != nil {
 		return false, err
 	}
@@ -84,17 +84,17 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 	if err != nil {
 		return false, err
 	}
-	release, err := identityReleaseBinding(runtime.Yard.Paths.ConfigHome)
+	release, err := identityReleaseBinding(yard.Paths.ConfigHome)
 	if err != nil {
 		return false, err
 	}
-	hint, hintBefore, err := config.ReadAppliedIdentityHint(runtime.Yard.Paths.ConfigHome, runtime.Yard.YardName)
+	hint, hintBefore, err := config.ReadAppliedIdentityHint(yard.Paths.ConfigHome, yard.YardName)
 	if err != nil {
 		return false, err
 	}
 	// Teardown keeps the hint, so it can describe a deleted instance of this yard.
 	trusted := hint != nil && hint.UUID == uuid && hint.Source == source && hint.Release == release
-	if trusted && hint.User == runtime.Yard.DevUser && hint.UID == runtime.Yard.DevUID && !marker.Exists {
+	if trusted && hint.User == yard.DevUser && hint.UID == yard.DevUID && !marker.Exists {
 		return false, nil
 	}
 	peers, err := cli.powerYardContexts(prepared.Loaded)
@@ -105,7 +105,7 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 	if err != nil {
 		return false, err
 	}
-	store, err := state.OpenProjectsReadOnly(runtime.Yard.Paths.StateDir)
+	store, err := state.OpenProjectsReadOnly(yard.Paths.StateDir)
 	if err != nil {
 		return false, err
 	}
@@ -124,8 +124,8 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 		}
 	}
 	prepared.initExecution = execution
-	target := runtime.Yard.IncusProject + "/" + runtime.Yard.YardInstanceName
-	description := fmt.Sprintf("temporarily start stopped yard to inspect its protected applied developer identity; if different, rename to %s and /home/%s preserving UID %d, primary GID and retained data; quiesce captured account services and SSH before account changes; preserve desired power", runtime.Yard.DevUser, runtime.Yard.DevUser, runtime.Yard.DevUID)
+	target := yard.IncusProject + "/" + yard.YardInstanceName
+	description := fmt.Sprintf("temporarily start stopped yard to inspect its protected applied developer identity; if different, rename to %s and /home/%s preserving UID %d, primary GID and retained data; quiesce captured account services and SSH before account changes; preserve desired power", yard.DevUser, yard.DevUser, yard.DevUID)
 	steps := identityPrerequisiteSteps(execution.operationSteps(), target, description)
 	steps[0].Decision = domain.StepConditional
 	steps = append([]domain.OperationStep{{ID: "init.identity-inspection-start", Target: target, Observed: "stopped native yard; applied identity requires inspection", Desired: "temporary running state with original desired power", Decision: domain.StepApply, Verify: "same native UUID, source, configuration and project scope", Consequence: description}}, steps...)
@@ -143,28 +143,28 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 		if appoperation.StateDigest(current) != appoperation.StateDigest(projects) {
 			return domain.ErrPlanStale
 		}
-		currentRelease, err := identityReleaseBinding(runtime.Yard.Paths.ConfigHome)
+		currentRelease, err := identityReleaseBinding(yard.Paths.ConfigHome)
 		if err != nil {
 			return err
 		}
 		if currentRelease != release {
 			return domain.ErrPlanStale
 		}
-		_, currentHint, err := config.ReadAppliedIdentityHint(runtime.Yard.Paths.ConfigHome, runtime.Yard.YardName)
+		_, currentHint, err := config.ReadAppliedIdentityHint(yard.Paths.ConfigHome, yard.YardName)
 		if err != nil {
 			return err
 		}
 		if config.BindPersistentSnapshot(currentHint) != config.BindPersistentSnapshot(hintBefore) {
 			return domain.ErrPlanStale
 		}
-		currentMarker, err := config.ReadPersistentFileSnapshot(runtime.Yard.Paths.ConfigHome, config.DeveloperIdentityMarkerPath(runtime.Yard.Paths.ConfigHome, runtime.Yard.YardName))
+		currentMarker, err := config.ReadPersistentFileSnapshot(yard.Paths.ConfigHome, config.DeveloperIdentityMarkerPath(yard.Paths.ConfigHome, yard.YardName))
 		if err != nil {
 			return err
 		}
 		if config.BindPersistentSnapshot(currentMarker) != config.BindPersistentSnapshot(marker) {
 			return domain.ErrPlanStale
 		}
-		observed, err := runtime.Incus.Instance(ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName)
+		observed, err := runtime.Instances().Instance(ctx, yard.IncusProject, yard.YardInstanceName)
 		if err != nil {
 			return err
 		}
@@ -223,11 +223,11 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 			// The runtime was built before sudo preparation; its guarded start and
 			// finalize scripts need the verified result. Bindings exclude this flag.
 			if cli.sudoPreauthorized() {
-				runtime.Environment = environmentList(environmentMap(runtime.Environment), map[string]string{"SUBYARD_SUDO_PREAUTHORIZED": "1"})
+				runtime = runtime.WithSudoPreauthorized()
 			}
 			// Ensure imports legacy missing intent from the captured stopped instance,
 			// before temporary startup can make it appear intentionally running.
-			expected, err := startIdentityInspectionPower(ctx, power, runtime.Yard, instance, func() error { return runtime.RunMigrationPhysicalLifecycle(ctx, "start") })
+			expected, err := startIdentityInspectionPower(ctx, power, yard, instance, func() error { return runtime.RunMigrationPhysicalLifecycle(ctx, "start") })
 			if err == nil {
 				started = &expected
 			}
@@ -300,7 +300,7 @@ func (writer *identityPowerWriter) SetInstanceConfig(ctx context.Context, projec
 
 // An identity continuation has no init execution of its own to publish, so a
 // copy of the inspection would otherwise compare the approved scope to itself.
-func (prepared *preparedCommand) continuationHookPlan() *reconcileruntime.ProjectHookPlan {
+func (prepared *preparedCommand) continuationHookPlan() setup.HookPlan {
 	if prepared.identityHookPlan != nil {
 		return prepared.identityHookPlan
 	}

@@ -17,6 +17,7 @@ import (
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/application/resources"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -73,7 +74,7 @@ type initExecution struct {
 	integrationSelection *initIntegrationSelection
 	powerPaths           *config.PowerPathsWrite
 	integrationBaseline  *initIntegrationBaseline
-	integrationAdoption  reconcileruntime.IntegrationPlan
+	integrationAdoption  setup.IntegrationAdoption
 	integrationWarnings  []string
 	loaded               config.Loaded
 	mode                 initMode
@@ -99,11 +100,11 @@ type initExecution struct {
 	refreshingRecords     []string
 	orphanIngress         *resources.OrphanIngress
 	orphanIngressDeferred bool
-	runtimePlan           *reconcileruntime.ProfileRuntimePlan
-	hookPlan              *reconcileruntime.ProjectHookPlan
+	runtimePlan           setup.RuntimePlan
+	hookPlan              setup.HookPlan
 	hookProjects          []domain.ProjectRecord
 	// extrasDetach names the owned extras devices the extras stage detaches.
-	extrasDetach reconcileruntime.ExtrasDetach
+	extrasDetach setup.ExtrasDetach
 	// routeRemoval names the route mounts the instance stage removes.
 	routeRemoval []string
 	// kvmDetach reports that the instance stage detaches the core kvm device.
@@ -125,7 +126,7 @@ type initExecution struct {
 	hostPackages []string
 	// bridgeConversion records whether the Incus stage turns off the owned
 	// bridge's IPv4 filter on a host inside a user namespace.
-	bridgeConversion reconcileruntime.BridgeConversion
+	bridgeConversion setup.BridgeConversion
 }
 
 type initExecutionLockKey struct{}
@@ -427,6 +428,18 @@ func (cli *CLI) initPlatform(loaded config.Loaded, powerYards []domain.Context) 
 	return cli.initPlatformWithDispatcher(loaded, powerYards, cli.options.DispatcherPath)
 }
 
+// setupPlatform is initPlatform as init plans and runs it.
+func (cli *CLI) setupPlatform(loaded config.Loaded, powerYards []domain.Context) ports.InitPlatform {
+	return asSetupPlatform(cli.initPlatform(loaded, powerYards))
+}
+
+func asSetupPlatform(platform ports.InitPlatform) ports.InitPlatform {
+	if runtime, ok := platform.(reconcileruntime.Runtime); ok {
+		return reconcileruntime.SetupPlatform{Runtime: runtime}
+	}
+	return platform
+}
+
 func (cli *CLI) initPlatformWithDispatcher(
 	loaded config.Loaded,
 	powerYards []domain.Context,
@@ -558,8 +571,8 @@ func (cli *CLI) readYardContexts(current config.Loaded, locked bool) ([]domain.C
 	return result, unread, namesErr
 }
 
-func (execution *initExecution) prepareStageObservations(ctx context.Context, stages []application.ReconcileStage, batchReady bool) error {
-	_, nativeRuntime := execution.platform.(reconcileruntime.Runtime)
+func (execution *initExecution) prepareStageObservations(ctx context.Context, stages []application.ReconcileStage, batchReady bool, diagnostics io.Writer) error {
+	runtime, nativeRuntime := execution.platform.(setup.Platform)
 	runtimeStage := slices.IndexFunc(stages, func(stage application.ReconcileStage) bool { return stage.ID == ports.ReconcileStageProfileRuntimes })
 	prepareRuntimeStage := nativeRuntime && execution.mode != initReset && runtimeStage > 0 && runtimeStage == len(stages)-1 && stages[runtimeStage].Label != ""
 	planningStages := stages
@@ -572,7 +585,7 @@ func (execution *initExecution) prepareStageObservations(ctx context.Context, st
 	observations := map[ports.ReconcileStageID]ports.ReconcileStageObservation{}
 	var stageRefusal, bridgeRefusal error
 	execution.networkStage, execution.networkStageErr = yardnetwork.StagePlan{}, nil
-	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok && runtime.NetworkPolicy != nil {
+	if nativeRuntime && runtime.HasNetworkPolicy() {
 		execution.networkStage, execution.networkStageErr = runtime.NetworkStage(ctx)
 		if execution.networkStageErr == nil {
 			converged, err := runtime.NetworkStageConverged(ctx, execution.networkStage)
@@ -595,7 +608,7 @@ func (execution *initExecution) prepareStageObservations(ctx context.Context, st
 		var err error
 		var runner ports.ReconcileStageRunner = execution.platform
 		if batchReady {
-			runner = initReadyStageObserver(ctx, execution.platform.(reconcileruntime.Runtime), planningStages, observations)
+			runner = initReadyStageObserver(ctx, runtime, execution.loaded.Context, diagnostics, planningStages, observations)
 		}
 		execution.plan, err = (application.Reconciler{Stages: planningStages, Runner: runner}).PlanObserved(ctx, observations)
 		if err != nil {
@@ -610,7 +623,7 @@ func (execution *initExecution) prepareStageObservations(ctx context.Context, st
 	// Every other assessment still runs: init reports all its refusals.
 	networkRefusal := stageErr(bridgeRefusal)
 	execution.approvedFinalize = application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.FinalizeStage(), Conditional: true}}}
-	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {
+	if nativeRuntime {
 		unavailable := len(execution.plan.Steps) != 0 && !execution.plan.Steps[0].Converged
 		dependent := slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
 			return step.Stage.ID == ports.ReconcileStageProvision && !step.Converged
@@ -642,8 +655,7 @@ func (execution *initExecution) prepareStageObservations(ctx context.Context, st
 		if err := domain.CollectRefusals(execution.assessHostPackages(runtime), execution.assessBridgeConversion(ctx, runtime)); err != nil {
 			return domain.CollectRefusals(networkRefusal, err)
 		}
-		runtime.RuntimePlan = execution.runtimePlan
-		execution.platform = runtime
+		execution.platform = runtime.WithRuntimePlan(execution.runtimePlan)
 	}
 	if networkRefusal != nil {
 		return networkRefusal
@@ -692,7 +704,7 @@ func (cli *CLI) prepareInitExecutionPlan(ctx context.Context, loaded config.Load
 	}
 	if mode != initConfigs {
 		if selectionErr := reconcileruntime.ValidateBubblewrapSelection(loaded.Environment["BWRAP_APPARMOR"], loaded.Environment["CODING_TOOL_INTEGRATIONS"]); selectionErr != nil {
-			_, provisionErr := cli.initPlatform(loaded, nil).CheckStage(ctx, ports.ReconcileStageProvision)
+			_, provisionErr := cli.setupPlatform(loaded, nil).CheckStage(ctx, ports.ReconcileStageProvision)
 			if errors.Is(provisionErr, selectionErr) {
 				return nil, provisionErr
 			}
@@ -702,13 +714,13 @@ func (cli *CLI) prepareInitExecutionPlan(ctx context.Context, loaded config.Load
 	var platform ports.InitPlatform
 	var powerYards []domain.Context
 	if cli.options.InitPlatform != nil {
-		platform = cli.options.InitPlatform
+		platform = asSetupPlatform(cli.options.InitPlatform)
 	} else {
 		powerYards, err = cli.powerYardContexts(loaded)
 		if err != nil {
 			return nil, err
 		}
-		platform = cli.initPlatform(loaded, powerYards)
+		platform = cli.setupPlatform(loaded, powerYards)
 	}
 	execution := &initExecution{
 		requestedProfile: request.profile, loaded: loaded, mode: mode, bootstrap: bootstrap, platform: platform, powerYards: powerYards,
@@ -725,7 +737,7 @@ func (cli *CLI) prepareInitExecutionPlan(ctx context.Context, loaded config.Load
 			return nil, err
 		}
 	}
-	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {
+	if runtime, ok := execution.platform.(setup.Platform); ok {
 		if mode == initReset {
 			execution.resetBaseline, err = cli.teardown().PrepareReset(ctx, loaded)
 			if err != nil {
@@ -745,11 +757,11 @@ func (cli *CLI) prepareInitExecutionPlan(ctx context.Context, loaded config.Load
 
 	}
 	if bootstrap == nil && mode == initReconcile && slices.Equal(baseline.Selection.Requested, loaded.Integrations.Requested) {
-		execution.platform, execution.integrationAdoption, err = prepareLegacyIntegrationAdoption(ctx, baseline.Selection, execution.platform)
+		execution.platform, execution.integrationAdoption, err = prepareSetupIntegrationAdoption(ctx, baseline.Selection, execution.platform)
 		if err != nil {
 			return nil, err
 		}
-		if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok && loaded.Integrations.AllowsCodingTools {
+		if runtime, ok := execution.platform.(setup.Platform); ok && loaded.Integrations.AllowsCodingTools {
 			execution.integrationWarnings, err = runtime.IntegrationOwnershipNotices(ctx)
 			if err != nil {
 				return nil, err
@@ -776,10 +788,10 @@ func (cli *CLI) prepareInitExecutionPlan(ctx context.Context, loaded config.Load
 		execution.configsChanged = !converged
 		return execution, nil
 	}
-	if err := execution.prepareStageObservations(ctx, application.InitStages(loaded.Context), ordinary && cli.initBatchEligible(ctx, execution)); err != nil {
+	if err := execution.prepareStageObservations(ctx, application.InitStages(loaded.Context), ordinary && cli.initBatchEligible(execution), cli.options.Stderr); err != nil {
 		return nil, err
 	}
-	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {
+	if runtime, ok := execution.platform.(setup.Platform); ok {
 		// An approved instance repair can temporarily boot an intentionally stopped
 		// yard. Capture bounded conditional hooks before that prerequisite runs.
 		unavailable := len(execution.plan.Steps) != 0 && !execution.plan.Steps[0].Converged
@@ -799,7 +811,7 @@ func (cli *CLI) prepareInitExecutionPlan(ctx context.Context, loaded config.Load
 			return nil, err
 		}
 		execution.hookPlan.CaptureOwnerProjects(execution.hookProjects)
-		runtime.HookPlan = execution.hookPlan
+		runtime = runtime.WithHookPlan(execution.hookPlan)
 		if err := runtime.PrepareProjectMetadata(ctx); err != nil {
 			return nil, err
 		}
@@ -857,7 +869,9 @@ func (execution *initExecution) consequences() []string {
 	}
 	hostIDConsequences = append(hostIDConsequences, execution.orphanIngress.Consequences()...)
 	if execution.mode == initReconcile {
-		hostIDConsequences = append(hostIDConsequences, execution.runtimePlan.Consequences()...)
+		if execution.runtimePlan != nil {
+			hostIDConsequences = append(hostIDConsequences, execution.runtimePlan.Consequences()...)
+		}
 	}
 	if execution.orphanIngressDeferred {
 		hostIDConsequences = append(hostIDConsequences,
@@ -1039,7 +1053,7 @@ func (execution *initExecution) actionFacts(action domain.ActionID) string {
 }
 
 func (execution *initExecution) projectHooksApplicable(ctx context.Context, cli *CLI, allowNoWork bool) (bool, error) {
-	if allowNoWork && execution.hookPlan.NoProjectHookWork() {
+	if allowNoWork && execution.hookPlan != nil && execution.hookPlan.NoProjectHookWork() {
 		return false, nil
 	}
 	return execution.platform.ProjectHooksApplicable(ctx)
@@ -1085,7 +1099,7 @@ func (execution *initExecution) refreshAssessment(ctx context.Context, cli *CLI)
 	case initReconcile:
 		stages := application.InitStages(execution.loaded.Context)
 		approved := execution.approvedPlan
-		runtime, native := execution.platform.(reconcileruntime.Runtime)
+		runtime, native := execution.platform.(setup.Platform)
 		reuseRuntime := native && execution.runtimePlan != nil && len(approved.Steps) == len(stages) &&
 			stages[len(stages)-1].ID == ports.ReconcileStageProfileRuntimes &&
 			approved.Steps[len(stages)-1].Stage == stages[len(stages)-1] &&
@@ -1096,11 +1110,11 @@ func (execution *initExecution) refreshAssessment(ctx context.Context, cli *CLI)
 		}
 		var runner ports.ReconcileStageRunner = execution.platform
 		boundary, _ := ctx.Value(initExecutionLockKey{}).(*initExecutionBoundary)
-		if cli.initBatchEligible(ctx, execution) && boundary != nil && boundary.active && boundary.execution == execution && execution.hooksOnly() &&
+		if cli.initBatchEligible(execution) && boundary != nil && boundary.active && boundary.execution == execution && execution.hooksOnly() &&
 			slices.EqualFunc(approved.Steps, stages, func(step application.ReconcileStep, stage application.ReconcileStage) bool {
 				return step.Stage == stage && step.Converged && !step.Conditional
 			}) {
-			runner = initReadyStageObserver(ctx, runtime, stages, nil)
+			runner = initReadyStageObserver(ctx, runtime, execution.loaded.Context, cli.options.Stderr, stages, nil)
 		}
 		plan, err := (application.Reconciler{
 			Stages: stages, Runner: runner,
@@ -1441,7 +1455,7 @@ func (execution *initExecution) refreshProfiles(ctx context.Context, output io.W
 }
 
 func (execution *initExecution) checkNativePlans(ctx context.Context, beforeWrites bool) error {
-	runtime, ok := execution.platform.(reconcileruntime.Runtime)
+	runtime, ok := execution.platform.(setup.Platform)
 	if !ok {
 		return nil
 	}
@@ -1499,36 +1513,43 @@ func (adapter initAdapter) Run(
 	}, "", nil
 }
 
-// Only a persistent, ordinary yard selection can authorize first-inventory adoption.
+func prepareSetupIntegrationAdoption(ctx context.Context, selection config.IntegrationSelection, platform ports.InitPlatform) (ports.InitPlatform, setup.IntegrationAdoption, error) {
+	runtime, ok := platform.(setup.Platform)
+	if !ok || !setup.AdoptsIntegrations(selection) {
+		return platform, setup.IntegrationAdoption{}, nil
+	}
+	return runtime.PrepareLegacyIntegrationAdoption(ctx)
+}
+
 func prepareLegacyIntegrationAdoption(ctx context.Context, selection config.IntegrationSelection, platform ports.InitPlatform) (ports.InitPlatform, reconcileruntime.IntegrationPlan, error) {
 	runtime, ok := platform.(reconcileruntime.Runtime)
-	if !ok || !selection.Present || !selection.AllowsCodingTools || selection.Provenance.Scope == "command" {
+	if !ok || !setup.AdoptsIntegrations(selection) {
 		return platform, reconcileruntime.IntegrationPlan{}, nil
 	}
 	return runtime.PrepareLegacyIntegrationAdoption(ctx)
 }
 
-func integrationAdoptionConsequences(yard string, plan reconcileruntime.IntegrationPlan) []string {
-	result := make([]string, 0, len(plan.Adoption))
-	for _, path := range plan.Adoption {
+func integrationAdoptionConsequences(yard string, plan setup.IntegrationAdoption) []string {
+	result := make([]string, 0, len(plan.Paths))
+	for _, path := range plan.Paths {
 		result = append(result, fmt.Sprintf("yard %s: take matching legacy path under integration management: %s", yard, path))
 	}
 	return result
 }
 
 func (execution *initExecution) checkIntegrationAdoption(ctx context.Context) error {
-	if execution.integrationAdoption.AdoptionFingerprint == "" {
+	if execution.integrationAdoption.Fingerprint == "" {
 		return nil
 	}
-	runtime, ok := execution.platform.(reconcileruntime.Runtime)
+	runtime, ok := execution.platform.(setup.Platform)
 	if !ok {
 		return errors.New("legacy integration adoption runtime is unavailable")
 	}
-	plan, err := runtime.IntegrationPlan(ctx)
+	plan, err := runtime.LegacyIntegrations(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %v", domain.ErrPlanStale, err)
 	}
-	if plan.AdoptionFingerprint != execution.integrationAdoption.AdoptionFingerprint {
+	if plan.Fingerprint != execution.integrationAdoption.Fingerprint {
 		return fmt.Errorf("%w: legacy integration adoption changed after planning", domain.ErrPlanStale)
 	}
 	return nil
@@ -1540,8 +1561,8 @@ func (execution *initExecution) checkReleaseConfigOwnership(ctx context.Context,
 	if !cli.releaseTransitionChild {
 		return nil
 	}
-	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {
-		if _, err := runtime.IntegrationPlan(ctx); err != nil {
+	if runtime, ok := execution.platform.(setup.Platform); ok {
+		if _, err := runtime.LegacyIntegrations(ctx); err != nil {
 			return fmt.Errorf("cannot refresh release configs before integration ownership is established: %w", err)
 		}
 	}
@@ -1549,20 +1570,20 @@ func (execution *initExecution) checkReleaseConfigOwnership(ctx context.Context,
 }
 
 func (execution *initExecution) rebuildPlatform(cli *CLI) {
-	execution.platform = cli.initPlatform(execution.loaded, execution.powerYards)
+	execution.platform = cli.setupPlatform(execution.loaded, execution.powerYards)
 	execution.approvePlatform()
 }
 
 // approvePlatform hands what this plan approves so far to its platform.
 func (execution *initExecution) approvePlatform() {
-	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {
+	if runtime, ok := execution.platform.(setup.Platform); ok {
 		execution.platform = runtime.WithInitApproval(execution.approval())
 	}
 }
 
 func (execution *initExecution) approval() ports.InitApproval {
 	approval := ports.InitApproval{Runtimes: execution.runtimePlan, Hooks: execution.hookPlan, Persist: execution.approvedPersist,
-		LegacyIntegrations: execution.integrationAdoption.AdoptionFingerprint,
+		LegacyIntegrations: execution.integrationAdoption.Fingerprint,
 		Profile:            execution.requestedProfile, ProvisionProfile: execution.provisionProfile,
 		ResourceCommand: execution.resourceCommand, ResourceArguments: execution.resourceArguments}
 	if execution.mode == initReset {
@@ -1584,7 +1605,7 @@ func (execution *initExecution) authorizeRoot(ctx context.Context, cli *CLI, dia
 		return nil
 	}
 	execution.rebuildPlatform(cli)
-	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {
+	if runtime, ok := execution.platform.(setup.Platform); ok {
 		execution.platform = runtime.WithRootAuthorization(func(ctx context.Context, why string) error {
 			return cli.authorizeRootSteps(ctx, diagnostics, operation, []rootStep{{why: why}})
 		})

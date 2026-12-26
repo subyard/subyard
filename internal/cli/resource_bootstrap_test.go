@@ -341,7 +341,7 @@ func TestResourceBootstrapResumesResourceAfterPlatformRebuild(t *testing.T) {
 	// Applying bootstrap rebuilds the real adapter after acquiring sudo privileges.
 	program.options.InitPlatform = nil
 	bootstrap.init.rebuildPlatform(program)
-	runtime := bootstrap.init.platform.(reconcileruntime.Runtime)
+	runtime := nativeRuntime(bootstrap.init.platform)
 	if runtime.ResourceCommand != "demo" || !slices.Equal(runtime.ResourceArguments, []string{"run", "--fixture-value", "two words"}) {
 		t.Fatalf("retained adapter rebuild lost the outer resource command: %q, %q", runtime.ResourceCommand, runtime.ResourceArguments)
 	}
@@ -410,7 +410,7 @@ func TestResourceBootstrapKeepsGitOnlyYardSettingsAsFallback(t *testing.T) {
 	// Retained execution rebuilds the adapter after publishing the local selection.
 	program.options.InitPlatform = nil
 	bootstrap.init.rebuildPlatform(program)
-	runtime := bootstrap.init.platform.(reconcileruntime.Runtime)
+	runtime := nativeRuntime(bootstrap.init.platform)
 	if runtime.Yard.YardName != "cached" || runtime.ResourceCommand != "demo" || !slices.Equal(runtime.ResourceArguments, arguments) {
 		t.Fatalf("retained adapter rebuild lost the selected yard or outer resource arguments: %s, %q, %q", runtime.Yard.YardName, runtime.ResourceCommand, runtime.ResourceArguments)
 	}

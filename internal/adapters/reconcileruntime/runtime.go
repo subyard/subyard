@@ -28,6 +28,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/securityruntime"
 	"github.com/Subyard/Subyard/internal/adapters/testvmsruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -1038,39 +1039,28 @@ func (runtime Runtime) bridgeOwner() ports.InstallationResourceOwner {
 	}
 }
 
-// BridgeConversion is init's assessment of the nested host bridge's IPv4 filter.
-type BridgeConversion int
-
-const (
-	BridgeConversionNone BridgeConversion = iota
-	// BridgeConversionPossible: the host is nested and the bridge could not be
-	// read, so the installer may still convert an owned bridge.
-	BridgeConversionPossible
-	BridgeConversionNeeded
-)
-
 // BridgeFirewallConversion reports whether init turns off the Incus IPv4
 // filter of the owned host bridge on a host inside a user namespace.
-func (runtime Runtime) BridgeFirewallConversion(ctx context.Context) (BridgeConversion, error) {
+func (runtime Runtime) BridgeFirewallConversion(ctx context.Context) (setup.BridgeConversion, error) {
 	if runtime.Incus == nil {
-		return BridgeConversionNone, nil
+		return setup.BridgeConversionNone, nil
 	}
 	nested, err := runtime.hostUsesUserNamespace()
 	if err != nil || !nested {
-		return BridgeConversionNone, err
+		return setup.BridgeConversionNone, err
 	}
 	if ready, err := runtime.incusReady(ctx); err != nil || !ready {
-		return BridgeConversionPossible, err
+		return setup.BridgeConversionPossible, err
 	}
 	name := runtime.hostBridge()
 	status, config, err := runtime.Incus.HostBridge(ctx, name)
 	if err != nil {
-		return BridgeConversionNone, err
+		return setup.BridgeConversionNone, err
 	}
 	if convert, _ := incusclient.AssessBridgeFirewall(name, status, config, runtime.bridgeOwner()); convert {
-		return BridgeConversionNeeded, nil
+		return setup.BridgeConversionNeeded, nil
 	}
-	return BridgeConversionNone, nil
+	return setup.BridgeConversionNone, nil
 }
 
 func versionAtLeast(current, minimum string) bool {
@@ -1571,14 +1561,6 @@ func (runtime Runtime) testVMBackend(desired domain.DesiredPower) (*testvmsrunti
 	}, nil
 }
 
-// ExtrasDetach is the device loss of a pending extras stage. Unverified means
-// the instance could not be read: the stage then detaches any attached yx-*
-// device that no selected profile requests, and Devices is empty.
-type ExtrasDetach struct {
-	Devices    []string
-	Unverified bool
-}
-
 // ExtrasDetachPlanned names the Subyard-owned yx-* devices of the yard that the
 // extras stage detaches because no selected profile requests them, resolved as
 // 09-yard-extras.sh resolves them. This includes a device that only an operator
@@ -1586,17 +1568,17 @@ type ExtrasDetach struct {
 // declaration refusal is returned. A yard without an instance detaches nothing.
 // When the instance cannot be read, for example while Incus is stopped, the
 // result is unverified.
-func (runtime Runtime) ExtrasDetachPlanned(ctx context.Context) (ExtrasDetach, error) {
+func (runtime Runtime) ExtrasDetachPlanned(ctx context.Context) (setup.ExtrasDetach, error) {
 	requests, err := runtime.profileRequests()
 	if err != nil {
-		return ExtrasDetach{}, err
+		return setup.ExtrasDetach{}, err
 	}
 	instance, err := runtime.Incus.Instance(readOnlyProbeContext(ctx), runtime.Yard.IncusProject, runtime.Yard.YardInstanceName)
 	if errors.Is(err, ports.ErrInstanceNotFound) {
-		return ExtrasDetach{}, nil
+		return setup.ExtrasDetach{}, nil
 	}
 	if err != nil {
-		return ExtrasDetach{Unverified: true}, nil
+		return setup.ExtrasDetach{Unverified: true}, nil
 	}
 	// A source refusal belongs to the stage itself; its device is still named.
 	wanted, _, _ := runtime.extrasDevices(ports.ReconcileState{Instance: instance}, requests.extras, nil)
@@ -1606,7 +1588,7 @@ func (runtime Runtime) ExtrasDetachPlanned(ctx context.Context) (ExtrasDetach, e
 			detached = append(detached, name)
 		}
 	}
-	return ExtrasDetach{Devices: detached}, nil
+	return setup.ExtrasDetach{Devices: detached}, nil
 }
 
 func (runtime Runtime) extrasContext() (map[string]string, error) {

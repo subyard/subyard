@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -387,7 +386,7 @@ func TestStrictNativeInspectorsAcceptTheStableYardIDMarker(t *testing.T) {
 	})
 	t.Run("stamped adopted project", func(t *testing.T) {
 		_, execution, fake := adoptionFixture(t)
-		runtime := execution.platform.(reconcileruntime.Runtime)
+		runtime := nativeRuntime(execution.platform)
 		_, _, metadata, _, err := runtime.InspectYardAdoption(context.Background())
 		if err != nil {
 			t.Fatal(err)

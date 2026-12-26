@@ -11,9 +11,9 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -31,8 +31,8 @@ func (prepared *preparedCommand) prepareDeveloperIdentityInit(ctx context.Contex
 	if cli.options.InitPlatform != nil || cli.releaseTransitionChild || bootstrap != nil {
 		return false, nil
 	}
-	runtime := cli.initPlatform(prepared.Loaded, nil).(reconcileruntime.Runtime)
-	if identityInspectionWithoutIncus(ctx, runtime) {
+	runtime := cli.setupPlatform(prepared.Loaded, nil).(setup.Platform)
+	if identityInspectionWithoutIncus(ctx, runtime, prepared.Loaded.Context) {
 		return false, nil
 	}
 	markerPath := config.DeveloperIdentityMarkerPath(prepared.Loaded.Context.Paths.ConfigHome, prepared.Loaded.Context.YardName)
@@ -49,7 +49,7 @@ func (prepared *preparedCommand) prepareDeveloperIdentityInit(ctx context.Contex
 		// and must not depend on reading the guest; a pending rename still fences them.
 		return false, nil
 	}
-	var identity *reconcileruntime.DeveloperIdentityPlan
+	var identity setup.IdentityPlan
 	if markerBefore.Exists {
 		var marker config.DeveloperIdentityMarker
 		if err := json.Unmarshal(markerBefore.Content, &marker); err != nil {
@@ -247,13 +247,13 @@ func (prepared *preparedCommand) prepareDeveloperIdentityInit(ctx context.Contex
 // deferredInitExecution describes the ordinary init that continues an identity
 // prerequisite. Its consent already covers the registration of a recorded yard;
 // observations that need the final account stay conditional.
-func (cli *CLI) deferredInitExecution(ctx context.Context, loaded config.Loaded, request initArguments, runtime reconcileruntime.Runtime, peers []domain.Context, projects []domain.ProjectRecord, stopped bool) (*initExecution, reconcileruntime.Runtime, error) {
+func (cli *CLI) deferredInitExecution(ctx context.Context, loaded config.Loaded, request initArguments, runtime setup.Platform, peers []domain.Context, projects []domain.ProjectRecord, stopped bool) (*initExecution, setup.Platform, error) {
 	execution := &initExecution{loaded: loaded, mode: initReconcile, platform: runtime, powerYards: peers}
 	var err error
 	if execution.runtimePlan, err = runtime.DeferredIdentityRuntimes(); err != nil {
 		return nil, runtime, err
 	}
-	if execution.hostID, execution.hostIDPending, err = configsync.ResolveHostID(runtime.Yard.Paths.ConfigHome, loaded.Environment); err != nil {
+	if execution.hostID, execution.hostIDPending, err = configsync.ResolveHostID(loaded.Context.Paths.ConfigHome, loaded.Environment); err != nil {
 		return nil, runtime, err
 	}
 	if err = cli.prepareYardAdoption(ctx, execution, request, true); err != nil {
@@ -263,7 +263,7 @@ func (cli *CLI) deferredInitExecution(ctx context.Context, loaded config.Loaded,
 		return nil, runtime, err
 	}
 	execution.hookPlan.CaptureOwnerProjects(projects)
-	runtime.HookPlan = execution.hookPlan
+	runtime = runtime.WithHookPlan(execution.hookPlan)
 	if err = runtime.PrepareProjectMetadata(ctx); err != nil {
 		return nil, runtime, err
 	}

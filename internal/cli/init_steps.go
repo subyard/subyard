@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -192,7 +192,7 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 			steps[len(steps)-1].Observed = boundedStepList(steps[len(steps)-1].Observed+"; ", strings.Split(native.Diagnostic, "; "), "; ", "diagnostics")
 		}
 		if execution.mode == initReconcile && native.Stage.ID == ports.ReconcileStageProvision {
-			for index, path := range execution.integrationAdoption.Adoption {
+			for index, path := range execution.integrationAdoption.Paths {
 				appendStep(fmt.Sprintf("init.integration-adoption.%d", index), path, "matching legacy artifact enrolled during approved provisioning",
 					"native integration inventory and structured ownership receipts confirm enrollment performed within provisioning",
 					fmt.Sprintf("yard %s: take matching legacy path under integration management during provisioning: %s", yard.YardName, path), false, false)
@@ -202,7 +202,9 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 			}
 		}
 	}
-	steps = append(steps, execution.runtimePlan.OperationSteps(target)...)
+	if execution.runtimePlan != nil {
+		steps = append(steps, execution.runtimePlan.OperationSteps(target)...)
+	}
 	// Retirement runs after the runtimes converge and before the hook retry. A
 	// record of a runtime this init refreshes goes only if that runtime then
 	// converges, which retirement checks afresh.
@@ -299,7 +301,14 @@ func (execution *initExecution) stateBinding() string {
 		Services  [2][]yardnetwork.HostService
 		Default   [2]bool
 	}{
-		execution.adoption.binding(), execution.legacyLeftover, bootstrap, integration, setups, execution.powerPaths, execution.hostID, slices.Clone(execution.powerYards), execution.approvedPlan, execution.teardownResources, execution.resetBinding(), execution.profileProvision.StateBinding(), execution.runtimePlan.Binding(), execution.hookPlan.Binding(), execution.networkPairs, execution.networkServices, [2]bool{execution.networkDefault, execution.networkMayDefault}})
+		execution.adoption.binding(), execution.legacyLeftover, bootstrap, integration, setups, execution.powerPaths, execution.hostID, slices.Clone(execution.powerYards), execution.approvedPlan, execution.teardownResources, execution.resetBinding(), execution.profileProvision.StateBinding(), planBinding(execution.runtimePlan), planBinding(execution.hookPlan), execution.networkPairs, execution.networkServices, [2]bool{execution.networkDefault, execution.networkMayDefault}})
+}
+
+func planBinding(plan ports.InitPlan) (binding string) {
+	if plan != nil {
+		binding = plan.Binding()
+	}
+	return binding
 }
 
 func (execution *initExecution) resetBinding() string {
@@ -315,8 +324,8 @@ func (execution *initExecution) resetBinding() string {
 // planning. A yard without an instance detaches nothing; when the instance
 // cannot be read, the plan says that any attached yx-* device no selected
 // profile requests is detached.
-func (execution *initExecution) assessExtrasDetach(ctx context.Context, runtime reconcileruntime.Runtime) error {
-	execution.extrasDetach = reconcileruntime.ExtrasDetach{}
+func (execution *initExecution) assessExtrasDetach(ctx context.Context, runtime setup.Platform) error {
+	execution.extrasDetach = setup.ExtrasDetach{}
 	if execution.mode == initReset || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
 		return step.Stage.ID == ports.ReconcileStageExtras && !step.Converged
 	}) {
@@ -333,7 +342,7 @@ func (execution *initExecution) assessExtrasDetach(ctx context.Context, runtime 
 // assessRouteRemoval records the route mounts and the core kvm device that the
 // pending instance stage removes, so the plan names them and a VM yard's
 // restart for route mounts.
-func (execution *initExecution) assessRouteRemoval(ctx context.Context, runtime reconcileruntime.Runtime) error {
+func (execution *initExecution) assessRouteRemoval(ctx context.Context, runtime setup.Platform) error {
 	execution.routeRemoval = nil
 	execution.kvmDetach = false
 	if execution.mode == initReset || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
@@ -357,7 +366,7 @@ func (execution *initExecution) incusStagePending() bool {
 }
 
 // assessHostPackages records the packages that the pending Incus stage installs.
-func (execution *initExecution) assessHostPackages(runtime reconcileruntime.Runtime) (err error) {
+func (execution *initExecution) assessHostPackages(runtime setup.Platform) (err error) {
 	execution.hostPackages = nil
 	if execution.incusStagePending() {
 		execution.hostPackages, err = runtime.IncusStagePackages()
@@ -374,8 +383,8 @@ func (execution *initExecution) hostPackagesConsequence() string {
 
 // assessBridgeConversion records whether the pending Incus stage changes the
 // host bridge's IPv4 filter. Reset runs that stage as well.
-func (execution *initExecution) assessBridgeConversion(ctx context.Context, runtime reconcileruntime.Runtime) error {
-	execution.bridgeConversion = reconcileruntime.BridgeConversionNone
+func (execution *initExecution) assessBridgeConversion(ctx context.Context, runtime setup.Platform) error {
+	execution.bridgeConversion = setup.BridgeConversionNone
 	if !execution.incusStagePending() {
 		return nil
 	}
@@ -391,9 +400,9 @@ func (execution *initExecution) bridgeConversionConsequence() string {
 	bridge := execution.loaded.Context.IncusBridge
 	const interruption = "briefly interrupting networking of running yards on that bridge"
 	switch execution.bridgeConversion {
-	case reconcileruntime.BridgeConversionNeeded:
+	case setup.BridgeConversionNeeded:
 		return fmt.Sprintf("turn off the %s IPv4 bridge filter inside a user namespace, %s", bridge, interruption)
-	case reconcileruntime.BridgeConversionPossible:
+	case setup.BridgeConversionPossible:
 		return fmt.Sprintf("if the owned %s bridge has its IPv4 filter on, turn it off inside a user namespace, %s", bridge, interruption)
 	}
 	return ""
@@ -410,11 +419,11 @@ const defaultIsolationConsequence = "if the host is then without a saved network
 // with DefaultOn, enable isolation. A conditional stage under isolation, or
 // one that enables it, reports the declarations it cannot resolve, as the
 // plan does not refuse them.
-func (execution *initExecution) recordNetworkStage(runtime reconcileruntime.Runtime) error {
+func (execution *initExecution) recordNetworkStage(runtime setup.Platform) error {
 	execution.networkPairs = [2][]yardnetwork.Pair{}
 	execution.networkServices = [2][]yardnetwork.HostService{}
 	execution.networkDefault, execution.networkMayDefault = false, false
-	service, _ := runtime.NetworkPolicy.(*yardnetwork.Service)
+	service := runtime.Network()
 	index := slices.IndexFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
 		return step.Stage.ID == ports.ReconcileStageNetworkPolicy && !step.Converged
 	})

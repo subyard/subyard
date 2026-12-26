@@ -18,6 +18,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/guestconfig"
@@ -1675,7 +1676,7 @@ func TestInitPlanDisclosesExtrasDetachAndDiagnostics(t *testing.T) {
 	extras := application.ReconcileStage{ID: ports.ReconcileStageExtras, Label: "yard extras"}
 	execution := &initExecution{mode: initReconcile, loaded: config.Loaded{Context: domain.Context{YardName: "box", IncusProject: "subyard-box", YardInstanceName: "yard-box"}}}
 	execution.plan = application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: extras, Diagnostic: `YARD_DEVICES entry "kvm" in /p/profile.conf is not applicable to VM yards`}}}
-	execution.extrasDetach = reconcileruntime.ExtrasDetach{Devices: []string{"yx-dev-dri-renderD128", "yx-dev-fuse"}}
+	execution.extrasDetach = setup.ExtrasDetach{Devices: []string{"yx-dev-dri-renderD128", "yx-dev-fuse"}}
 	steps := execution.operationSteps()
 	index := slices.IndexFunc(steps, func(step domain.OperationStep) bool { return step.ID == "init.stage.extras" })
 	if index < 0 {
@@ -1687,7 +1688,7 @@ func TestInitPlanDisclosesExtrasDetachAndDiagnostics(t *testing.T) {
 		t.Fatalf("extras step = %#v", step)
 	}
 	// An unreadable instance discloses the generic loss.
-	execution.extrasDetach = reconcileruntime.ExtrasDetach{Unverified: true}
+	execution.extrasDetach = setup.ExtrasDetach{Unverified: true}
 	if step := execution.operationSteps()[index]; step.Consequence != "yard box: detaches any attached yx-* device that no selected profile requests (the instance is not readable now)" {
 		t.Fatalf("unverified extras step = %#v", step)
 	}
@@ -1696,7 +1697,7 @@ func TestInitPlanDisclosesExtrasDetachAndDiagnostics(t *testing.T) {
 	for index := range 25 {
 		many = append(many, fmt.Sprintf("yx-%s-%02d", strings.Repeat("long-mount-name", 3), index))
 	}
-	execution.extrasDetach = reconcileruntime.ExtrasDetach{Devices: many}
+	execution.extrasDetach = setup.ExtrasDetach{Devices: many}
 	step = execution.operationSteps()[index]
 	step.DependsOn = nil
 	if err := domain.ValidateOperationSteps([]domain.OperationStep{step}); err != nil {
@@ -1705,7 +1706,7 @@ func TestInitPlanDisclosesExtrasDetachAndDiagnostics(t *testing.T) {
 	if consequence := step.Consequence; len(consequence) > 512 || !strings.Contains(consequence, many[0]) || !regexp.MustCompile(` and \d+ more$`).MatchString(consequence) {
 		t.Fatalf("unbounded consequence %q", consequence)
 	}
-	execution.extrasDetach = reconcileruntime.ExtrasDetach{}
+	execution.extrasDetach = setup.ExtrasDetach{}
 	// Many VM not-applicable diagnostics stay within the step text bound too.
 	var diagnostics []string
 	for index := range 12 {
@@ -1739,13 +1740,13 @@ func TestInitExtrasDetachPreviewReadsNoIncusOnColdHost(t *testing.T) {
 	execution.plan = application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: incusStage}, {Stage: extrasStage, Conditional: true}}}
 	// The unreadable instance discloses the generic loss, since a deselected
 	// profile's device can remain attached.
-	if err := execution.assessExtrasDetach(context.Background(), runtime); err != nil || len(execution.extrasDetach.Devices) != 0 || !execution.extrasDetach.Unverified {
+	if err := execution.assessExtrasDetach(context.Background(), nativeSetup(runtime)); err != nil || len(execution.extrasDetach.Devices) != 0 || !execution.extrasDetach.Unverified {
 		t.Fatalf("cold init detach preview = %#v, %v", execution.extrasDetach, err)
 	}
 	// A leftover instance of a yard being registered is inspected too.
 	incus.Err, execution.bootstrap = nil, &initBootstrap{}
 	incus.Instances = map[string]ports.InstanceInfo{"subyard/yard": {Name: "yard", Project: "subyard", LocalDevices: map[string]map[string]string{"yx-dev-kvm": {}}}}
-	if err := execution.assessExtrasDetach(context.Background(), runtime); err != nil || execution.extrasDetach.Unverified || strings.Join(execution.extrasDetach.Devices, " ") != "yx-dev-kvm" {
+	if err := execution.assessExtrasDetach(context.Background(), nativeSetup(runtime)); err != nil || execution.extrasDetach.Unverified || strings.Join(execution.extrasDetach.Devices, " ") != "yx-dev-kvm" {
 		t.Fatalf("leftover instance detach = %#v, %v", execution.extrasDetach, err)
 	}
 	// A declaration refusal refuses planning even when Incus is unreadable.
@@ -1755,7 +1756,7 @@ func TestInitExtrasDetachPreviewReadsNoIncusOnColdHost(t *testing.T) {
 	}
 	writeCLIFile(t, filepath.Join(root, "config", "profiles", "bad", "profile.conf"), "YARD_DEVICES='tape'\n", 0o600)
 	runtime.Environment = []string{"ENVIRONMENT_PROFILES=bad"}
-	if err := execution.assessExtrasDetach(context.Background(), runtime); err == nil || !strings.Contains(err.Error(), `invalid YARD_DEVICES entry "tape"`) {
+	if err := execution.assessExtrasDetach(context.Background(), nativeSetup(runtime)); err == nil || !strings.Contains(err.Error(), `invalid YARD_DEVICES entry "tape"`) {
 		t.Fatalf("declaration refusal hidden: %v", err)
 	}
 }

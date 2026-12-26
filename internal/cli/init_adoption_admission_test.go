@@ -157,7 +157,7 @@ func installedUnmarkedFixture(t *testing.T, implicitDefault ...bool) (*CLI, *ini
 	incus.Reconcile.ProfileDevices["eth0"]["network"] = loaded.Context.IncusBridge
 	incus.TeardownResources = []ports.TeardownResource{{Kind: "project", Name: loaded.Context.IncusProject, Binding: "project"}, {Kind: "profile", Name: "default", Binding: "profile"}, {Kind: "instance", Name: instance.Name, Binding: "instance"}, {Kind: "volume", Name: volume, Pool: pool, Binding: "volume"}}
 	canonicalInstanceFixture(runtime, incus)
-	execution := &initExecution{loaded: loaded, platform: runtime, hostID: hostID}
+	execution := &initExecution{loaded: loaded, platform: nativeSetup(runtime), hostID: hostID}
 	return program, execution, incus, path
 }
 
@@ -217,7 +217,7 @@ func TestYardAdoptionRefusesForeignIncompleteAndExpandedScope(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, execution, incus := adoptionFixture(t)
-			runtime := execution.platform.(reconcileruntime.Runtime)
+			runtime := nativeRuntime(execution.platform)
 			test.change(&runtime, incus.Incus)
 			if _, _, _, _, err := runtime.InspectYardAdoption(context.Background()); err == nil {
 				t.Fatal("unsafe yard admitted")
@@ -337,9 +337,9 @@ func TestYardAdoptionRejectsUnknownInitialPermission(t *testing.T) {
 				incus.Reconcile.Instance.LocalDevices["srv"]["readonly"] = "false"
 				incus.Reconcile.Instance.Devices["srv"]["readonly"] = "false"
 			case "network-drift":
-				native := execution.platform.(reconcileruntime.Runtime)
+				native := nativeRuntime(execution.platform)
 				native.NetworkPolicy = unmarkedNetworkFixture{physical: true}
-				execution.platform = native
+				execution.platform = nativeSetup(native)
 			}
 			if kind == "GPU" && incus.Reconcile.ProjectConfig["restricted.devices.gpu"] != "allow" {
 				t.Fatal("GPU precondition missing")
@@ -379,7 +379,7 @@ func TestYardAdoptionMissingConfigHomeAssessment(t *testing.T) {
 			}
 			runtime := program.initPlatform(loaded, nil).(reconcileruntime.Runtime)
 			runtime.Incus = &testkit.Incus{}
-			execution := &initExecution{loaded: loaded, platform: runtime}
+			execution := &initExecution{loaded: loaded, platform: nativeSetup(runtime)}
 			err = program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: scenario == "explicit"}, true)
 			if scenario == "plain" || scenario == "broad-directory" {
 				// An operator-owned broader root is narrowed, not refused.
@@ -456,9 +456,9 @@ func TestYardAdoptionImplicitDefaultRegistration(t *testing.T) {
 				}
 			case "named-missing":
 				execution.loaded.Context.YardName = "other"
-				native := execution.platform.(reconcileruntime.Runtime)
+				native := nativeRuntime(execution.platform)
 				native.Yard = execution.loaded.Context
-				execution.platform = native
+				execution.platform = nativeSetup(native)
 			}
 			err = program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true)
 			unsafe := strings.HasPrefix(scenario, "unsafe-") || scenario == "missing-host" || scenario == "named-missing"
@@ -535,10 +535,10 @@ func TestYardAdoptionDeclaredPublication(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			program, execution, incus, _ := installedAdoptionFixture(t, true)
 			tail := "one"
-			native := execution.platform.(reconcileruntime.Runtime)
+			native := nativeRuntime(execution.platform)
 			native.Profiles = []profile.Definition{{Name: "synthetic", InstancePublication: &profile.RevisionedSettingsPublication{SchemaKey: "user.subyard.synthetic_schema", SchemaValue: "1", RevisionKey: "user.subyard.synthetic_revision", DisabledSetting: "SYN_ENABLED", LegacySettingsCount: 1, Settings: []profile.PublicationSetting{{Name: "SYN_IMAGE"}, {Name: "SYN_LIMIT", LegacyDefault: &tail}}}}}
 			native.Environment = append(native.Environment, "SYN_ENABLED=0", "SYN_IMAGE=images:debian/13/cloud", "SYN_LIMIT=one")
-			execution.platform = native
+			execution.platform = nativeSetup(native)
 			old := "0:" + strings.Repeat("a", 64) + ":images:debian/13/cloud"
 			modern := "0:" + strings.Repeat("b", 64) + ":images:debian/13/cloud:one"
 			if scenario == "initial-foreign-source" || scenario == "own-source" {
@@ -548,7 +548,7 @@ func TestYardAdoptionDeclaredPublication(t *testing.T) {
 				}
 				native.Profiles[0].InstancePublication.Settings[0] = profile.PublicationSetting{Name: "SYN_SOURCE", FallbackSetting: "YARD_NAME"}
 				native.Environment = append(native.Environment, "SYN_SOURCE="+source, "YARD_NAME="+source)
-				execution.platform = native
+				execution.platform = nativeSetup(native)
 				old = "0:" + strings.Repeat("a", 64) + ":" + source
 				modern = "0:" + strings.Repeat("b", 64) + ":" + source + ":one"
 			}

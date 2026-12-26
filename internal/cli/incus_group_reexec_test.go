@@ -79,7 +79,7 @@ func TestIncusInstallationRetainsPreparedCommandEnvironment(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			platform := program.initPlatform(loaded, nil)
+			platform := program.setupPlatform(loaded, nil)
 			arguments := []string{"run", "--label=two words '$HOME'", "--", "--yes"}
 			if scenario == "resource continuation" {
 				definition, _ := program.resources.Lookup("demo")
@@ -114,7 +114,7 @@ func TestIncusInstallationRetainsPreparedCommandEnvironment(t *testing.T) {
 				t.Fatal("installer lost caller override")
 			}
 			if scenario == "resource continuation" {
-				runtime := platform.(reconcileruntime.Runtime)
+				runtime := nativeRuntime(platform)
 				if runtime.ResourceCommand != "demo" || !slices.Equal(runtime.ResourceArguments, arguments) {
 					t.Fatal("installer changed retained resource arguments")
 				}
@@ -172,7 +172,7 @@ func TestIncusPrerequisiteRejectsInstallerDriftBeforeOwnerPublication(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			execution := &initExecution{loaded: loaded, platform: runtime, inputBaseline: baseline, runtimePlan: runtimePlan, hookPlan: hooks, hookProjects: []domain.ProjectRecord{}}
+			execution := &initExecution{loaded: loaded, platform: nativeSetup(runtime), inputBaseline: baseline, runtimePlan: runtimePlan, hookPlan: hooks, hookProjects: []domain.ProjectRecord{}}
 			execution.hostID, execution.hostIDPending, err = configsync.ResolveHostID(loaded.Context.Paths.ConfigHome, loaded.Environment)
 			if err != nil {
 				t.Fatal(err)
@@ -186,7 +186,7 @@ func TestIncusPrerequisiteRejectsInstallerDriftBeforeOwnerPublication(t *testing
 				t.Fatal(err)
 			}
 			execution.rebuildPlatform(program)
-			attached := execution.platform.(reconcileruntime.Runtime)
+			attached := nativeRuntime(execution.platform)
 			// The synthetic installer provides both server access and native ACL tools.
 			attached.ACLToolsAvailable = func() (bool, error) {
 				_, err := os.Stat(marker)
@@ -195,7 +195,7 @@ func TestIncusPrerequisiteRejectsInstallerDriftBeforeOwnerPublication(t *testing
 				}
 				return err == nil, err
 			}
-			execution.platform = attached
+			execution.platform = nativeSetup(attached)
 			if attached.RuntimePlan != runtimePlan || attached.HookPlan != hooks {
 				t.Fatal("native rebuild discarded approved plans")
 			}

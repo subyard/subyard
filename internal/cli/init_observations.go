@@ -3,13 +3,14 @@ package cli
 import (
 	"bytes"
 	"context"
+	"io"
 	"slices"
 	"strings"
 	"sync"
 
-	"github.com/Subyard/Subyard/internal/adapters/incusclient"
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
@@ -21,19 +22,20 @@ type initStageObservation struct {
 }
 
 type initStageObserver struct {
-	reconcileruntime.Runtime
-	stages  []application.ReconcileStage
-	results []initStageObservation
+	setup.Platform
+	diagnostics io.Writer
+	stages      []application.ReconcileStage
+	results     []initStageObservation
 }
 
 func (observer *initStageObserver) ObserveStage(ctx context.Context, id ports.ReconcileStageID) (ports.ReconcileStageObservation, error) {
 	index := slices.IndexFunc(observer.stages, func(stage application.ReconcileStage) bool { return stage.ID == id })
 	if index < 0 || !observer.results[index].observed {
-		return observer.Runtime.ObserveStage(ctx, id)
+		return observer.Platform.ObserveStage(ctx, id)
 	}
 	result := &observer.results[index]
-	if observer.Stderr != nil {
-		if _, err := observer.Stderr.Write(result.output.Bytes()); err != nil {
+	if observer.diagnostics != nil {
+		if _, err := observer.diagnostics.Write(result.output.Bytes()); err != nil {
 			return ports.ReconcileStageObservation{}, err
 		}
 	}
@@ -41,27 +43,22 @@ func (observer *initStageObserver) ObserveStage(ctx context.Context, id ports.Re
 	return result.ReconcileStageObservation, result.err
 }
 
-func (cli *CLI) initBatchEligible(ctx context.Context, execution *initExecution) bool {
-	runtime, ok := execution.platform.(reconcileruntime.Runtime)
-	_, nativeReader := runtime.Incus.(*incusclient.Client)
-	_, nativeExecutor := runtime.Executor.(*incusclient.Client)
-	return ok && nativeReader && nativeExecutor && cli.options.InitPlatform == nil && cli.options.Incus == nil && cli.options.Executor == nil && cli.options.NetworkPolicy == nil &&
+func (cli *CLI) initBatchEligible(execution *initExecution) bool {
+	runtime, ok := execution.platform.(setup.Platform)
+	return ok && runtime.ParallelReads() && cli.options.InitPlatform == nil && cli.options.Incus == nil && cli.options.Executor == nil && cli.options.NetworkPolicy == nil &&
 		cli.options.IntegrationRuntime == nil && cli.options.ProfileRuntime == nil && !cli.retainedAdapterCompatibility &&
-		!cli.releaseTransitionChild && execution.mode == initReconcile && execution.bootstrap == nil && execution.requestedProfile == "" && execution.resourceCommand == "" && execution.provisionProfile == "" && execution.adoption == nil && !runtime.AdoptLegacyIntegrations &&
-		runtime.SourceReader == nil && runtime.PreparedSources == nil && runtime.ACLToolsAvailable == nil
+		!cli.releaseTransitionChild && execution.mode == initReconcile && execution.bootstrap == nil && execution.requestedProfile == "" && execution.resourceCommand == "" && execution.provisionProfile == "" && execution.adoption == nil
 }
 
-func initReadyStageObserver(ctx context.Context, runtime reconcileruntime.Runtime, stages []application.ReconcileStage,
+func initReadyStageObserver(ctx context.Context, runtime setup.Platform, yard domain.Context, diagnostics io.Writer, stages []application.ReconcileStage,
 	known map[ports.ReconcileStageID]ports.ReconcileStageObservation) ports.ReconcileStageRunner {
-	observer := &initStageObserver{Runtime: runtime, stages: stages, results: make([]initStageObservation, len(stages))}
+	observer := &initStageObserver{Platform: runtime, diagnostics: diagnostics, stages: stages, results: make([]initStageObservation, len(stages))}
 	observe := func(index int) {
 		if observation, found := known[stages[index].ID]; found {
 			observer.results[index].ReconcileStageObservation, observer.results[index].observed = observation, true
 			return
 		}
-		probe := runtime
-		probe.Stdin = nil
-		probe.Stdout, probe.Stderr = &observer.results[index].output, &observer.results[index].output
+		probe := runtime.WithProbeOutput(&observer.results[index].output)
 		observer.results[index].ReconcileStageObservation, observer.results[index].err = probe.ObserveStage(ctx, stages[index].ID)
 		observer.results[index].observed = true
 	}
@@ -75,7 +72,7 @@ func initReadyStageObserver(ctx context.Context, runtime reconcileruntime.Runtim
 			return observer
 		}
 	}
-	instance, err := runtime.Incus.Instance(ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName)
+	instance, err := runtime.Instances().Instance(ctx, yard.IncusProject, yard.YardInstanceName)
 	if err != nil || !strings.EqualFold(instance.Status, "running") {
 		return observer
 	}

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -177,13 +176,13 @@ func TestSelectedProvisionLeavesRegistrationToInit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime := execution.platform.(reconcileruntime.Runtime)
+	runtime := nativeRuntime(execution.platform)
 	runtime.Environment = environmentList(loaded.Environment, nil)
 	runtime.HostDeviceRoot = testkit.TempDir(t)
 	canonicalInstanceFixture(runtime, incus)
 	// The selection does not use the test-VM service; init removed its route mount.
 	removeServiceRoute(incus.Reconcile.Instance)
-	execution.loaded, execution.platform = loaded, runtime
+	execution.loaded, execution.platform = loaded, nativeSetup(runtime)
 	writeLegacyRecord(t, execution, nil)
 	program.options.InitPlatform = runtime
 	if _, err := program.prepareProfileBootstrap(context.Background(), loaded, "fixture-selected", "provision", nil, config.ScopeYard); err == nil || !strings.Contains(err.Error(), "run yard -Y default init first") {
@@ -212,7 +211,7 @@ func TestProvisionBootstrapPreservesGroupReexecContinuation(t *testing.T) {
 	}
 	program.options.InitPlatform = nil
 	bootstrap.init.rebuildPlatform(program)
-	runtime := bootstrap.init.platform.(reconcileruntime.Runtime)
+	runtime := nativeRuntime(bootstrap.init.platform)
 	if runtime.ProvisionProfile != "sample" {
 		t.Fatalf("group reexec lost provision continuation: %q", runtime.ProvisionProfile)
 	}

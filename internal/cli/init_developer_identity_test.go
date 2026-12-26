@@ -43,7 +43,7 @@ func TestIdentityPrerequisitePlanPassesOperationPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	execution.hookPlan.CaptureOwnerProjects([]domain.ProjectRecord{{Schema: 1, ProjectID: "project", Name: "project", YardPath: "/srv/workspaces/project/src", SSHHost: "yard", Mode: domain.ProjectSync}})
-	runtime.HookPlan = execution.hookPlan
+	runtime = nativeRuntime(nativeSetup(runtime).WithHookPlan(execution.hookPlan))
 	if err := runtime.PrepareProjectMetadata(context.Background()); err != nil {
 		t.Fatal(err)
 	}

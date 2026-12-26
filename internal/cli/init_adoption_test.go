@@ -62,7 +62,7 @@ func installedAdoptionFixture(t *testing.T, implicitDefault ...bool) (*CLI, *ini
 	t.Helper()
 	program, execution, incus, path := installedUnmarkedFixture(t, implicitDefault...)
 	fake := &adoptionIncus{Incus: incus}
-	runtime := execution.platform.(reconcileruntime.Runtime)
+	runtime := nativeRuntime(execution.platform)
 	runtime.Environment = environmentList(structuredCommandContext(execution.loaded), nil)
 	// Host free space is not an input of these contracts; the storage floor owns its own tests.
 	runtime.Environment = append(runtime.Environment, "MIN_DISK_GIB=0", "RESUME_MIN_DISK_GIB=0")
@@ -75,7 +75,7 @@ func installedAdoptionFixture(t *testing.T, implicitDefault ...bool) (*CLI, *ini
 		return os.ReadFile("../../scripts/lib/project-config.sh")
 	}
 	runtime.Incus = fake
-	execution.platform = runtime
+	execution.platform = nativeSetup(runtime)
 	program.options.Incus = fake
 	return program, execution, fake, path
 }
@@ -247,7 +247,7 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 					requireDiagnosticNoError(t, os.Symlink(record+".target", record))
 				}
 			}
-			runtime := execution.platform.(reconcileruntime.Runtime)
+			runtime := nativeRuntime(execution.platform)
 			runtime.Executor = adoptionHookExecutor{}
 			fake.ServerInfo.Version = "6.0.7"
 			fake.Reconcile.HostPoolFound, fake.Reconcile.HostNetworkFound = true, true
@@ -374,7 +374,7 @@ func TestYardAdoptionAdmitsConfiguredNativeKinds(t *testing.T) {
 	for _, kind := range []string{"nested", "unselected-memory", "no-host", "vm", "base-image", "foreign-image", "duplicate-image"} {
 		t.Run(kind, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
-			runtime := execution.platform.(reconcileruntime.Runtime)
+			runtime := nativeRuntime(execution.platform)
 			instance := &fake.Reconcile.Instance
 			if strings.Contains(kind, "image") {
 				instance.Config["volatile.base_image"] = strings.Repeat("a", 64)
@@ -443,7 +443,7 @@ func TestYardAdoptionVMVerifiedDiskBusMetadata(t *testing.T) {
 	for _, scenario := range []string{"9p", "virtiofs", "stopped", "unknown-device", "undeclared-disk", "wrong-type", "local-disk-any-state", "profile-disk", "profile-invalid-bus", "container-local-disk", "container-profile-disk", "disk-policy-drift"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
-			runtime := execution.platform.(reconcileruntime.Runtime)
+			runtime := nativeRuntime(execution.platform)
 			runtime.Environment = append(runtime.Environment, "HOST_MOUNTS=fixture-mount:/mnt/fixture:ro:0755")
 			canonicalInstanceFixture(runtime, fake.Incus)
 			instance := &fake.Reconcile.Instance
@@ -529,7 +529,7 @@ func TestYardAdoptionVMRuntimeMetadata(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
-			runtime := execution.platform.(reconcileruntime.Runtime)
+			runtime := nativeRuntime(execution.platform)
 			instance := &fake.Reconcile.Instance
 			if !test.container {
 				canonicalAdoptionVMFixture(&runtime, instance)
@@ -564,7 +564,7 @@ func TestYardAdoptionSSHNativeBoundary(t *testing.T) {
 	for _, scenario := range []string{"vm-relay", "vm-proxy", "container-proxy", "container-missing", "container-modified"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
-			runtime := execution.platform.(reconcileruntime.Runtime)
+			runtime := nativeRuntime(execution.platform)
 			instance := &fake.Reconcile.Instance
 			proxy := maps.Clone(instance.LocalDevices["ssh"])
 			if strings.HasPrefix(scenario, "vm-") {
@@ -593,7 +593,7 @@ func TestYardAdoptionRegisteredBindDevices(t *testing.T) {
 	for _, scenario := range []string{"legacy", "current", "unregistered", "other-yard", "sync", "source", "path", "options", "expanded", "inherited", "collision", "symlink", "malformed", "broad-directory", "stale-record"} {
 		t.Run(scenario, func(t *testing.T) {
 			program, execution, fake := adoptionFixture(t)
-			runtime := execution.platform.(reconcileruntime.Runtime)
+			runtime := nativeRuntime(execution.platform)
 			record := domain.ProjectRecord{Schema: 1, ProjectID: "Demo.Project", Name: "Demo", HostPath: "/host/project", YardPath: "/srv/workspaces/Demo.Project/src", Mode: domain.ProjectBind, SSHHost: runtime.Yard.SSHHost}
 			if scenario == "current" {
 				record.IdentityVersion = 2
@@ -765,7 +765,7 @@ func TestYardAdoptionTakesExistingDevicesAsFound(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
-			runtime := execution.platform.(reconcileruntime.Runtime)
+			runtime := nativeRuntime(execution.platform)
 			instance := &fake.Reconcile.Instance
 			change(&runtime, instance, fake)
 			for device, values := range instance.LocalDevices {
@@ -786,7 +786,7 @@ func TestYardAdoptionRefusesPersistentVolumeIdentityDrift(t *testing.T) {
 	for _, scenario := range []string{"other-volume", "other-path", "extra-option", "missing"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
-			runtime := execution.platform.(reconcileruntime.Runtime)
+			runtime := nativeRuntime(execution.platform)
 			instance := &fake.Reconcile.Instance
 			switch scenario {
 			case "other-volume":
@@ -834,7 +834,7 @@ func TestYardAdoptionTakesProfileDevicesAsFound(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
-			runtime := execution.platform.(reconcileruntime.Runtime)
+			runtime := nativeRuntime(execution.platform)
 			fake.Reconcile.ProfileDevices[test.device][test.key] = test.value
 			fake.Reconcile.Instance.Devices[test.device] = maps.Clone(fake.Reconcile.ProfileDevices[test.device])
 			_, _, metadata, _, err := runtime.InspectYardAdoption(context.Background())
@@ -878,7 +878,7 @@ func registeredIngressOwner(t *testing.T) (*migration.RegisteredYardMigration, *
 	t.Helper()
 	_, execution, base := adoptionFixture(t)
 	fake := &adoptionIngressIncus{adoptionIncus: base}
-	runtime := execution.platform.(reconcileruntime.Runtime)
+	runtime := nativeRuntime(execution.platform)
 	runtime.Incus = fake
 	specs := []resource.ResourceSpec{}
 	for _, row := range [][2]string{
@@ -1034,7 +1034,7 @@ func TestRegisteredOwnerIngressEntersManagementAsFound(t *testing.T) {
 
 func registeredRefusalOwner(t *testing.T, execution *initExecution, fake *adoptionIncus) (*migration.RegisteredYardMigration, reconcileruntime.Runtime, resource.ProxyContract) {
 	t.Helper()
-	runtime := execution.platform.(reconcileruntime.Runtime)
+	runtime := nativeRuntime(execution.platform)
 	spec, err := resource.ParseResource("sample", "server", strings.NewReader("COMMAND=server\nHANDLER=handler.sh\nTITLE=sample\nPROXY=\"sample-server SAMPLE_HOST SAMPLE_PORT tcp:127.0.0.1:9119 owner-metadata-v1 loopback-or-tailscale\"\nACTION=\"up up security-change reversible\"\nACTION=\"down down security-change reversible\"\nBRINGUP=up\nSHUTDOWN=down\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -1164,7 +1164,7 @@ func TestRegisteredMigrationReportsNestingAndIDMapDifferences(t *testing.T) {
 
 func TestAdoptionRefusalsSurviveOperatorStderr(t *testing.T) {
 	_, execution, fake := adoptionFixture(t)
-	runtime := execution.platform.(reconcileruntime.Runtime)
+	runtime := nativeRuntime(execution.platform)
 	instance := &fake.Reconcile.Instance
 	delete(instance.LocalDevices, "srv")
 	delete(instance.Devices, "srv")
@@ -1189,7 +1189,7 @@ func TestAdoptionRefusalsSurviveOperatorStderr(t *testing.T) {
 
 func TestYardAdoptionAllowsAbsentSelectedTelemetry(t *testing.T) {
 	_, execution, fake := adoptionFixture(t)
-	runtime := execution.platform.(reconcileruntime.Runtime)
+	runtime := nativeRuntime(execution.platform)
 	runtime.RepositoryRoot = testkit.TempDir(t)
 	if err := os.MkdirAll(filepath.Join(runtime.RepositoryRoot, "config/profiles/telemetry"), 0700); err != nil {
 		t.Fatal(err)
@@ -1208,7 +1208,7 @@ func TestYardAdoptionAllowsAbsentSelectedTelemetry(t *testing.T) {
 // Only declared historical adoption keys are accepted; removed profile keys remain foreign.
 func TestYardAdoptionPreservesOnlyDeclaredRetiredKeys(t *testing.T) {
 	_, execution, fake := adoptionFixture(t)
-	runtime := execution.platform.(reconcileruntime.Runtime)
+	runtime := nativeRuntime(execution.platform)
 	runtime.Incus = fake
 	writeCLIFile(t, filepath.Join(runtime.RepositoryRoot, "config/retired-components.json"), `{"schema_version":1,"components":[{"kind":"integration","id":"old-tool","adoption_keys":["user.subyard.old_provision","user.subyard.old_proxy","user.subyard.deferred_publication.old-tool"]},{"kind":"profile","id":"removed-profile"}]}`, 0644)
 	instance := &fake.Reconcile.Instance
@@ -1239,7 +1239,7 @@ func TestYardAdoptionContextIsStableAcrossProcessLabels(t *testing.T) {
 	_, execution, fake := adoptionFixture(t)
 	inspect := func(pid string) map[string]string {
 		t.Helper()
-		runtime := execution.platform.(reconcileruntime.Runtime)
+		runtime := nativeRuntime(execution.platform)
 		runtime.Yard.Paths.RepositoryRoot = "/proc/" + pid + "/fd/7"
 		runtime.Yard.Paths.ConfigDir = "/proc/" + pid + "/fd/7/config"
 		_, _, metadata, _, err := runtime.InspectYardAdoption(context.Background())
@@ -1264,7 +1264,7 @@ func TestYardAdoptionAcceptsOnlyProcessLabelsInStampedContext(t *testing.T) {
 	stamp := func(t *testing.T, change func(*domain.Context) string) (reconcileruntime.Runtime, *adoptionIncus, string) {
 		t.Helper()
 		_, execution, fake := adoptionFixture(t)
-		runtime := execution.platform.(reconcileruntime.Runtime)
+		runtime := nativeRuntime(execution.platform)
 		_, _, metadata, _, err := runtime.InspectYardAdoption(context.Background())
 		if err != nil {
 			t.Fatal(err)

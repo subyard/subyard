@@ -23,7 +23,7 @@ func TestRegisteredNestedBrokerRecognizesOwnedHostMemory(t *testing.T) {
 	for _, scenario := range []string{"selected", "selected-omitted-mode", "unselected", "foreign", "writable", "inherited", "divergent", "selected-vm", "char-mode", "char-option", "char-source", "char-missing", "char-inherited", "char-divergent"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
-			runtime := execution.platform.(reconcileruntime.Runtime)
+			runtime := nativeRuntime(execution.platform)
 			runtime.Yard.NestedE2EVMs = scenario != "unselected"
 			runtime.Environment = append(runtime.Environment, "NESTED_E2E_VMS=1")
 			instance := &fake.Reconcile.Instance

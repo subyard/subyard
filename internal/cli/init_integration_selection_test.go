@@ -131,11 +131,11 @@ func TestInitLegacyAdoptionPreservesIntentAndRejectsStaleEvidenceBeforeSettings(
 		t.Fatalf("persistent legacy intent bypassed ownership assessment: %v", err)
 	}
 	executor.conflict = false
-	platform, adoption, err := prepareLegacyIntegrationAdoption(ctx, baseline.Selection, runtime)
+	platform, adoption, err := prepareSetupIntegrationAdoption(ctx, baseline.Selection, nativeSetup(runtime))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if adoption.AdoptionFingerprint == "" {
+	if adoption.Fingerprint == "" {
 		t.Fatal("legacy evidence was not bound to the plan")
 	}
 	execution := &initExecution{loaded: proposed, platform: platform, integrationBaseline: baseline,
@@ -178,7 +178,7 @@ func TestInitLegacyAdoptionPreservesIntentAndRejectsStaleEvidenceBeforeSettings(
 		t.Fatal("fixture must capture registration, HostID and native provisioning in execution order")
 	}
 	previous := "init.stage.provision"
-	for _, path := range adoption.Adoption {
+	for _, path := range adoption.Paths {
 		found := false
 		for index, step := range prepared.Plan.Steps {
 			if step.Target == path && step.Decision == domain.StepApply {
@@ -210,8 +210,8 @@ func TestInitLegacyAdoptionPreservesIntentAndRejectsStaleEvidenceBeforeSettings(
 		t.Fatal("read-only adoption planning changed settings")
 	}
 	execution.rebuildPlatform(program)
-	rebuilt := execution.platform.(reconcileruntime.Runtime)
-	if !rebuilt.AdoptLegacyIntegrations || rebuilt.LegacyIntegrationFingerprint != adoption.AdoptionFingerprint {
+	rebuilt := nativeRuntime(execution.platform)
+	if !rebuilt.AdoptLegacyIntegrations || rebuilt.LegacyIntegrationFingerprint != adoption.Fingerprint {
 		t.Fatal("platform reconstruction discarded approved adoption")
 	}
 	executor.fingerprint = strings.Repeat("b", 64)

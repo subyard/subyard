@@ -5,7 +5,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -15,8 +15,8 @@ func (cli *CLI) publishAppliedIdentityHint(ctx context.Context, loaded config.Lo
 	if cli.options.InitPlatform != nil || loaded.Context.AccessKind != domain.AccessLocal {
 		return nil
 	}
-	runtime := cli.initPlatform(loaded, nil).(reconcileruntime.Runtime)
-	instance, err := runtime.Incus.Instance(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName)
+	runtime := cli.setupPlatform(loaded, nil).(setup.Platform)
+	instance, err := runtime.Instances().Instance(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName)
 	if errors.Is(err, ports.ErrInstanceNotFound) {
 		return nil
 	}
