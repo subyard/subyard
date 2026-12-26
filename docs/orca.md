@@ -121,7 +121,8 @@ service is left unchanged. Updating to the newer release again converges `orca u
 
 Paste the final `orca://pair?...` line into **Settings → Remote Orca Servers → Add
 Server** on the laptop. This is a private single-client capability: do not put it in
-config, shell history, tickets or logs. Generate a separate link for each laptop.
+config, shell history, tickets or logs. Generate a separate link for each laptop, and use it
+before you request the next one: a link nobody has used stops working when Orca restarts.
 `pair` briefly restarts the service; existing grants and server state survive. Agents that run
 inside the Orca service itself end; the plan says whether there are any now.
 

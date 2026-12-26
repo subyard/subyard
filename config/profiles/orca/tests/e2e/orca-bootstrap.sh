@@ -355,6 +355,19 @@ await_predecessor_repo() {
   return 1
 }
 
+orca_main_pid() { guest_root systemctl show -p MainPID --value subyard-orca.service; }
+orca_unit_hash() { guest_root sha256sum /etc/systemd/system/subyard-orca.service; }
+
+# An approved update restarts a running Orca only to apply a changed unit.
+assert_update_restarted_orca_only_for_its_unit() {
+  local old_pid="$1" old_unit="$2"
+  if [ "$(orca_unit_hash)" = "$old_unit" ]; then
+    [ "$(orca_main_pid)" = "$old_pid" ] || die 'the update restarted active Orca without a changed unit'
+  else
+    [ "$(orca_main_pid)" != "$old_pid" ] || die 'the update left Orca running its old unit'
+  fi
+}
+
 worktree_tab_ids() {
   local snapshots
   snapshots="$(orca_rpc session.tabs.listAll)" || return 1
@@ -388,7 +401,7 @@ run_candidate_handler_acceptance() {
   local upgrade_source gone gone_before keep_session keep_id keep_tab_id
   local legacy_helper target_root target_helper target_hook rolled_back_version
   local rollback_root rollback_helper rollback_helpers restored_helper restored_hook
-  local primary_project="$PROJECT" primary_instance="$INSTANCE" primary_pid primary_unit candidate_pid
+  local primary_project="$PROJECT" primary_instance="$INSTANCE" primary_pid primary_unit
   local secondary_helper_after secondary_hook_after
   local secondary_active secondary_enabled secondary_ssh_port secondary_orca_port
 
@@ -455,8 +468,8 @@ EOF_SECONDARY_HANDLER
   [ "$secondary_active" = inactive ] || die 'named-yard Orca did not become inactive after down'
 
   legacy_helper="$(orca_registration_hash)"
-  primary_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
-  primary_unit="$(guest_root sha256sum /etc/systemd/system/subyard-orca.service)"
+  primary_pid="$(orca_main_pid)"
+  primary_unit="$(orca_unit_hash)"
 
   stage 'seeding a representative cache before candidate activation'
   seed_handler_cache
@@ -478,13 +491,7 @@ EOF_SECONDARY_HANDLER
     || die 'candidate activation did not enable periodic discovery'
   guest_root systemctl is-active --quiet subyard-orca-discovery.timer \
     || die 'candidate activation did not schedule periodic discovery'
-  # The approved update restarts a running Orca only to apply a changed unit.
-  candidate_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
-  if [ "$(guest_root sha256sum /etc/systemd/system/subyard-orca.service)" = "$primary_unit" ]; then
-    [ "$candidate_pid" = "$primary_pid" ] || die 'candidate update restarted active Orca without a changed unit'
-  else
-    [ "$candidate_pid" != "$primary_pid" ] || die 'candidate update left Orca running its old unit'
-  fi
+  assert_update_restarted_orca_only_for_its_unit "$primary_pid" "$primary_unit"
   PROJECT="$primary_project-secondary"
   INSTANCE="$primary_instance-secondary"
   secondary_helper_after="$(orca_registration_hash)"
@@ -1509,7 +1516,8 @@ EOF
 
   stage "updating published Subyard $UPGRADE_FROM through the public update command"
   guest_root test ! -e /var/lib/systemd/linger/dev || die 'predecessor already enabled lingering'
-  upgrade_orca_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
+  upgrade_orca_pid="$(orca_main_pid)"
+  upgrade_orca_unit="$(orca_unit_hash)"
   YARD_RELEASE_BASE_URL="file://$STATE/release" yard update --version "$release_version" --yes \
     >"$STATE/upgrade.out" 2>"$STATE/upgrade.err" \
     || {
@@ -1542,8 +1550,7 @@ PY_UPGRADE_ERROR
   release_ready upgraded || { print_release_state upgraded; die 'upgraded release is not ready'; }
   [ "$(guest_root loginctl show-user dev --property=Linger --value)" = yes ] \
     || die 'upgrade did not enable lingering on the running yard'
-  [ "$(guest_root systemctl show -p MainPID --value subyard-orca.service)" = "$upgrade_orca_pid" ] \
-    || die 'enabling lingering during the upgrade restarted Orca'
+  assert_update_restarted_orca_only_for_its_unit "$upgrade_orca_pid" "$upgrade_orca_unit"
   yard config status --all-local >"$STATE/upgrade-config.out" 2>"$STATE/upgrade-config.err" \
     || die 'upgrade left materialized config drift in a local yard'
   rg -Fxq 'yard secondary materialized-config: converged' "$STATE/upgrade-config.out" \
