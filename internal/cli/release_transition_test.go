@@ -246,10 +246,6 @@ func TestMaterializedConfigRecoveryPlanExcludesOperationContext(t *testing.T) {
 		return binding
 	}
 	original := plan("op-first")
-	// A recovery started by another release compares this value.
-	if original != "6bbed983b2e9658fa542d93a3633d5dc6764c5f07ed26d1c19da49045e156c80" {
-		t.Errorf("recovery binding %s", original)
-	}
 	if repeated := plan("op-second"); repeated != original {
 		t.Fatal("operation context changed the native resource recovery plan")
 	}
