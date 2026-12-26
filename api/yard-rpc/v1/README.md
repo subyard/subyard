@@ -467,10 +467,12 @@ pull means for the whole host. These steps are in addition to the ordinary ones:
   `renamed to` when the shared settings gave the yard a new name. It says whether the agent
   config files are refreshed, which profiles are newly selected but not installed, or
   `nothing changes here`. Yards on other hosts have no line.
-- `config.init.NAME`: the yard needs `yard init`, and why. The pull never runs it.
+- `config.init.NAME`: the yard needs `yard init`, and why. The pull never runs it. An
+  absent yard has no such step: its `config.yard.NAME` says that `yard init` creates it.
 
-These yard steps are always `skip`. If the yards do not fit into the plan,
-`config.yards.more` counts the missing statements. Show the text; do not parse more than the
+The steps for received commits and settings are `apply`; the yard steps are always `skip`.
+If the yards do not fit into the plan, `config.yards.more` counts the missing statements;
+a plan without any room left has neither. Show the text; do not parse more than the
 first word. An owner below revision 7 sends no such lines: there, no line means
 "unknown", not "nothing changes".
 

@@ -29,13 +29,16 @@ func (service *Service) WithEffect(consequence string, loaded config.Loaded, req
 	}) {
 		yards = "default" // other yards do not take these from the shared and host levels
 	} else if requests[0].Scope != config.ScopeYard && len(names[config.SettingConfigApply])+len(names[config.SettingYardInit]) != 0 {
-		local, complete := service.LocalYards(loaded)
-		yards = strings.Join(slices.Sorted(maps.Keys(local)), ", ")
-		if !complete {
-			yards = "each local yard"
-		} else if len(local) > maxEffectYards {
-			yards = fmt.Sprintf("each of %d local yards", len(local))
+		if service.effectYards == "" {
+			local, complete := service.LocalYards(loaded)
+			service.effectYards = strings.Join(slices.Sorted(maps.Keys(local)), ", ")
+			if !complete {
+				service.effectYards = "each local yard"
+			} else if len(local) > maxEffectYards {
+				service.effectYards = fmt.Sprintf("each of %d local yards", len(local))
+			}
 		}
+		yards = service.effectYards
 	}
 	var named, short []string
 	for _, effect := range []struct {

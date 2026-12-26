@@ -42,6 +42,7 @@ func (cli *CLI) configReceivedSteps(ctx context.Context, loaded config.Loaded, r
 	if rest := received.Commits - len(commits); rest > 0 {
 		steps = append(steps, settings.SyncStep("receive.more", "older upstream commits", "not received", "received", fmt.Sprintf("receive %d more commits", rest), true))
 	}
+	service := cli.settingsService()
 	for index, setting := range change.Settings {
 		scope, level := config.SettingScope(setting.Scope), loaded
 		place := setting.Name + " in " + setting.Scope + " settings"
@@ -76,7 +77,7 @@ func (cli *CLI) configReceivedSteps(ctx context.Context, loaded config.Loaded, r
 				settings.StepText(fmt.Sprintf("replace the received change of %s (%s -> %s) with yours: %s", place, before, after, desired), domain.MaxOperationStepTextBytes), !kept))
 			continue
 		}
-		steps = append(steps, settings.SyncStep(id, target, before, after, cli.settingsService().WithEffect(
+		steps = append(steps, settings.SyncStep(id, target, before, after, service.WithEffect(
 			settings.StepText(fmt.Sprintf("receive %s: %s -> %s", place, before, after), domain.MaxOperationStepTextBytes), level, []settings.Request{{Name: setting.Name, Scope: scope}}), true))
 	}
 	if change.SettingsOmitted != 0 {

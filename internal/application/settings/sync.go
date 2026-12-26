@@ -140,7 +140,7 @@ func (service *Service) Sync(ctx context.Context, execution *SyncPlan, loaded co
 }
 
 // finishSyncPlan adds the yards that the plan refreshes after it published.
-func (service *Service) finishSyncPlan(ctx context.Context, loaded config.Loaded, execution *SyncPlan, materialize bool) error {
+func (service *Service) finishSyncPlan(ctx context.Context, execution *SyncPlan, materialize bool) error {
 	execution.current = execution.Approved
 	if materialize {
 		if err := service.prepareConsumers(ctx, execution); err != nil {
@@ -148,14 +148,14 @@ func (service *Service) finishSyncPlan(ctx context.Context, loaded config.Loaded
 		}
 	}
 	var err error
-	execution.effects, err = service.hostEffects(execution, loaded)
+	execution.effects, err = service.hostEffects(execution)
 	return err
 }
 
 // describePull adds to a pull the commits and settings it receives and one
 // statement for each local yard, as far as the plan has room for them.
 func (service *Service) describePull(ctx context.Context, loaded config.Loaded, execution *SyncPlan, native *preparedPull) error {
-	service.observe(ctx, execution.effects, execution.consumers)
+	service.observe(ctx, yardStateTimeout, execution.effects, execution.consumers)
 	execution.statements = fitSteps(execution.effects.steps(), domain.MaxOperationSteps-len(execution.Steps()), "config.yards.more", "statements about local yards")
 	if native.candidate.behind == 0 {
 		return ctx.Err()
@@ -181,7 +181,7 @@ func (service *Service) PlanSync(ctx context.Context, loaded config.Loaded, sour
 	execution.run = func(context.Context, *Service) (configsync.Plan, error) {
 		return execution.current, configsync.Apply(execution.current)
 	}
-	return execution, service.finishSyncPlan(ctx, loaded, execution, materialize)
+	return execution, service.finishSyncPlan(ctx, execution, materialize)
 }
 
 // PlanPull moves the registered checkout to its upstream and imports it.
@@ -240,7 +240,7 @@ func (service *Service) PlanPull(ctx context.Context, loaded config.Loaded, setA
 		native.Preview = execution.current
 		return published.Pull(ctx, native)
 	}
-	if err := service.finishSyncPlan(ctx, loaded, execution, materialize); err != nil {
+	if err := service.finishSyncPlan(ctx, execution, materialize); err != nil {
 		return execution, err
 	}
 	return execution, service.describePull(ctx, loaded, execution, native)
@@ -355,7 +355,7 @@ func (service *Service) PlanPush(ctx context.Context, loaded config.Loaded, requ
 		}
 		return plan, nil
 	}
-	return execution, service.finishSyncPlan(ctx, loaded, execution, request.Materialize)
+	return execution, service.finishSyncPlan(ctx, execution, request.Materialize)
 }
 
 // PlanConnect registers a Git source, clones it if needed and imports it.
@@ -407,7 +407,7 @@ func (service *Service) PlanConnect(ctx context.Context, loaded config.Loaded, r
 		}
 		return plan, err
 	}
-	return execution, service.finishSyncPlan(ctx, loaded, execution, request.Materialize)
+	return execution, service.finishSyncPlan(ctx, execution, request.Materialize)
 }
 
 func receiveConsequence(native *PreparedPush, requests []Request) string {

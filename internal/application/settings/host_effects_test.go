@@ -1,11 +1,15 @@
 package settings
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/testkit"
 )
 
 // A plan that is almost full keeps its own steps: the statements use the room
@@ -31,5 +35,21 @@ func TestHostStatementsStayWithinThePlan(t *testing.T) {
 		if room != 0 && steps[room-1].Observed != fmt.Sprintf("%d more statements are not listed", 600-room+1) {
 			t.Errorf("last line = %q", steps[room-1].Observed)
 		}
+	}
+}
+
+type hangingIncus struct{ testkit.Incus }
+
+func (*hangingIncus) ListInstances(ctx context.Context) ([]ports.InstanceInfo, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestHostStatementsNameAnIncusThatDoesNotAnswer(t *testing.T) {
+	service := &Service{Guests: func() (ports.IncusReader, ports.InstanceExecutor) { return &hangingIncus{}, nil }}
+	host := &hostEffects{yards: []yardEffect{{name: "work"}}}
+	service.observe(context.Background(), time.Millisecond, host, nil)
+	if text := host.steps()[0].Observed; text != "unknown; cannot be assessed: Incus did not answer within 0.001 seconds" {
+		t.Errorf("statement = %q", text)
 	}
 }

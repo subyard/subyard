@@ -282,6 +282,11 @@ func (cli *CLI) recordInterruptedUpdateConfirmation(ctx context.Context, prepare
 func (cli *CLI) printOperationSteps(plan domain.OperationPlan) {
 	fmt.Fprintf(cli.options.Stdout, "Operation plan: %s\n", plan.OperationID)
 	for _, step := range plan.Steps {
+		// A statement has nothing to do or to verify.
+		if step.Decision == domain.StepSkip && step.Observed == step.Desired && step.Verify == "none" {
+			fmt.Fprintf(cli.options.Stdout, "  [%s] %s: %s: %s\n", step.Decision, step.ID, step.Target, step.Observed)
+			continue
+		}
 		fmt.Fprintf(cli.options.Stdout, "  [%s] %s: %s\n    observed: %s\n    desired: %s\n", step.Decision, step.ID, step.Target, step.Observed, step.Desired)
 		for _, guard := range step.Preconditions {
 			fmt.Fprintf(cli.options.Stdout, "    guard: %s\n", guard)

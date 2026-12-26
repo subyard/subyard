@@ -33,7 +33,7 @@ type yardEffect struct {
 	loaded         config.Loaded
 	name           string
 	state          string // running, stopped, absent or unknown; empty when not read
-	reason         string // why the yard or its present settings cannot be assessed
+	reason         string // why the yard cannot be assessed
 	refused        string // why its agent config files are not replaced
 	renamed        string // the name that the source gives this yard
 	files, changed bool   // agent config files are reached, and differ in the yard
@@ -45,13 +45,9 @@ type yardEffect struct {
 // hostEffects compares each local yard's settings before and after the sync.
 // Synced files other than settings feed config apply only, so every need for
 // yard init is a changed effective setting or a new yard.
-func (service *Service) hostEffects(execution *SyncPlan, loaded config.Loaded) (*hostEffects, error) {
+func (service *Service) hostEffects(execution *SyncPlan) (*hostEffects, error) {
 	plan := execution.Approved
 	candidates, err := plan.CandidateConfigs()
-	if err != nil {
-		return nil, err
-	}
-	present, err := config.YardNames(loaded.Context.Paths.ConfigHome)
 	if err != nil {
 		return nil, err
 	}
@@ -68,10 +64,12 @@ func (service *Service) hostEffects(execution *SyncPlan, loaded config.Loaded) (
 			continue
 		}
 		yard.renamed, yard.files = old[yard.name], all || names[yard.name]
-		if !slices.Contains(present, yard.name) {
+		// Settings that do not load now have already refused the plan.
+		before, err := plan.PresentConfig(yard.name)
+		if errors.Is(err, config.ErrUnknownYard) {
 			yard.init = "its settings are new on this host"
-		} else if before, err := service.LoadSources(yard.name); err != nil {
-			yard.reason = service.Finding(err, yard.name, "configuration", "config status", "inspect", loaded.Context.Paths.ConfigHome).Error()
+		} else if err != nil {
+			return nil, err
 		} else {
 			yard.compare(before, after)
 		}
@@ -120,11 +118,14 @@ func (yard *yardEffect) compare(before, after config.Loaded) {
 
 // observe adds what the yards are now: one bounded read for all of them, and
 // the assessments of the yards that the pull refreshes.
-func (service *Service) observe(ctx context.Context, host *hostEffects, consumers *syncConsumers) {
-	bounded, cancel := context.WithTimeout(ctx, yardStateTimeout)
+func (service *Service) observe(ctx context.Context, limit time.Duration, host *hostEffects, consumers *syncConsumers) {
+	bounded, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	incus, _ := service.Guests()
 	instances, err := incus.ListInstances(bounded)
+	if err != nil && bounded.Err() != nil && ctx.Err() == nil {
+		err = fmt.Errorf("Incus did not answer within %g seconds", limit.Seconds())
+	}
 	for index := range host.yards {
 		yard := &host.yards[index]
 		context := yard.loaded.Context

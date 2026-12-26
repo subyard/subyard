@@ -67,6 +67,8 @@ type Service struct {
 	// ReceivedSteps shows the upstream commits that a pull or push receives.
 	ReceivedSteps func(context.Context, config.Loaded, Received, []Request) ([]domain.OperationStep, error)
 
+	effectYards string // the local yards that a plan names, read once
+
 	ResourceRegistry func(root string) (resource.Registry, error)
 	// Installation is the installed release's runtime root and configuration home.
 	Installation func() (runtimeRoot, configHome string, installed bool, err error)
