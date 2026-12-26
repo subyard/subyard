@@ -28,6 +28,7 @@ type SourceError struct {
 	cause        error
 	ownerLocal   bool
 	localDetails string
+	unknownKey   bool // Key is an operator-written name outside the catalog.
 }
 
 func (err *SourceError) Error() string {
@@ -396,10 +397,15 @@ type TypedRefusal struct {
 	Names      []string
 }
 
-// typedSource omits the path, the line and local details of source.
+// typedSource omits the path, the line, local details and an unknown name of source.
 func typedSource(source *SourceError, next string) TypedRefusal {
 	typed := TypedRefusal{Code: SourceInvalidCode, Text: source.Role + ": " + source.Reason, Next: next}
-	if _, ok := domain.ConfigSettingName(source.Key); ok {
+	if source.Path != "" {
+		typed.Next = "run config validate on the owner to find the source, then correct it"
+	}
+	if source.unknownKey {
+		typed.Text = source.Role + ": an unknown setting " + source.Reason
+	} else if _, ok := domain.ConfigSettingName(source.Key); ok {
 		typed.Text, typed.Names = source.Key+": "+source.Reason, []string{source.Key}
 	}
 	return typed

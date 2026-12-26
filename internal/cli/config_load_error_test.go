@@ -66,6 +66,16 @@ func TestRefusedLoadTextIsSafeAtEveryBoundary(t *testing.T) {
 			t.Errorf("owner error = %q %q", text, lines)
 		}
 	})
+	t.Run("rpc with an unknown name", func(t *testing.T) {
+		fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "broken", "config.env"), "MY_SECRET_x=1\n")
+		_, err := program.loadContext("broken")
+		fault := operationRPCError(rpc.CodePlanFailed, err)
+		check(t, fault.Message, "MY_SECRET_x")
+		check(t, string(fault.Data), "an unknown setting appears to contain secret material")
+		if data := decodeErrorData(t, fault); strings.Contains(string(fault.Data), "MY_SECRET_x") || len(data.Refusals) != 1 || data.Refusals[0].Names != nil {
+			t.Errorf("typed refusals = %+v", data)
+		}
+	})
 	t.Run("unknown yard", func(t *testing.T) {
 		_, _, err := program.loadInitContext("missing", true, []string{"--configs"})
 		if !errors.Is(err, config.ErrUnknownYard) || err.Error() != `unknown yard "missing"` {

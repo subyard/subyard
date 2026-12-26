@@ -32,7 +32,8 @@ charset and the rendered `command`, which starts with `yard `). Configuration
 refusals name only validated profile, setting, integration or yard-kind names,
 never a setting value, secret or path; `names` lists those names, at most 16, in the
 order of the text. `source-invalid` (source `config`) is a wrong value, an unknown name or
-another error in a configuration source: `names` holds its setting when one is known, and
+another error in a configuration source: `names` holds its setting when the
+owner knows it, an unknown name is not repeated, and
 the owner's diagnostics give the file and line. [`vocabulary.json`](vocabulary.json) lists the
 codes of the sources `config` and `host` under `refusalCodes`; those of `release-gate` are the
 error codes of that group. A client handles an unknown code by its text. At most 32 refusals are sent; `omitted`

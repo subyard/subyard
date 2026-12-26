@@ -1183,7 +1183,8 @@ func (settings Catalog) evaluateScalarSource(reader io.Reader, path string, valu
 		if len(assignment.name) > maxUnknownSettingName {
 			refusals = append(refusals, sourceError(path, assignment.line, "", "scalar settings", "unknown setting name is too long", nil))
 		} else if err := ValidateNonSecretContent(assignment.name, assignment.value); err != nil {
-			refusals = append(refusals, sourceError(path, assignment.line, assignment.name, "scalar settings", "appears to contain secret material; use the secret or credential store", nil))
+			refusals = append(refusals, &SourceError{Path: path, Line: assignment.line, Key: assignment.name, Role: "scalar settings",
+				Reason: "appears to contain secret material; use the secret or credential store", unknownKey: true})
 		}
 	}
 	err = domain.CollectRefusals(refusals...)
