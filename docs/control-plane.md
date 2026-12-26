@@ -552,7 +552,26 @@ known. A stage that only then turns out to need root asks right before it: earli
 and repeating the command continues there. Root work that the table missed never waits for an answer
 nobody can give: without an operator terminal, `require_root` and `host_sudo` fail at once unless
 root needs no prompt, and the stage ends as the same typed refusal. At a terminal they name the work
-and ask there. `application.StartRoot` is the only rule for what a yard start does as root. A new root step in a stage script needs its entry in
+and ask there.
+
+A local RPC client can answer the prompt through its own
+[askpass program](../api/yard-rpc/v1/README.md#root-password-dialog). `internal/cli/root_session.go`
+owns this:
+
+- With `SUDO_ASKPASS` set, `yard rpc --stdio` starts itself again as the leader of a new session on a
+  private pseudo-terminal, with the same standard streams. `sudo` remembers an authorization for a
+  terminal's session, so one answer covers every script of the operation. The first process holds the
+  terminal and waits as for a nested engine. If it is killed, the terminal hangs up, and the server
+  cancels its work.
+- `SUBYARD_ROOT_TERMINAL` tells every process of the session, also the engine of a new release during
+  `update`, that nobody sees a prompt on that terminal. `prepareSudoPrivileges` then asks with
+  `sudo -A -v`, and `root_never_prompts` keeps scripts at `sudo -n`. Anything else that writes a prompt
+  there gets the end of input.
+- After the answer, a check through a shell proves that scripts have the authorization. It is refreshed
+  every two minutes. If root needed a prompt while an operation executed, it is withdrawn when the last
+  operation ends, whoever obtained it. No root step may run after a further `setsid`: it would leave the authorized session.
+
+`application.StartRoot` is the only rule for what a yard start does as root. A new root step in a stage script needs its entry in
 `StageRoot`; a profile's owner hook declares `owner_service_root`.
 
 `yard-bootstrap-v1` allows an exact `init --profile <preset>` plan to specify `targetYard` on an

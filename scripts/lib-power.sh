@@ -91,8 +91,11 @@ power_nm_binary() {
 }
 
 # Root steps never prompt after the parent command asked for root, nor where it set
-# SUBYARD_ROOT_REFUSAL to ask, or refuse, itself.
-root_never_prompts() { [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" = 1 ] || [ -n "${SUBYARD_ROOT_REFUSAL:-}" ]; }
+# SUBYARD_ROOT_REFUSAL to ask, or refuse, itself, nor on the private SUBYARD_ROOT_TERMINAL of an
+# RPC session, where nobody sees a prompt.
+root_never_prompts() {
+  [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" = 1 ] || [ -n "${SUBYARD_ROOT_REFUSAL:-}${SUBYARD_ROOT_TERMINAL:-}" ]
+}
 
 # Whether root is available without a prompt. Otherwise ROOT_REFUSED says why, and the parent
 # command reads from the file SUBYARD_ROOT_REFUSAL what the step it did not foresee does as root.
@@ -102,6 +105,8 @@ root_ready() { # <what the step does>
   if [ -n "${SUBYARD_ROOT_REFUSAL:-}" ]; then
     ROOT_REFUSED="sudo authorization is required to $1"
     printf '%s\n' "$1" > "$SUBYARD_ROOT_REFUSAL"
+  elif [ -n "${SUBYARD_ROOT_TERMINAL:-}" ]; then
+    ROOT_REFUSED="sudo authorization is required to $1; repeat the operation in your client and answer its password dialog"
   elif [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" != 1 ]; then
     ROOT_REFUSED="sudo authorization expired or was never given; run 'sudo -v' in an operator terminal and re-run the yard command"
   fi

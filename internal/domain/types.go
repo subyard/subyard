@@ -542,6 +542,8 @@ const (
 
 	RootReasonNoHelper = "no-helper"
 	RootReasonNoSudo   = "no-sudo"
+	// The client named an askpass program that is none or that others can change.
+	RootReasonUnsafeHelper = "unsafe-helper"
 )
 
 // PlanPrivilege says whether a plan uses root on the host, by the state seen
