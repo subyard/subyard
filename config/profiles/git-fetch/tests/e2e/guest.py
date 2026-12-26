@@ -90,7 +90,7 @@ def main():
         assert 'OnUnitInactiveSec=5min' in (runtime.units/guest.TIMER).read_text()
         # Shorten only this disposable fixture's timer; remove before lifecycle checks.
         dropin.parent.mkdir()
-        dropin.write_text('[Timer]\nOnBootSec=\nOnUnitInactiveSec=\nOnUnitInactiveSec=1s\n')
+        dropin.write_text('[Timer]\nOnBootSec=\nOnUnitInactiveSec=\nOnUnitInactiveSec=1s\nRandomizedDelaySec=0\n')
         dropin.chmod(0o644)
         run('systemctl','daemon-reload')
         run('systemctl','restart',guest.TIMER)
