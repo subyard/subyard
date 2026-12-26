@@ -14,6 +14,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -175,7 +176,7 @@ func (cli *CLI) prepareYardAdoption(ctx context.Context, execution *initExecutio
 	if execution.hostIDPending {
 		return errors.New("yard adoption requires the existing protected owner HostID")
 	}
-	path, err := configScalarAuthoringPath(execution.loaded, config.ScopeYard)
+	path, err := settings.ScalarPath(execution.loaded, config.ScopeYard)
 	if err != nil {
 		return err
 	}

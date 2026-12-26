@@ -46,7 +46,7 @@ func (prepared *preparedCommand) prepareConfigSync(ctx context.Context, argument
 		case "push":
 			request, err := parseConfigSyncPushOptions(arguments[1:])
 			if err != nil {
-				return fmt.Errorf("%w: %v", errConfigUsage, err)
+				return fmt.Errorf("%w: %v", settings.ErrUsage, err)
 			}
 			return prepared.prepareConfigPush(ctx, request)
 		case "connect":
@@ -64,7 +64,7 @@ func (prepared *preparedCommand) prepareConfigSync(ctx context.Context, argument
 		case "-y", "--yes":
 		default:
 			if strings.HasPrefix(argument, "-") || source != "" {
-				return fmt.Errorf("%w: invalid config sync arguments", errConfigUsage)
+				return fmt.Errorf("%w: invalid config sync arguments", settings.ErrUsage)
 			}
 			source = argument
 		}
@@ -75,7 +75,7 @@ func (prepared *preparedCommand) prepareConfigSync(ctx context.Context, argument
 			return err
 		}
 		if !exists {
-			return fmt.Errorf("%w: no configuration source is registered", errConfigUsage)
+			return fmt.Errorf("%w: no configuration source is registered", settings.ErrUsage)
 		}
 		source = record.Checkout
 	}
@@ -99,7 +99,7 @@ func (prepared *preparedCommand) prepareConfigPull(ctx context.Context, argument
 			continue
 		}
 		if argument != "-y" && argument != "--yes" {
-			return fmt.Errorf("%w: invalid config sync pull option", errConfigUsage)
+			return fmt.Errorf("%w: invalid config sync pull option", settings.ErrUsage)
 		}
 	}
 	execution, err := prepared.CLI.settingsService().PlanPull(ctx, prepared.Loaded, setAside, materialize)
@@ -140,7 +140,7 @@ func configSyncPlanSubject(execution *settings.SyncPlan) releasegate.Subject {
 func (prepared *preparedCommand) prepareConfigConnect(ctx context.Context, arguments []string) error {
 	request, err := prepared.CLI.parseConfigSourceConnect(arguments)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errConfigUsage, err)
+		return fmt.Errorf("%w: %v", settings.ErrUsage, err)
 	}
 	execution, err := prepared.CLI.settingsService().PlanConnect(ctx, prepared.Loaded, request)
 	if err != nil {

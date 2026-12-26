@@ -1,12 +1,9 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/cli/grammar"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,25 +12,10 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 )
-
-// configAuthoringDefinition validates the setting for its scope. Operator
-// scopes may only remove a profile-only setting, which the loader ignores,
-// never assign it.
-func configAuthoringDefinition(catalog config.Catalog, action string, scope config.SettingScope, name string, syncable bool) (config.SettingDefinition, error) {
-	if action == "set" && catalog.RetiredSetting(name) {
-		return config.SettingDefinition{}, configPublicRefusal("setting is retired and can no longer be set")
-	}
-	if !config.IsProfileOnlySetting(name) || scope == config.ScopeShipped {
-		return catalog.ValidateSettingName(scope, name, syncable)
-	}
-	if action != "unset" {
-		return config.SettingDefinition{}, configPublicRefusal(name + " is declared only by environment profiles; select the profile instead")
-	}
-	return catalog.ValidateSettingName(config.ScopeShipped, name, syncable)
-}
 
 func (cli *CLI) runConfigAuthoring(
 	ctx context.Context,
@@ -57,7 +39,7 @@ func (cli *CLI) runConfigAuthoring(
 	home := loaded.Context.Paths.ConfigHome
 	if len(requests) > 1 {
 		if requests[0].Git {
-			if err := cli.configGitScalarsRefusal(loaded, requests); err != nil {
+			if err := cli.settingsService().GitScalarsRefusal(loaded, requests); err != nil {
 				cli.reportConfigRefusal("config "+action, home, err)
 				return 2
 			}
@@ -67,7 +49,7 @@ func (cli *CLI) runConfigAuthoring(
 		})
 	}
 	request := requests[0]
-	definition, err := configAuthoringDefinition(loaded.Catalog, action, request.Scope, request.Name, action == "import" || action == "edit")
+	definition, err := settings.AuthoringDefinition(loaded.Catalog, action, request.Scope, request.Name, action == "import" || action == "edit")
 	if err != nil {
 		cli.reportConfigRefusal("config "+action, home, err)
 		return 2
@@ -83,7 +65,7 @@ func (cli *CLI) runConfigAuthoring(
 		return 2
 	}
 	if action == "set" || action == "unset" {
-		if err := configScalarAuthoringRefusal(loaded, definition, request); err != nil {
+		if err := settings.ScalarRefusal(loaded, definition, request); err != nil {
 			cli.reportConfigRefusal("config "+action, home, err)
 			return 2
 		}
@@ -139,147 +121,9 @@ func (cli *CLI) runConfigAuthoring(
 		return cli.runConfigGitAuthoring(ctx, loaded, []settings.Request{request}, content)
 	}
 	return cli.runPreparedConfigMutation(ctx, loaded, append([]string{action}, arguments...), request.AssumeYes, func(prepared *preparedCommand) error {
-		return prepared.attachConfigFileDraft(request, target, snapshot, content)
+		prepared.setGateSubject(configAuthoringSubject(loaded.Context.YardName, []settings.Request{request}))
+		return prepared.attachConfigEdit(cli.settingsService().PlanDraft(loaded, request, target, snapshot, content))
 	})
-}
-
-func sameConfigAuthoringSnapshot(left, right config.PersistentFileSnapshot) bool {
-	return left.Exists == right.Exists && bytes.Equal(left.Content, right.Content)
-}
-
-// configScalarAuthoringRefusal reports every independent refusal of one typed
-// scalar write before planning.
-func configScalarAuthoringRefusal(loaded config.Loaded, definition config.SettingDefinition, request settings.Request) error {
-	syntax, writable := configScalarSyntaxRefusal(loaded.Catalog, definition, request)
-	refusals := []error{syntax}
-	if writable {
-		if request.Action == "set" && request.Name == "CODING_TOOL_INTEGRATIONS" {
-			refusals = append(refusals, loaded.Catalog.CheckSelectableIntegrations(strings.Fields(request.Value)))
-		}
-		refusals = append(refusals, configScalarStateRefusals(loaded, request)...)
-	}
-	return domain.CollectRefusals(refusals...)
-}
-
-// configScalarSyntaxRefusal checks one value on its own. A setting that
-// cannot be written this way is not writable, so state checks do not apply.
-func configScalarSyntaxRefusal(catalog config.Catalog, definition config.SettingDefinition, request settings.Request) (error, bool) {
-	if request.Git && (!definition.Syncable || definition.Sensitive) {
-		return configPublicRefusal(request.Name + " cannot be saved in Git"), false
-	}
-	if definition.Kind != config.SettingScalar {
-		return configPublicRefusal(request.Name + " is a file setting; use config import or config edit"), false
-	}
-	if request.Action == "set" {
-		return catalog.ValidateSetting(request.Scope, request.Name, request.Value, request.Git), true
-	}
-	return nil, true
-}
-
-// configScalarStateRefusals checks one value against the configuration state
-// it must be consistent with: the current state for a single write, or the
-// combined target state for a batch.
-func configScalarStateRefusals(state config.Loaded, request settings.Request) []error {
-	var refusals []error
-	if request.Action == "set" && request.Name == "CODING_TOOL_INTEGRATIONS" {
-		requested := strings.Fields(request.Value)
-		if _, err := state.Catalog.ResolveIntegrationSelection(state.Environment, requested); err != nil {
-			refusals = append(refusals, err)
-		}
-		refusals = append(refusals, configScalarIntegrationRoleRefusal(state, request))
-	}
-	if request.Scope == config.ScopeYard && request.Name == "YARD_TEMPLATE" {
-		refusals = append(refusals, config.ValidateYardTemplateIntegrations(state, request.Value))
-	}
-	return refusals
-}
-
-func configScalarIntegrationRoleRefusal(state config.Loaded, request settings.Request) error {
-	if request.Scope == config.ScopeYard && !state.Integrations.AllowsCodingTools && strings.TrimSpace(request.Value) != "" {
-		return domain.NewConfigRefusal(domain.ConfigRoleForbidsCodingTools)
-	}
-	return nil
-}
-
-// Git assignments are also checked against their combined resolver state.
-func (cli *CLI) configGitScalarsRefusal(loaded config.Loaded, requests []settings.Request) error {
-	var refusals []error
-	seen := make(map[string]string, len(requests))
-	for _, request := range requests {
-		definition, err := configAuthoringDefinition(loaded.Catalog, request.Action, request.Scope, request.Name, false)
-		if err != nil {
-			refusals = append(refusals, configNamedRefusal{request.Name, err})
-			continue
-		}
-		if prior, ok := seen[definition.Name]; ok {
-			refusals = append(refusals, configPublicRefusal(prior+" and "+request.Name+" assign the same setting"))
-		}
-		seen[definition.Name] = request.Name
-		syntax, writable := configScalarSyntaxRefusal(loaded.Catalog, definition, request)
-		refusals = append(refusals, syntax)
-		if writable && definition.Name == "CODING_TOOL_INTEGRATIONS" {
-			refusals = append(refusals, loaded.Catalog.CheckSelectableIntegrations(strings.Fields(request.Value)))
-		}
-	}
-	if err := domain.CollectRefusals(refusals...); err != nil {
-		return configUsage(err)
-	}
-	target, err := cli.configGitScalarsTarget(loaded, requests)
-	if err != nil {
-		return fmt.Errorf("combined configuration: %w", err)
-	}
-	for _, request := range requests {
-		refusals = append(refusals, configScalarStateRefusals(target, request)...)
-	}
-	return domain.CollectRefusals(refusals...)
-}
-
-// configGitScalarsTarget loads the selected yard with the assignments applied
-// to the Git settings cache of their scope, keeping every other layer.
-func (cli *CLI) configGitScalarsTarget(loaded config.Loaded, requests []settings.Request) (config.Loaded, error) {
-	paths := loaded.Context.Paths
-	yard := loaded.Context.YardName
-	if yard == "" {
-		yard = "default"
-	}
-	root := filepath.Join(paths.ConfigHome, filepath.FromSlash(config.GitSettingsRelativePath))
-	path := filepath.Join(root, "config.env")
-	switch requests[0].Scope {
-	case config.ScopeShared:
-		path = filepath.Join(root, "overrides", "shared", "config.env")
-	case config.ScopeYard:
-		path = filepath.Join(root, "yards", yard, "config.env")
-	}
-	content, err := settings.ReadInput(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return config.Loaded{}, err
-	}
-	content, err = cli.catalog.EditPersistentAssignmentsContent(path, content, settings.Assignments(requests))
-	if err != nil {
-		return config.Loaded{}, err
-	}
-	draft, err := os.CreateTemp("/tmp", "subyard-config-draft-*") //nolint:forbidigo // scratch draft, never published
-	if err != nil {
-		return config.Loaded{}, err
-	}
-	defer os.Remove(draft.Name())
-	err = draft.Chmod(0o600)
-	if err == nil {
-		_, err = draft.Write(content)
-	}
-	if closeErr := draft.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return config.Loaded{}, err
-	}
-	environment := maps.Clone(cli.baseEnv)
-	environment["SUBYARD_CONFIG_HOME"] = paths.ConfigHome
-	environment["SUBYARD_CONFIG_DIR"] = paths.ConfigDir
-	environment["SUBYARD_HOME"] = paths.DataHome
-	delete(environment, "SUBYARD_YARD")
-	return config.Load(config.LoadOptions{Resources: cli.operationResourceRegistry, RepositoryRoot: cli.options.RepositoryRoot,
-		OperatorHome: paths.OperatorHome, YardName: yard, Environment: environment, FileOverrides: map[string]string{path: draft.Name()}})
 }
 
 func parseConfigAuthoringRequest(
@@ -310,16 +154,16 @@ func parseConfigAuthoringRequests(
 		switch arguments[index] {
 		case "--scope":
 			if index+1 >= len(arguments) {
-				return nil, configPublicRefusal("--scope needs a value")
+				return nil, settings.PublicRefusal("--scope needs a value")
 			}
 			index++
 			if request.Scope != "" {
-				return nil, configPublicRefusal("--scope may be specified only once")
+				return nil, settings.PublicRefusal("--scope may be specified only once")
 			}
 			request.Scope = config.SettingScope(arguments[index])
 		case "--local", "--git":
 			if request.Storage != "" {
-				return nil, configPublicRefusal("choose --local or --git only once")
+				return nil, settings.PublicRefusal("choose --local or --git only once")
 			}
 			request.Storage = arguments[index]
 			request.Git = request.Storage == "--git"
@@ -334,18 +178,18 @@ func parseConfigAuthoringRequests(
 	switch request.Scope {
 	case config.ScopeShared, config.ScopeHost, config.ScopeYard:
 	case "":
-		return nil, configPublicRefusal(
+		return nil, settings.PublicRefusal(
 			"--scope shared, --scope host or --scope yard is required",
 		)
 	default:
-		return nil, configPublicRefusal("unsupported scope; use shared, host or yard")
+		return nil, settings.PublicRefusal("unsupported scope; use shared, host or yard")
 	}
 	if request.Pull && (!request.Git || action != "set" && action != "unset") {
-		return nil, configPublicRefusal("--pull needs config set or config unset with --git")
+		return nil, settings.PublicRefusal("--pull needs config set or config unset with --git")
 	}
 	if action == "set" {
 		if len(positional) == 0 || len(positional)%2 != 0 {
-			return nil, configPublicRefusal("expects SETTING VALUE pairs")
+			return nil, settings.PublicRefusal("expects SETTING VALUE pairs")
 		}
 		requests := make([]settings.Request, 0, len(positional)/2)
 		for index := 0; index < len(positional); index += 2 {
@@ -360,7 +204,7 @@ func parseConfigAuthoringRequests(
 		expected = 2
 	}
 	if len(positional) != expected {
-		return nil, configPublicRefusal(fmt.Sprintf("expects %d positional argument(s)", expected))
+		return nil, settings.PublicRefusal(fmt.Sprintf("expects %d positional argument(s)", expected))
 	}
 	request.Name = positional[0]
 	if action == "import" {
@@ -396,8 +240,8 @@ func (cli *CLI) collectConfigAuthoringRefusals(home, yard string, arguments []st
 	}
 	var argumentErrs []error
 	if action == "set" || action == "unset" {
-		_, argumentErrs = checkLocalBatchAssignments(cli.catalog, requests)
-	} else if _, err := configAuthoringDefinition(cli.catalog, action, requests[0].Scope, requests[0].Name, true); err != nil {
+		_, argumentErrs = settings.CheckBatchAssignments(cli.catalog, requests)
+	} else if _, err := settings.AuthoringDefinition(cli.catalog, action, requests[0].Scope, requests[0].Name, true); err != nil {
 		argumentErrs = append(argumentErrs, err)
 	}
 	argumentErr := domain.CollectRefusals(argumentErrs...)
@@ -415,24 +259,6 @@ func (cli *CLI) collectConfigAuthoringRefusals(home, yard string, arguments []st
 		}
 	}
 	return action, argumentErr, domain.CollectRefusals(refusals...)
-}
-
-func configScalarAuthoringPath(
-	loaded config.Loaded,
-	scope config.SettingScope,
-) (string, error) {
-	switch scope {
-	case config.ScopeShared:
-		return filepath.Join(
-			loaded.Context.Paths.ConfigHome, "overrides", "shared", "config.env",
-		), nil
-	case config.ScopeHost:
-		return filepath.Join(loaded.Context.Paths.ConfigHome, "config.env"), nil
-	case config.ScopeYard:
-		return config.LocalYardSettingsFile(filepath.Join(loaded.Context.Paths.ConfigHome, "yards"), firstNonempty(loaded.Context.YardName, "default"))
-	default:
-		return "", errors.New("unsupported persistent scope")
-	}
 }
 
 func (cli *CLI) planConfigAction(
@@ -498,31 +324,4 @@ func (cli *CLI) editConfigAuthoringFile(
 		return nil, fmt.Errorf("editor failed: %w", err)
 	}
 	return settings.ReadInput(draft)
-}
-
-func readConfigPersistentSnapshot(root, path string) (config.PersistentFileSnapshot, error) {
-	snapshot, err := config.ReadPersistentFileSnapshot(root, path)
-	if errors.Is(err, os.ErrNotExist) {
-		return config.PersistentFileSnapshot{}, nil
-	}
-	return snapshot, err
-}
-
-// configNamedRefusal labels a setting-name refusal with the requested name when
-// it has the shape of a setting name; it is an argument, never a value.
-type configNamedRefusal struct {
-	name  string
-	cause error
-}
-
-func (err configNamedRefusal) Error() string { return err.name + ": " + err.cause.Error() }
-func (err configNamedRefusal) Unwrap() error { return err.cause }
-
-// PublicConfigLabel names the requested setting only when it has the shape of a
-// setting name; config.Diagnose renders the cause and its next steps beneath it.
-func (err configNamedRefusal) PublicConfigLabel() string {
-	if _, ok := domain.ConfigSettingName(err.name); ok {
-		return err.name
-	}
-	return ""
 }

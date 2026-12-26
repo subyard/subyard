@@ -81,7 +81,7 @@ func parseConfigAliasRepair(arguments []string) (configAliasRepairRequest, error
 	seen := map[string]bool{}
 	for index := 0; index < len(positional); index += 2 {
 		name := positional[index]
-		if !slices.Contains([]string{"YARD_IMAGE", "YARD_IMAGE_FALLBACK"}, name) && !selectionSetting(name) || seen[name] {
+		if !slices.Contains([]string{"YARD_IMAGE", "YARD_IMAGE_FALLBACK"}, name) && !settings.SelectionSetting(name) || seen[name] {
 			return request, errors.New("repair-alias accepts each supported non-sensitive canonical alias family at most once")
 		}
 		seen[name] = true
@@ -190,7 +190,7 @@ func (cli *CLI) runConfigSourceRepair(ctx context.Context, yard string, request 
 		return 1
 	}
 	loaded := config.Loaded{Context: domain.Context{YardName: yard, Paths: domain.RuntimePaths{ConfigHome: configHome}}}
-	path, err := configScalarAuthoringPath(loaded, request.scope)
+	path, err := settings.ScalarPath(loaded, request.scope)
 	if err != nil {
 		cli.errorf("%s", label+": explicit local scope is required")
 		return 2
@@ -207,8 +207,8 @@ func (cli *CLI) runConfigSourceRepair(ctx context.Context, yard string, request 
 		content, err = cli.aliasRepairContent(path, baseline.Content, request)
 	}
 	if err != nil {
-		cli.errorf(label+": %v", configProspectiveError{configHome, err})
-		cli.reportConfigNext(configProspectiveError{configHome, err})
+		cli.errorf(label+": %v", settings.ProspectiveError{Home: configHome, Cause: err})
+		cli.reportConfigNext(settings.ProspectiveError{Home: configHome, Cause: err})
 		return 1
 	}
 	file, err := os.CreateTemp("/tmp", "subyard-alias-repair-*") //nolint:forbidigo // scratch draft, never published
@@ -230,8 +230,8 @@ func (cli *CLI) runConfigSourceRepair(ctx context.Context, yard string, request 
 		loaded, err = config.Load(config.LoadOptions{RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: values["SUBYARD_OPERATOR_HOME"], YardName: yard, Environment: values, FileOverrides: map[string]string{path: draft}})
 	}
 	if err != nil {
-		cli.errorf(label+": %v", configProspectiveError{configHome, err})
-		cli.reportConfigNext(configProspectiveError{configHome, err})
+		cli.errorf(label+": %v", settings.ProspectiveError{Home: configHome, Cause: err})
+		cli.reportConfigNext(settings.ProspectiveError{Home: configHome, Cause: err})
 		return 1
 	}
 	if loaded.Context.AccessKind != domain.AccessLocal {
@@ -247,12 +247,12 @@ func (cli *CLI) runConfigSourceRepair(ctx context.Context, yard string, request 
 	if request.selection {
 		action = "selection-repair"
 	}
-	prospective, err := cli.prepareConfigProspective(loaded, settings.Request{Action: action, Scope: request.scope, Name: request.choices[0].name}, path, config.PersistentFileSnapshot{Exists: true, Content: content})
+	prospective, err := cli.settingsService().PrepareProspective(loaded, settings.Request{Action: action, Scope: request.scope, Name: request.choices[0].name}, path, config.PersistentFileSnapshot{Exists: true, Content: content})
 	if err != nil {
 		cli.errorf(label+": %v", err)
 		return 1
 	}
-	defer prospective.close()
+	defer prospective.Close()
 	before, err := cli.inspectConfigSourceAdmission(ctx, runtime)
 	if err != nil {
 		cli.errorf(label+": %v", err)
@@ -306,7 +306,7 @@ func (cli *CLI) runConfigSourceRepair(ctx context.Context, yard string, request 
 		if err != nil || before.Binding != after.Binding {
 			return domain.ErrPlanStale
 		}
-		return prospective.checkLocked(true)
+		return prospective.CheckLocked(true)
 	}
 	if changed {
 		err = config.WritePersistentFileIfUnchanged(configHome, path, baseline, content, guard)
@@ -316,7 +316,7 @@ func (cli *CLI) runConfigSourceRepair(ctx context.Context, yard string, request 
 		if err == nil {
 			current, readErr := config.ReadPersistentFileSnapshot(configHome, path)
 			err = readErr
-			if err == nil && (!sameConfigAuthoringSnapshot(current, baseline) || current.Identity != baseline.Identity) {
+			if err == nil && (!settings.SameSnapshot(current, baseline) || current.Identity != baseline.Identity) {
 				err = domain.ErrPlanStale
 			}
 			if err == nil {
@@ -326,7 +326,7 @@ func (cli *CLI) runConfigSourceRepair(ctx context.Context, yard string, request 
 		}
 	}
 	if err == nil {
-		err = prospective.verify()
+		err = prospective.Verify()
 	}
 	if err != nil {
 		if errors.Is(err, config.ErrPersistentTargetStale) {
@@ -417,7 +417,7 @@ func (cli *CLI) runConfigValidate(yard string, arguments []string) int {
 		}
 		if err != nil {
 			failed = true
-			result.Diagnostic = (configProspectiveError{home, err}).Error()
+			result.Diagnostic = (settings.ProspectiveError{Home: home, Cause: err}).Error()
 			result.Retry = config.SourceRetry(home, source.Yard, err)
 		}
 		rows = append(rows, result)

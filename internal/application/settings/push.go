@@ -24,19 +24,19 @@ type PreparedPush struct {
 	Branch            string
 	Upstream          string
 	Remote            string
-	RemoteBranch      string
+	remoteBranch      string
 	ExpectedHead      string
 	ExpectedRemote    string
 	RemoteURL         string
 	Candidate         string
 	Preview           configsync.Plan
 	options           configsync.Options
-	Repository        *GitCandidate
+	Repository        *gitCandidate
 	CreatedCommit     bool
 	Received          int // commits of the upstream that the checkout gets first
-	PushRequired      bool
-	RepairPermissions bool
-	SSHCleanupPaths   []string
+	pushRequired      bool
+	repairPermissions bool
+	sshCleanupPaths   []string
 }
 
 func (service *Service) PreparePush(
@@ -73,7 +73,7 @@ func (service *Service) PreparePush(
 	if state.Worktree != "clean" {
 		return nil, checkoutDirty(state)
 	}
-	if err := service.CheckPushTarget(ctx, record.Checkout, state.RemoteName, state.RemoteRaw); err != nil {
+	if err := service.checkPushTarget(ctx, record.Checkout, state.RemoteName, state.RemoteRaw); err != nil {
 		return nil, err
 	}
 	remoteBranch := strings.TrimPrefix(
@@ -127,10 +127,10 @@ func (service *Service) PreparePush(
 	prepared := &PreparedPush{
 		Checkout: record.Checkout, Branch: state.Branch,
 		Upstream: state.Upstream, Remote: state.RemoteName,
-		RemoteBranch: remoteBranch, ExpectedHead: state.Head,
+		remoteBranch: remoteBranch, ExpectedHead: state.Head,
 		ExpectedRemote: repository.remoteCommit, RemoteURL: state.RemoteRaw,
 		options: options, Repository: repository,
-		PushRequired: repository.ahead != 0,
+		pushRequired: repository.ahead != 0,
 	}
 	if receive {
 		prepared.Received = repository.behind
@@ -161,7 +161,7 @@ func (service *Service) PreparePush(
 			prepared.Cleanup()
 			return nil, fmt.Errorf("prepare legacy SSH source cleanup: %w", err)
 		}
-		prepared.SSHCleanupPaths = slices.Clone(paths)
+		prepared.sshCleanupPaths = slices.Clone(paths)
 	}
 	if len(request.Authoring) != 0 {
 		selected, err := service.exportSelected(loaded, repository.Checkout, syncState.HostID, request.Authoring, request.Content)
@@ -176,12 +176,12 @@ func (service *Service) PreparePush(
 		return nil, err
 	}
 	if len(paths) != 0 {
-		if err := service.GitRun(ctx, repository.Checkout, append([]string{"add", "--all", "--"}, paths...)...); err != nil {
+		if err := service.gitRun(ctx, repository.Checkout, append([]string{"add", "--all", "--"}, paths...)...); err != nil {
 			prepared.Cleanup()
 			return nil, fmt.Errorf("stage configuration change: %w", err)
 		}
 	}
-	staged, err := service.GitOutput(ctx, repository.Checkout, "diff", "--cached", "--name-only")
+	staged, err := service.gitOutput(ctx, repository.Checkout, "diff", "--cached", "--name-only")
 	if err != nil {
 		prepared.Cleanup()
 		return nil, err
@@ -195,13 +195,13 @@ func (service *Service) PreparePush(
 		if message == "" {
 			message = "Remove owner-local SSH ports from versioned settings"
 		}
-		if err := service.GitRun(ctx, repository.Checkout, "commit", "--quiet", "-m", message, "-m", configsync.WriterTrailer+": "+syncState.HostID); err != nil {
+		if err := service.gitRun(ctx, repository.Checkout, "commit", "--quiet", "-m", message, "-m", configsync.WriterTrailer+": "+syncState.HostID); err != nil {
 			prepared.Cleanup()
 			return nil, fmt.Errorf("create configuration commit: %w", err)
 		}
-		prepared.CreatedCommit, prepared.PushRequired = true, true
+		prepared.CreatedCommit, prepared.pushRequired = true, true
 	}
-	prepared.Candidate, err = service.GitOutput(
+	prepared.Candidate, err = service.gitOutput(
 		ctx, repository.Checkout, "rev-parse", "--verify", "HEAD",
 	)
 	if err != nil {
@@ -235,7 +235,7 @@ func (service *Service) PreparePush(
 			return nil, err
 		}
 	}
-	prepared.RepairPermissions, err = CheckoutPermissions(record.Checkout, false)
+	prepared.repairPermissions, err = CheckoutPermissions(record.Checkout, false)
 	if err != nil {
 		prepared.Cleanup()
 		return nil, fmt.Errorf("inspect checkout permissions: %w", err)
@@ -272,7 +272,7 @@ func migratesLegacy(plan configsync.Plan) bool {
 	})
 }
 
-func (service *Service) CheckPushTarget(ctx context.Context, checkout, remote, expectedURL string) error {
+func (service *Service) checkPushTarget(ctx context.Context, checkout, remote, expectedURL string) error {
 	urls, err := service.gitInspect(ctx, checkout, "remote", "get-url", "--push", "--all", remote)
 	if err != nil || strings.TrimSpace(urls) != expectedURL {
 		return errors.New("upstream must have one push URL matching the registered configuration source")
@@ -288,10 +288,10 @@ func (prepared *PreparedPush) Cleanup() {
 	prepared.Repository = nil
 }
 
-// AdvanceCheckout advances the registered checkout to the approved commit
+// advanceCheckout advances the registered checkout to the approved commit
 // and applies its settings; the caller pushes it.
-func (service *Service) AdvanceCheckout(ctx context.Context, prepared *PreparedPush) (configsync.Plan, error) {
-	head, err := service.GitOutput(
+func (service *Service) advanceCheckout(ctx context.Context, prepared *PreparedPush) (configsync.Plan, error) {
+	head, err := service.gitOutput(
 		ctx, prepared.Checkout, "rev-parse", "--verify", "HEAD",
 	)
 	if err != nil || strings.TrimSpace(head) != prepared.ExpectedHead {
@@ -324,7 +324,7 @@ func (service *Service) AdvanceCheckout(ctx context.Context, prepared *PreparedP
 		return configsync.Plan{}, err
 	}
 	if prepared.Candidate != prepared.ExpectedHead {
-		if err := service.GitRun(
+		if err := service.gitRun(
 			ctx, prepared.Checkout, "fetch", "--quiet", "--no-tags", "--",
 			prepared.Repository.Checkout, prepared.Candidate,
 		); err != nil {
@@ -332,7 +332,7 @@ func (service *Service) AdvanceCheckout(ctx context.Context, prepared *PreparedP
 				"import prepared configuration commit: %w", err,
 			)
 		}
-		if err := service.GitRun(
+		if err := service.gitRun(
 			ctx, prepared.Checkout, "merge", "--ff-only", "--no-edit",
 			prepared.Candidate,
 		); err != nil {

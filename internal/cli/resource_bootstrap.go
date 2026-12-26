@@ -120,7 +120,7 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 	}
 	if len(edit.Assignments) != 0 {
 		bootstrap.selectionEdit, bootstrap.loaded = edit, edit.Loaded
-		path, err := configScalarAuthoringPath(loaded, scope)
+		path, err := settings.ScalarPath(loaded, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -369,7 +369,7 @@ func (bootstrap *profileBootstrap) refresh(ctx context.Context, cli *CLI) error 
 		if err != nil {
 			return err
 		}
-		if !sameConfigAuthoringSnapshot(bootstrap.selection, current) {
+		if !settings.SameSnapshot(bootstrap.selection, current) {
 			return fmt.Errorf("%w: profile configuration changed after confirmation", domain.ErrPlanStale)
 		}
 	}

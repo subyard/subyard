@@ -10,6 +10,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/resource"
 )
 
 // Service changes the configuration of this host for one invocation.
@@ -63,6 +64,13 @@ type Service struct {
 	AdmitRefresh func(ctx context.Context, yard string, names []string) (inProcess bool, finish func() error, err error)
 	// ReceivedSteps shows the upstream commits that a push receives first.
 	ReceivedSteps func(context.Context, config.Loaded, *PreparedPush, []Request) ([]domain.OperationStep, error)
+
+	ResourceRegistry func(root string) (resource.Registry, error)
+	// InstalledRelease is the configuration root of the installed release, if there is one.
+	InstalledRelease func() (configHome string, available bool, err error)
+	Platform         func(config.Loaded) ports.InitPlatform
+	// PublishIdentity records the applied developer account of a yard.
+	PublishIdentity func(context.Context, config.Loaded) error
 }
 
 type withoutPromptsKey struct{}

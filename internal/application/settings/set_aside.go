@@ -10,7 +10,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
-func CommitCount(count int) string {
+func commitCount(count int) string {
 	if count == 1 {
 		return "1 commit"
 	}
@@ -67,7 +67,7 @@ func (service *Service) setAsideRefusals(ctx context.Context, state GitState) (r
 
 // ignoredRefusal finds an ignored file that the shared version would
 // overwrite without a question, or that would block the import after the move.
-func (service *Service) ignoredRefusal(ctx context.Context, checkout, hostID string, candidate *GitCandidate) error {
+func (service *Service) ignoredRefusal(ctx context.Context, checkout, hostID string, candidate *gitCandidate) error {
 	ignored, err := service.gitInspect(ctx, checkout, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
 	if err != nil {
 		return err
@@ -116,7 +116,7 @@ func (service *Service) freeSetAsideName(ctx context.Context, checkout string) (
 // staged version before the index loses it, and every file before the directory
 // does; Git checks every path before it writes the first one, and the branch
 // moves last. Every write is flushed before the next one replaces its source.
-func (service *Service) moveCheckoutAside(ctx context.Context, prepared *PreparedPull) error {
+func (service *Service) moveCheckoutAside(ctx context.Context, prepared *preparedPull) error {
 	// The upstream was fetched since the plan was checked: check again right before the first write.
 	refusals := append(service.setAsideRefusals(ctx, service.InspectGit(ctx, prepared.Checkout)),
 		service.ignoredRefusal(ctx, prepared.Checkout, prepared.hostID, prepared.candidate))
@@ -148,8 +148,8 @@ func (service *Service) moveCheckoutAside(ctx context.Context, prepared *Prepare
 	}
 	name := func() error {
 		// An empty old value lets Git only create the name.
-		if _, err := git("update-ref", setAsideRefs+prepared.SetAside, snapshot, named); err != nil {
-			return fmt.Errorf("name the local state set-aside/%s: %w", prepared.SetAside, err)
+		if _, err := git("update-ref", setAsideRefs+prepared.setAside, snapshot, named); err != nil {
+			return fmt.Errorf("name the local state set-aside/%s: %w", prepared.setAside, err)
 		}
 		named = snapshot
 		return nil
@@ -172,11 +172,11 @@ func (service *Service) moveCheckoutAside(ctx context.Context, prepared *Prepare
 		return err
 	}
 	if _, err := git("read-tree", "-m", "-u", snapshot, prepared.ExpectedRemote); err != nil {
-		return fmt.Errorf("the checkout was not moved to the shared version; its state is also kept as set-aside/%s: %w", prepared.SetAside, err)
+		return fmt.Errorf("the checkout was not moved to the shared version; its state is also kept as set-aside/%s: %w", prepared.setAside, err)
 	}
 	if _, err := git("update-ref", "-m", "config sync pull --set-aside", "refs/heads/"+prepared.State.Branch,
 		prepared.ExpectedRemote, prepared.ExpectedHead); err != nil {
-		return fmt.Errorf("move the branch to the shared version; the local state is kept as set-aside/%s: %w", prepared.SetAside, err)
+		return fmt.Errorf("move the branch to the shared version; the local state is kept as set-aside/%s: %w", prepared.setAside, err)
 	}
 	return nil
 }

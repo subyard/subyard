@@ -90,7 +90,7 @@ func (service *Service) RefreshApply(ctx context.Context, execution *ApplyPlan) 
 	if err != nil {
 		return fmt.Errorf("revalidate targets: %w", err)
 	}
-	if !SameTargets(execution.Approved, targets) {
+	if !sameTargets(execution.Approved, targets) {
 		return fmt.Errorf("%w: selected local yard set changed after confirmation", domain.ErrPlanStale)
 	}
 	if err := service.CheckNative(targets[0].Loaded, len(targets) > 1, nil); err != nil {

@@ -22,7 +22,7 @@ type Native struct {
 	ObserveFiles func(context.Context, ports.InstanceExecutor, domain.Context, []guestconfig.Desired) ([]guestconfig.File, error)
 }
 
-func (service *Service) GitRun(
+func (service *Service) gitRun(
 	ctx context.Context,
 	checkout string,
 	arguments ...string,
@@ -31,7 +31,7 @@ func (service *Service) GitRun(
 	return err
 }
 
-func (service *Service) GitOutput(
+func (service *Service) gitOutput(
 	ctx context.Context,
 	checkout string,
 	arguments ...string,

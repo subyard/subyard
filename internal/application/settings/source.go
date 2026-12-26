@@ -28,28 +28,28 @@ type ConnectRequest struct {
 	Materialize bool
 }
 
-type PreparedConnect struct {
+type preparedConnect struct {
 	Origin           string
 	Checkout         string
 	stage            string
 	existingAncestor string
 	Preview          configsync.Plan
 	options          configsync.Options
-	NeedsClone       bool
-	NeedsRegister    bool
-	InitialPush      bool
+	needsClone       bool
+	needsRegister    bool
+	initialPush      bool
 	initialBranch    string
-	InitialCommit    string
-	InitialCandidate string
+	initialCommit    string
+	initialCandidate string
 	candidateParent  string
 	targetBranch     string
 }
 
-func (service *Service) PrepareConnect(
+func (service *Service) prepareConnect(
 	ctx context.Context,
 	loaded config.Loaded,
 	request ConnectRequest,
-) (*PreparedConnect, error) {
+) (*preparedConnect, error) {
 	origin, err := normalizeGitSource(request.Origin, service.WorkingDirectory)
 	if err != nil {
 		return nil, err
@@ -87,10 +87,10 @@ func (service *Service) PrepareConnect(
 			"configuration source is already registered at %s", record.Checkout,
 		)
 	}
-	prepared := &PreparedConnect{
+	prepared := &preparedConnect{
 		Origin:        origin,
 		Checkout:      checkout,
-		NeedsRegister: !registered,
+		needsRegister: !registered,
 	}
 	info, statErr := os.Lstat(checkout)
 	switch {
@@ -116,7 +116,7 @@ func (service *Service) PrepareConnect(
 		}
 		prepared.stage = stage
 		prepared.existingAncestor = ancestor
-		prepared.NeedsClone = true
+		prepared.needsClone = true
 		if err := service.cloneSource(ctx, origin, stage); err != nil {
 			prepared.Cleanup()
 			return nil, err
@@ -125,7 +125,7 @@ func (service *Service) PrepareConnect(
 		return nil, statErr
 	}
 	sourceRoot := checkout
-	if prepared.NeedsClone {
+	if prepared.needsClone {
 		sourceRoot = prepared.stage
 	}
 	environment := make(map[string]string, len(service.Environment)+1)
@@ -145,14 +145,14 @@ func (service *Service) PrepareConnect(
 				"configuration repository has no commit; repeat connect with --init to create the initial manifest",
 			)
 		}
-		if !prepared.NeedsClone {
-			prepared.candidateParent, prepared.InitialCandidate, err =
+		if !prepared.needsClone {
+			prepared.candidateParent, prepared.initialCandidate, err =
 				service.cloneInitialCandidate(ctx, origin)
 			if err != nil {
 				prepared.Cleanup()
 				return nil, err
 			}
-			sourceRoot = prepared.InitialCandidate
+			sourceRoot = prepared.initialCandidate
 			prepared.targetBranch, err = service.gitInspect(
 				ctx, checkout, "symbolic-ref", "--quiet", "--short", "HEAD",
 			)
@@ -176,15 +176,15 @@ func (service *Service) PrepareConnect(
 			prepared.Cleanup()
 			return nil, errors.New("prepared initial branch does not match the empty checkout")
 		}
-		prepared.InitialCommit, err = service.GitOutput(
+		prepared.initialCommit, err = service.gitOutput(
 			ctx, sourceRoot, "rev-parse", "--verify", "HEAD",
 		)
 		if err != nil {
 			prepared.Cleanup()
 			return nil, err
 		}
-		prepared.InitialCommit = strings.TrimSpace(prepared.InitialCommit)
-		prepared.InitialPush = true
+		prepared.initialCommit = strings.TrimSpace(prepared.initialCommit)
+		prepared.initialPush = true
 		prepared.initialBranch = branch
 	} else if request.Initialize {
 		_ = sourceHead
@@ -243,20 +243,20 @@ func (service *Service) initializeSource(
 	checkout string,
 	hostID string,
 ) (string, error) {
-	if _, err := service.GitOutput(
+	if _, err := service.gitOutput(
 		ctx, checkout, "var", "GIT_AUTHOR_IDENT",
 	); err != nil {
 		return "", errors.New(
 			"Git author identity is not configured; set user.name and user.email for the operator account",
 		)
 	}
-	branch, err := service.GitOutput(
+	branch, err := service.gitOutput(
 		ctx, checkout, "symbolic-ref", "--quiet", "--short", "HEAD",
 	)
 	branch = strings.TrimSpace(branch)
 	if err != nil || branch == "" {
 		branch = "main"
-		if err := service.GitRun(
+		if err := service.gitRun(
 			ctx, checkout, "symbolic-ref", "HEAD", "refs/heads/"+branch,
 		); err != nil {
 			return "", fmt.Errorf("initialize Git branch: %w", err)
@@ -268,12 +268,12 @@ func (service *Service) initializeSource(
 	); err != nil {
 		return "", err
 	}
-	if err := service.GitRun(
+	if err := service.gitRun(
 		ctx, checkout, "add", "--", "subyard-config.json",
 	); err != nil {
 		return "", fmt.Errorf("stage initial configuration manifest: %w", err)
 	}
-	if err := service.GitRun(
+	if err := service.gitRun(
 		ctx, checkout, "commit", "--quiet", "-m",
 		"Initialize Subyard configuration", "-m", configsync.WriterTrailer+": "+hostID,
 	); err != nil {
@@ -420,7 +420,7 @@ func pathContains(root, target string) bool {
 		!strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
-func (prepared *PreparedConnect) Cleanup() {
+func (prepared *preparedConnect) Cleanup() {
 	if prepared == nil {
 		return
 	}
@@ -433,18 +433,18 @@ func (prepared *PreparedConnect) Cleanup() {
 		prepared.stage = ""
 	}
 	if prepared.candidateParent != "" &&
-		filepath.Dir(prepared.InitialCandidate) == prepared.candidateParent &&
+		filepath.Dir(prepared.initialCandidate) == prepared.candidateParent &&
 		strings.HasPrefix(filepath.Base(prepared.candidateParent), sourceInitCandidatePrefix) {
 		_ = os.RemoveAll(prepared.candidateParent)
 	}
-	prepared.InitialCandidate = ""
+	prepared.initialCandidate = ""
 	prepared.candidateParent = ""
 }
 
 // Connect installs, registers and applies the approved source, then
 // pushes its initial commit.
-func (service *Service) Connect(ctx context.Context, prepared *PreparedConnect) (configsync.Plan, error) {
-	if prepared.NeedsClone {
+func (service *Service) Connect(ctx context.Context, prepared *preparedConnect) (configsync.Plan, error) {
+	if prepared.needsClone {
 		if err := installCheckout(
 			prepared.stage, prepared.Checkout, prepared.existingAncestor,
 		); err != nil {
@@ -452,7 +452,7 @@ func (service *Service) Connect(ctx context.Context, prepared *PreparedConnect) 
 		}
 		prepared.stage = ""
 	}
-	if prepared.InitialCandidate != "" {
+	if prepared.initialCandidate != "" {
 		if err := service.installInitialCandidate(ctx, prepared); err != nil {
 			return configsync.Plan{}, err
 		}
@@ -479,9 +479,9 @@ func (service *Service) Connect(ctx context.Context, prepared *PreparedConnect) 
 	if err := configsync.Apply(finalPlan); err != nil {
 		return configsync.Plan{}, err
 	}
-	if prepared.InitialPush {
+	if prepared.initialPush {
 		refspec := "HEAD:refs/heads/" + prepared.initialBranch
-		if err := service.GitRun(
+		if err := service.gitRun(
 			ctx, prepared.Checkout, "push", "--porcelain", "--set-upstream",
 			"origin", refspec,
 		); err != nil {
@@ -496,48 +496,48 @@ func (service *Service) Connect(ctx context.Context, prepared *PreparedConnect) 
 
 func (service *Service) installInitialCandidate(
 	ctx context.Context,
-	prepared *PreparedConnect,
+	prepared *preparedConnect,
 ) error {
 	if err := service.verifyOrigin(ctx, prepared.Checkout, prepared.Origin); err != nil {
 		return err
 	}
-	if head, err := service.GitOutput(
+	if head, err := service.gitOutput(
 		ctx, prepared.Checkout, "rev-parse", "--verify", "HEAD",
 	); err == nil || strings.TrimSpace(head) != "" {
 		return errors.New("configuration source checkout gained a commit after preview")
 	}
-	branch, err := service.GitOutput(
+	branch, err := service.gitOutput(
 		ctx, prepared.Checkout, "symbolic-ref", "--quiet", "--short", "HEAD",
 	)
 	if err != nil || strings.TrimSpace(branch) != prepared.targetBranch {
 		return errors.New("configuration source checkout branch changed after preview")
 	}
-	status, err := service.GitOutput(
+	status, err := service.gitOutput(
 		ctx, prepared.Checkout, "status", "--porcelain=v1", "--untracked-files=all",
 	)
 	if err != nil || strings.TrimSpace(status) != "" {
 		return errors.New("configuration source checkout changed after preview")
 	}
-	refs, err := service.GitOutput(
+	refs, err := service.gitOutput(
 		ctx, prepared.Checkout, "for-each-ref", "--format=%(refname):%(objectname)",
 	)
 	if err != nil || strings.TrimSpace(refs) != "" {
 		return errors.New("configuration source checkout refs changed after preview")
 	}
-	candidate, err := service.GitOutput(
-		ctx, prepared.InitialCandidate, "rev-parse", "--verify", "HEAD",
+	candidate, err := service.gitOutput(
+		ctx, prepared.initialCandidate, "rev-parse", "--verify", "HEAD",
 	)
-	if err != nil || strings.TrimSpace(candidate) != prepared.InitialCommit {
+	if err != nil || strings.TrimSpace(candidate) != prepared.initialCommit {
 		return errors.New("prepared initial configuration commit changed")
 	}
-	if err := service.GitRun(
+	if err := service.gitRun(
 		ctx, prepared.Checkout, "fetch", "--quiet", "--no-tags", "--",
-		prepared.InitialCandidate, prepared.InitialCommit,
+		prepared.initialCandidate, prepared.initialCommit,
 	); err != nil {
 		return fmt.Errorf("import prepared initial configuration commit: %w", err)
 	}
-	if err := service.GitRun(
-		ctx, prepared.Checkout, "reset", "--hard", prepared.InitialCommit,
+	if err := service.gitRun(
+		ctx, prepared.Checkout, "reset", "--hard", prepared.initialCommit,
 	); err != nil {
 		return fmt.Errorf("initialize configuration checkout: %w", err)
 	}

@@ -81,7 +81,7 @@ func (cli *CLI) installationCheck(sources, command map[string]string) installati
 				YardName: name, Environment: environment, ConfigLocked: true})
 		},
 		YardRefusal: func(home, name string, err error) (string, string) {
-			return (configProspectiveError{home, err}).Error(), config.SourceRetry(home, name, err)
+			return (settings.ProspectiveError{Home: home, Cause: err}).Error(), config.SourceRetry(home, name, err)
 		},
 		LegacyInputs: settings.LegacyInputsAt, ConfigTree: configTreeRefusals, CleanupJournals: inspectHardCleanupJournals,
 		Release: func() (func(context.Context) []domain.Inspected, error) {

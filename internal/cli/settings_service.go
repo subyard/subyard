@@ -24,7 +24,9 @@ func (cli *CLI) settingsService() *settings.Service {
 		Finding:     cli.configFinding,
 		WithOutput:  func(output io.Writer) *settings.Service { return cli.withOutput(output).settingsService() },
 		CheckNative: cli.checkNativeTargets, Hold: lockIntegrationYard, Applier: cli.configApplier, VerifyApply: cli.verifyConfigApply,
-		AdmitRefresh: cli.configConsumerAdmission, ReceivedSteps: cli.configReceivedSteps}
+		AdmitRefresh: cli.configConsumerAdmission, ReceivedSteps: cli.configReceivedSteps,
+		ResourceRegistry: cli.operationResourceRegistry, InstalledRelease: cli.installedReleaseHome,
+		Platform: cli.settingsPlatform, PublishIdentity: cli.publishAppliedIdentityHint}
 }
 
 // loadConfigTarget loads one yard of a target list: a release activation and a
@@ -92,4 +94,15 @@ func (cli *CLI) configConsumerAdmission(ctx context.Context, yard string, names 
 		return false, func() error { return nil }, nil
 	}
 	return cli.consumerRefreshAdmission(ctx, yard, names)
+}
+
+func (cli *CLI) settingsPlatform(loaded config.Loaded) ports.InitPlatform {
+	return cli.initPlatform(loaded, nil)
+}
+
+// installedReleaseHome is the configuration root of the installed release, if
+// this host has one.
+func (cli *CLI) installedReleaseHome() (string, bool, error) {
+	options, available, err := cli.mutationGateReleaseOptions()
+	return options.ConfigHome, available, err
 }

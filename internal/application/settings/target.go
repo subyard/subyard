@@ -305,7 +305,7 @@ func (assessment Assessment) Consent() *ports.ConfigConsent {
 	return consent
 }
 
-func SameTargets(
+func sameTargets(
 	initial []Assessment,
 	refreshed []Target,
 ) bool {

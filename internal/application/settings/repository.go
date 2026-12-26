@@ -84,7 +84,7 @@ type GitFetch struct {
 	Release                   func()
 }
 
-type GitCandidate struct {
+type gitCandidate struct {
 	parent       string
 	Checkout     string
 	remoteCommit string
@@ -96,7 +96,7 @@ func (service *Service) prepareGitCandidate(
 	ctx context.Context,
 	registered string,
 	state GitState,
-) (*GitCandidate, error) {
+) (*gitCandidate, error) {
 	if state.RemoteName == "" || state.RemoteRaw == "" {
 		return nil, errors.New("registered checkout has no readable Git upstream remote")
 	}
@@ -113,7 +113,7 @@ func (service *Service) prepareGitCandidate(
 		_ = os.Remove(parent)
 		return nil, err
 	}
-	candidate := &GitCandidate{
+	candidate := &gitCandidate{
 		parent: parent, Checkout: filepath.Join(parent, "checkout"),
 	}
 	if err := service.cloneRegisteredSource(
@@ -122,26 +122,26 @@ func (service *Service) prepareGitCandidate(
 		candidate.cleanup()
 		return nil, fmt.Errorf("prepare isolated Git candidate: %w", err)
 	}
-	if err := service.GitRun(
+	if err := service.gitRun(
 		ctx, candidate.Checkout, "remote", "set-url", "origin", state.RemoteRaw,
 	); err != nil {
 		candidate.cleanup()
 		return nil, fmt.Errorf("configure isolated Git candidate remote: %w", err)
 	}
-	if err := service.forPlan(ctx).GitRun(
+	if err := service.forPlan(ctx).gitRun(
 		ctx, candidate.Checkout, "fetch", "--quiet", "--prune", "--", "origin",
 	); err != nil {
 		candidate.cleanup()
 		return nil, classifyGitRefusal(fmt.Errorf("%w: %w", errGitFetch, err))
 	}
-	head, err := service.GitOutput(
+	head, err := service.gitOutput(
 		ctx, candidate.Checkout, "rev-parse", "--verify", "HEAD",
 	)
 	if err != nil || strings.TrimSpace(head) != state.Head {
 		candidate.cleanup()
 		return nil, errors.New("registered checkout HEAD changed while preparing candidate")
 	}
-	candidate.remoteCommit, err = service.GitOutput(
+	candidate.remoteCommit, err = service.gitOutput(
 		ctx, candidate.Checkout, "rev-parse", "--verify", "origin/"+remoteBranch,
 	)
 	if err != nil {
@@ -149,7 +149,7 @@ func (service *Service) prepareGitCandidate(
 		return nil, errors.New("cannot resolve the exact upstream in isolated candidate")
 	}
 	candidate.remoteCommit = strings.TrimSpace(candidate.remoteCommit)
-	counts, err := service.GitOutput(
+	counts, err := service.gitOutput(
 		ctx, candidate.Checkout, "rev-list", "--left-right", "--count",
 		state.Head+"..."+candidate.remoteCommit,
 	)
@@ -170,14 +170,14 @@ func (service *Service) prepareGitCandidate(
 }
 
 // checkoutUpstream moves an isolated candidate to the fetched upstream.
-func (service *Service) checkoutUpstream(ctx context.Context, candidate *GitCandidate) error {
-	if err := service.GitRun(ctx, candidate.Checkout, "checkout", "--quiet", "--detach", candidate.remoteCommit); err != nil {
+func (service *Service) checkoutUpstream(ctx context.Context, candidate *gitCandidate) error {
+	if err := service.gitRun(ctx, candidate.Checkout, "checkout", "--quiet", "--detach", candidate.remoteCommit); err != nil {
 		return fmt.Errorf("prepare upstream candidate: %w", err)
 	}
 	return nil
 }
 
-func (candidate *GitCandidate) cleanup() {
+func (candidate *gitCandidate) cleanup() {
 	if candidate == nil || candidate.parent == "" ||
 		filepath.Dir(candidate.Checkout) != candidate.parent ||
 		!strings.HasPrefix(filepath.Base(candidate.parent), gitCandidatePrefix) {
@@ -195,16 +195,16 @@ func (service *Service) fetchRegisteredUpstream(
 	expectedURL string,
 	expectedCommit string,
 ) error {
-	actualURL, err := service.GitOutput(ctx, checkout, "remote", "get-url", remote)
+	actualURL, err := service.gitOutput(ctx, checkout, "remote", "get-url", remote)
 	if err != nil || strings.TrimSpace(actualURL) != expectedURL {
 		return fmt.Errorf("%w: upstream remote changed after preview", domain.ErrPlanStale)
 	}
-	if err := service.GitRun(
+	if err := service.gitRun(
 		ctx, checkout, "fetch", "--quiet", "--prune", "--", remote,
 	); err != nil {
 		return fmt.Errorf("refresh upstream after consent: %w", err)
 	}
-	upstream, err := service.GitOutput(
+	upstream, err := service.gitOutput(
 		ctx, checkout, "rev-parse", "--verify", "@{upstream}",
 	)
 	if err != nil || strings.TrimSpace(upstream) != expectedCommit {
@@ -506,10 +506,10 @@ func BoundedGitText(value string) string {
 	return value
 }
 
-// CheckPreparedGit rechecks the local checkout facts after consent. The
+// checkPreparedGit rechecks the local checkout facts after consent. The
 // remote upstream is fetched again only by an apply, once and before its first
 // write; a no-op changes nothing that a moved upstream could invalidate.
-func (service *Service) CheckPreparedGit(ctx context.Context, checkout, head, remote, remoteURL string) error {
+func (service *Service) checkPreparedGit(ctx context.Context, checkout, head, remote, remoteURL string) error {
 	current, err := service.gitInspect(ctx, checkout, "rev-parse", "--verify", "HEAD")
 	if err != nil || strings.TrimSpace(current) != head {
 		return fmt.Errorf("%w: checkout HEAD changed after preview", domain.ErrPlanStale)
@@ -521,7 +521,7 @@ func (service *Service) CheckPreparedGit(ctx context.Context, checkout, head, re
 	return nil
 }
 
-func (service *Service) RegistrationGuard(loaded config.Loaded) (func(context.Context) error, error) {
+func (service *Service) registrationGuard(loaded config.Loaded) (func(context.Context) error, error) {
 	record, exists, err := configsync.ReadSourceRecord(loaded.Context.Paths.ConfigHome)
 	if err != nil {
 		return nil, err

@@ -22,7 +22,7 @@ import (
 
 func (cli *CLI) runSelectionSourceRepair(ctx context.Context, yard string, arguments []string, yes bool) int {
 	request, err := parseConfigAliasRepair(arguments)
-	if err != nil || len(request.choices) != 1 || !selectionSetting(request.choices[0].name) {
+	if err != nil || len(request.choices) != 1 || !settings.SelectionSetting(request.choices[0].name) {
 		cli.errorf("config reduce-selection requires one optional selection, explicit --scope and --local [--check]")
 		return 2
 	}
@@ -32,11 +32,6 @@ func (cli *CLI) runSelectionSourceRepair(ctx context.Context, yard string, argum
 		return 2
 	}
 	return cli.runConfigSourceRepair(ctx, yard, request, yes)
-}
-
-// selectionSetting reports the settings that a selection repair may reduce.
-func selectionSetting(name string) bool {
-	return name == "CODING_TOOL_INTEGRATIONS" || config.IsProfileSelectionSetting(name)
 }
 
 func (cli *CLI) checkPersistentSelectionInputs() error {
@@ -61,7 +56,7 @@ func (cli *CLI) runActivationSelectionRepair(ctx context.Context, yard string, f
 			return false, 0
 		}
 		write, err := parseConfigAuthoringRequest("set", arguments[1:], yes)
-		if err != nil || write.Git || !selectionSetting(write.Name) {
+		if err != nil || write.Git || !settings.SelectionSetting(write.Name) {
 			return false, 0
 		}
 		request.scope, request.yes = write.Scope, write.AssumeYes
@@ -143,7 +138,7 @@ func (cli *CLI) runCompletedConfigScalarAuthoring(ctx context.Context, yard stri
 		return false, 0
 	}
 	request, err := parseConfigAuthoringRequest(arguments[0], arguments[1:], yes)
-	if err != nil || request.Storage != "--local" || selectionSetting(request.Name) {
+	if err != nil || request.Storage != "--local" || settings.SelectionSetting(request.Name) {
 		return false, 0
 	}
 	definition, err := cli.catalog.ValidateSettingName(request.Scope, request.Name, false)
@@ -233,7 +228,7 @@ func (cli *CLI) runCompletedScalarAuthoring(ctx context.Context, yard string, re
 	arguments = append(arguments, "--scope", string(request.Scope), "--local")
 	code := cli.runPreparedConfigMutation(ctx, loaded, arguments, request.AssumeYes, func(prepared *preparedCommand) error {
 		if selection != nil {
-			path, err := configScalarAuthoringPath(loaded, request.Scope)
+			path, err := settings.ScalarPath(loaded, request.Scope)
 			if err != nil {
 				return err
 			}
@@ -320,17 +315,4 @@ func (cli *CLI) selectionRepairContent(yard, path string, content []byte, reques
 		}
 	}
 	return cli.catalog.EditPersistentAssignmentContent(path, content, choice.name, &choice.value)
-}
-
-func (cli *CLI) checkSelectionReduction(before, after config.Loaded, name string) error {
-	previous, next := before.Integrations.Effective, after.Integrations.Effective
-	if config.IsProfileSelectionSetting(name) {
-		previous, next = before.EnvironmentProfiles.Effective, after.EnvironmentProfiles.Effective
-	}
-	for _, id := range next {
-		if !slices.Contains(previous, id) {
-			return fmt.Errorf("yard %s: activation source repair may only reduce persistent selection", before.Context.YardName)
-		}
-	}
-	return nil
 }

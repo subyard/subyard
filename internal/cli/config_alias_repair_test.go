@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
@@ -198,7 +199,7 @@ func TestConfigAliasRepairRejectsUnrelatedEditsAndDynamicChoice(t *testing.T) {
 		if err == nil {
 			t.Fatal("unrelated or dynamic repair accepted")
 		}
-		if strings.Contains((configProspectiveError{home, err}).Error(), "SECRET_MARKER") {
+		if strings.Contains((settings.ProspectiveError{Home: home, Cause: err}).Error(), "SECRET_MARKER") {
 			t.Fatal("source value leaked")
 		}
 	}

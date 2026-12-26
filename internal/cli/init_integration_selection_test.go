@@ -206,7 +206,7 @@ func TestInitLegacyAdoptionPreservesIntentAndRejectsStaleEvidenceBeforeSettings(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !sameConfigAuthoringSnapshot(before, selection.before) {
+	if !settings.SameSnapshot(before, selection.before) {
 		t.Fatal("read-only adoption planning changed settings")
 	}
 	execution.rebuildPlatform(program)
@@ -222,7 +222,7 @@ func TestInitLegacyAdoptionPreservesIntentAndRejectsStaleEvidenceBeforeSettings(
 		t.Fatalf("changed ownership evidence did not reject apply: %v", err)
 	}
 	after, err := settings.ReadTarget(path)
-	if err != nil || !sameConfigAuthoringSnapshot(before, after) || before.Identity != after.Identity {
+	if err != nil || !settings.SameSnapshot(before, after) || before.Identity != after.Identity {
 		t.Fatalf("stale adoption wrote canonical settings: %v", err)
 	}
 	if len(incus.ConfigUpdates) != 0 || len(incus.PowerUpdates) != 0 {
@@ -295,7 +295,7 @@ func TestInitIntegrationSelectionFreshAndAdopted(t *testing.T) {
 			}
 			if test.inherited {
 				after, err := settings.ReadTarget(target)
-				if err != nil || plan != nil || !sameConfigAuthoringSnapshot(before, after) || before.Identity != after.Identity {
+				if err != nil || plan != nil || !settings.SameSnapshot(before, after) || before.Identity != after.Identity {
 					t.Fatalf("init replaced inherited configuration: plan=%#v error=%v", plan, err)
 				}
 				return
@@ -303,7 +303,7 @@ func TestInitIntegrationSelectionFreshAndAdopted(t *testing.T) {
 			if plan == nil {
 				t.Fatal("explicit local legacy selection was not migrated")
 			}
-			if !sameConfigAuthoringSnapshot(before, plan.before) {
+			if !settings.SameSnapshot(before, plan.before) {
 				t.Fatal("planning changed persistent settings")
 			}
 			execution := &initExecution{loaded: proposed, integrationSelection: plan}
@@ -511,7 +511,7 @@ func TestInitPreservesProfileSelectionAcrossRuns(t *testing.T) {
 					t.Fatal(err)
 				}
 				after, err := settings.ReadTarget(target)
-				if err != nil || !sameConfigAuthoringSnapshot(before, after) || before.Identity != after.Identity {
+				if err != nil || !settings.SameSnapshot(before, after) || before.Identity != after.Identity {
 					t.Fatalf("init froze profile selection in yard settings: %v", err)
 				}
 			})
@@ -568,7 +568,7 @@ func TestInitRestrictedRolePreservesTransitionOwnedRegistration(t *testing.T) {
 				}
 				if internal {
 					after, err := config.ReadPersistentFileSnapshot(filepath.Join(root, "state"), path)
-					if err != nil || !sameConfigAuthoringSnapshot(before, after) || before.Identity != after.Identity {
+					if err != nil || !settings.SameSnapshot(before, after) || before.Identity != after.Identity {
 						t.Fatalf("transition registration changed: %v", err)
 					}
 				} else {

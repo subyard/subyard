@@ -300,7 +300,7 @@ func TestConfigExactScalarRejectsInvalidProspectiveScopeBeforeConsent(t *testing
 			if prepared != nil {
 				_ = prepared.Close()
 			}
-			var diagnostic configProspectiveError
+			var diagnostic settings.ProspectiveError
 			if !errors.As(err, &diagnostic) || !strings.Contains(diagnostic.Unwrap().Error(), "HOST_BASE must equal") {
 				t.Fatalf("invalid prospective scope accepted: %v", err)
 			}
@@ -415,7 +415,7 @@ func TestConfigExactSharedScalarValidatesRegisteredNeighbor(t *testing.T) {
 	if prepared != nil {
 		_ = prepared.Close()
 	}
-	var diagnostic configProspectiveError
+	var diagnostic settings.ProspectiveError
 	if !errors.As(err, &diagnostic) || !strings.Contains(diagnostic.Unwrap().Error(), "neighbor") {
 		t.Fatalf("invalid registered neighbor accepted: %v", err)
 	}
@@ -483,17 +483,17 @@ func TestConfigProspectiveRefusesFlatRegistrationArrivingAfterTargetSelection(t 
 	root, home, environment := fixture.Root, fixture.ConfigHome, fixture.Environment
 	writeConfigCommandFile(t, filepath.Join(home, config.GitSettingsRelativePath, "yards/named/config.env"), "")
 	loaded := loadConfigCommandContext(t, root, environment, "named")
-	path, err := configScalarAuthoringPath(loaded, config.ScopeYard)
+	path, err := settings.ScalarPath(loaded, config.ScopeYard)
 	if err != nil || path != filepath.Join(home, "yards/named/config.env") {
 		t.Fatalf("selected target = %s, %v", path, err)
 	}
 	flat := filepath.Join(home, "yards/named.env")
 	writeConfigCommandFile(t, flat, "GIT_USER_EMAIL=flat@example.invalid\n")
 	program := fixture.New(configExactOptions(environment, nil, nil))
-	plan, err := program.prepareConfigProspective(loaded, settings.Request{Action: "set", Scope: config.ScopeYard}, path,
+	plan, err := program.settingsService().PrepareProspective(loaded, settings.Request{Action: "set", Scope: config.ScopeYard}, path,
 		config.PersistentFileSnapshot{Exists: true, Content: []byte("GIT_USER_NAME='Jane'\n")})
 	if plan != nil {
-		plan.close()
+		plan.Close()
 	}
 	var conflict *config.SettingsFileConflict
 	if !errors.Is(err, domain.ErrPlanStale) || !errors.As(err, &conflict) || conflict.First != path || conflict.Second != flat {
@@ -512,10 +512,10 @@ func TestConfigProspectiveCollectsExpansionAndDependencyRefusals(t *testing.T) {
 	}
 	loaded := loadConfigCommandContext(t, root, environment, "default")
 	program := fixture.New(configExactOptions(environment, nil, nil))
-	plan, err := program.prepareConfigProspective(loaded, settings.Request{Action: "set", Scope: config.ScopeHost}, filepath.Join(home, "config.env"),
+	plan, err := program.settingsService().PrepareProspective(loaded, settings.Request{Action: "set", Scope: config.ScopeHost}, filepath.Join(home, "config.env"),
 		config.PersistentFileSnapshot{Exists: true, Content: []byte("GIT_USER_NAME='Jane'\n")})
 	if plan != nil {
-		plan.close()
+		plan.Close()
 	}
 	message := config.Diagnose(home, err).Message("invalid configuration")
 	if !strings.Contains(message, "yards/alpha/config.env:1: GIT_USER_EMAIL") ||
@@ -619,11 +619,11 @@ func TestConfigProspectiveRejectsFailedDependencySnapshot(t *testing.T) {
 	// snapshot must refuse a symbolic link instead of discarding its error.
 	loaded := loadConfigCommandContext(t, root, environment, "default")
 	program := fixture.New(configExactOptions(environment, nil, nil))
-	plan, err := program.prepareConfigProspective(loaded,
+	plan, err := program.settingsService().PrepareProspective(loaded,
 		settings.Request{Scope: config.ScopeHost}, target,
 		config.PersistentFileSnapshot{Exists: true, Content: []byte("SSH_PORT=2390\n")})
 	if plan != nil {
-		plan.close()
+		plan.Close()
 	}
 	cause := errors.Unwrap(err)
 	if cause == nil || !strings.Contains(cause.Error(), "source is not a regular file") {
@@ -1025,7 +1025,7 @@ func TestConfigPreparationFailuresKeepTheirOwnDiagnostics(t *testing.T) {
 			"prepare config: run sample stop before changing ENVIRONMENT_PROFILES; its public ingress or runtime is still enabled", "Next: run that resource shutdown"}},
 		{domain.ErrPlanStale, []string{"prepare config: operation plan is stale"}},
 		{context.Canceled, []string{"prepare config: context canceled"}},
-		{configUsage(domain.SettingRefusal(domain.ConfigSettingNumeric, "DEV_UID")), []string{"prepare config: DEV_UID must be numeric", "Next: set the named setting"}},
+		{settings.Usage(domain.SettingRefusal(domain.ConfigSettingNumeric, "DEV_UID")), []string{"prepare config: DEV_UID must be numeric", "Next: set the named setting"}},
 	} {
 		stderr.Reset()
 		program.reportPreparationError(definition, test.err)

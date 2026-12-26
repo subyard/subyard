@@ -137,17 +137,17 @@ func TestHostIntegrationSettingsCaptureSkipsUnaffectedStoppedYard(t *testing.T) 
 	platform := &settingsCapturePlatformFixture{initPlatformFixture: newInitPlatformFixture(), capture: &settingsCaptureFixture{}}
 	cli.options.InitPlatform = platform
 	request := settings.Request{Name: "AGENT_codex_COMMAND", Scope: config.ScopeHost}
-	target, err := configScalarAuthoringPath(loaded, config.ScopeHost)
+	target, err := settings.ScalarPath(loaded, config.ScopeHost)
 	if err != nil {
 		t.Fatal(err)
 	}
-	prospective, err := cli.prepareConfigProspective(loaded, request, target, config.PersistentFileSnapshot{Exists: true, Content: []byte("AGENT_codex_COMMAND=new-command\n")})
+	prospective, err := cli.settingsService().PrepareProspective(loaded, request, target, config.PersistentFileSnapshot{Exists: true, Content: []byte("AGENT_codex_COMMAND=new-command\n")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer prospective.close()
-	captures, err := cli.prepareIntegrationSettingsCaptures(context.Background(), loaded, prospective, request)
-	if err != nil || len(captures) != 1 || captures[0].loaded.Context.YardName != "default" {
+	defer prospective.Close()
+	captures, err := cli.settingsService().PrepareCaptures(context.Background(), loaded, prospective, request)
+	if err != nil || len(captures) != 1 || captures[0].Loaded.Context.YardName != "default" {
 		t.Fatalf("affected yard capture: %#v %v", captures, err)
 	}
 }
@@ -165,16 +165,16 @@ func TestHostIntegrationSettingsCaptureReportsAllStoppedYards(t *testing.T) {
 	incus.Instances["subyard-neighbor/yard-neighbor"] = ports.InstanceInfo{Status: "Stopped"}
 	cli.options.InitPlatform = &settingsCapturePlatformFixture{initPlatformFixture: newInitPlatformFixture(), capture: &settingsCaptureFixture{}}
 	request := settings.Request{Name: "AGENT_codex_COMMAND", Scope: config.ScopeHost}
-	path, err := configScalarAuthoringPath(loaded, config.ScopeHost)
+	path, err := settings.ScalarPath(loaded, config.ScopeHost)
 	if err != nil {
 		t.Fatal(err)
 	}
-	prospective, err := cli.prepareConfigProspective(loaded, request, path, config.PersistentFileSnapshot{Exists: true, Content: []byte("AGENT_codex_COMMAND=new-command\n")})
+	prospective, err := cli.settingsService().PrepareProspective(loaded, request, path, config.PersistentFileSnapshot{Exists: true, Content: []byte("AGENT_codex_COMMAND=new-command\n")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer prospective.close()
-	_, err = cli.prepareIntegrationSettingsCaptures(context.Background(), loaded, prospective, request)
+	defer prospective.Close()
+	_, err = cli.settingsService().PrepareCaptures(context.Background(), loaded, prospective, request)
 	if err == nil || !strings.Contains(err.Error(), "yard default:") || !strings.Contains(err.Error(), "yard neighbor:") || strings.Index(err.Error(), "yard default:") > strings.Index(err.Error(), "yard neighbor:") {
 		t.Fatalf("independent refusal diagnostics: %v", err)
 	}

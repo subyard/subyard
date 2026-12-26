@@ -118,7 +118,7 @@ func (consumers *syncConsumers) apply(ctx context.Context, service *Service, loa
 		if err != nil {
 			return nil, err
 		}
-		if !SameTargets(consumers.execution.Approved, candidateTargets) {
+		if !sameTargets(consumers.execution.Approved, candidateTargets) {
 			return nil, fmt.Errorf("%w: affected configuration yard set changed", domain.ErrPlanStale)
 		}
 		var targets []Target

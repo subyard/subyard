@@ -4396,7 +4396,7 @@ func TestConfigYardAuthoringWaitsForIntegrationLock(t *testing.T) {
 				t.Fatal("config write bypassed integration lock")
 			}
 			after, err := settings.ReadTarget(target)
-			if err != nil || !sameConfigAuthoringSnapshot(before, after) {
+			if err != nil || !settings.SameSnapshot(before, after) {
 				t.Fatalf("locked target changed: %v", err)
 			}
 		})

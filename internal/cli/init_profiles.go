@@ -14,6 +14,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/credentialruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -230,7 +231,7 @@ func (setup *initProfileSetup) check() error {
 	if err != nil {
 		return err
 	}
-	if !sameConfigAuthoringSnapshot(current, setup.before) || current.Identity != setup.before.Identity {
+	if !settings.SameSnapshot(current, setup.before) || current.Identity != setup.before.Identity {
 		return fmt.Errorf("%w: profile settings changed; rerun setup", domain.ErrPlanStale)
 	}
 	return nil

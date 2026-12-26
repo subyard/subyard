@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 )
@@ -23,7 +24,7 @@ type initIntegrationSelection struct {
 
 func (cli *CLI) prepareInitIntegrationSelection(ctx context.Context, loaded config.Loaded, bootstrap *initBootstrap) (config.Loaded, *initIntegrationSelection, error) {
 	selection := loaded.Integrations
-	path, err := configScalarAuthoringPath(loaded, config.ScopeYard)
+	path, err := settings.ScalarPath(loaded, config.ScopeYard)
 	if err != nil {
 		return config.Loaded{}, nil, err
 	}
@@ -105,7 +106,7 @@ func (selection *initIntegrationSelection) check(ctx context.Context, cli *CLI, 
 	if err != nil {
 		return err
 	}
-	if !sameConfigAuthoringSnapshot(current, selection.before) || current.Identity != selection.before.Identity {
+	if !settings.SameSnapshot(current, selection.before) || current.Identity != selection.before.Identity {
 		return fmt.Errorf("%w: yard integration settings changed", domain.ErrPlanStale)
 	}
 	if err := config.CheckLocalSettingsWritable(execution.loaded.Context.Paths.ConfigHome); err != nil {

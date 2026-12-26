@@ -191,7 +191,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 	if err := change.PlanSelection(); err != nil {
 		return err
 	}
-	path, err := configScalarAuthoringPath(loaded, change.Scope)
+	path, err := settings.ScalarPath(loaded, change.Scope)
 	if err != nil {
 		return err
 	}

@@ -12,7 +12,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
-type PreparedPull struct {
+type preparedPull struct {
 	Checkout          string
 	ExpectedHead      string
 	ExpectedRemote    string
@@ -20,19 +20,19 @@ type PreparedPull struct {
 	RemoteURL         string
 	Preview           configsync.Plan
 	options           configsync.Options
-	candidate         *GitCandidate
-	FastForward       bool
+	candidate         *gitCandidate
+	fastForward       bool
 	State             GitState
 	hostID            string
-	SetAside          string // the name of the stored local state, if there is any
-	RepairPermissions bool
+	setAside          string // the name of the stored local state, if there is any
+	repairPermissions bool
 }
 
-func (service *Service) PreparePull(
+func (service *Service) preparePull(
 	ctx context.Context,
 	loaded config.Loaded,
 	setAside bool,
-) (*PreparedPull, error) {
+) (*preparedPull, error) {
 	record, exists, err := configsync.ReadSourceRecord(
 		loaded.Context.Paths.ConfigHome,
 	)
@@ -99,20 +99,20 @@ func (service *Service) PreparePull(
 		FileSettings:   config.SyncableFileMappings(loaded),
 		YardInUse:      service.YardInUse(loaded),
 	}
-	prepared := &PreparedPull{
+	prepared := &preparedPull{
 		Checkout: record.Checkout, ExpectedHead: state.Head,
 		ExpectedRemote: candidate.remoteCommit, Remote: state.RemoteName,
 		RemoteURL: state.RemoteRaw, options: options, candidate: candidate,
-		FastForward: candidate.behind > 0 && !setAside,
+		fastForward: candidate.behind > 0 && !setAside,
 		State:       state, hostID: status.HostID,
 	}
 	if setAside {
-		if prepared.SetAside, err = service.freeSetAsideName(ctx, record.Checkout); err != nil {
+		if prepared.setAside, err = service.freeSetAsideName(ctx, record.Checkout); err != nil {
 			prepared.Cleanup()
 			return nil, err
 		}
 	}
-	if prepared.FastForward || setAside {
+	if prepared.fastForward || setAside {
 		if err := service.checkoutUpstream(ctx, candidate); err != nil {
 			prepared.Cleanup()
 			return nil, err
@@ -133,7 +133,7 @@ func (service *Service) PreparePull(
 		prepared.Cleanup()
 		return nil, err
 	}
-	prepared.RepairPermissions, err = CheckoutPermissions(record.Checkout, false)
+	prepared.repairPermissions, err = CheckoutPermissions(record.Checkout, false)
 	if err != nil {
 		prepared.Cleanup()
 		return nil, fmt.Errorf("inspect checkout permissions: %w", err)
@@ -141,7 +141,7 @@ func (service *Service) PreparePull(
 	return prepared, nil
 }
 
-func (prepared *PreparedPull) Cleanup() {
+func (prepared *preparedPull) Cleanup() {
 	if prepared == nil || prepared.candidate == nil {
 		return
 	}
@@ -151,8 +151,8 @@ func (prepared *PreparedPull) Cleanup() {
 
 // Pull moves the registered checkout to the approved upstream
 // and applies its settings.
-func (service *Service) Pull(ctx context.Context, prepared *PreparedPull) (configsync.Plan, error) {
-	head, err := service.GitOutput(
+func (service *Service) Pull(ctx context.Context, prepared *preparedPull) (configsync.Plan, error) {
+	head, err := service.gitOutput(
 		ctx, prepared.Checkout, "rev-parse", "--verify", "HEAD",
 	)
 	if err != nil || strings.TrimSpace(head) != prepared.ExpectedHead {
@@ -166,14 +166,14 @@ func (service *Service) Pull(ctx context.Context, prepared *PreparedPull) (confi
 	); err != nil {
 		return configsync.Plan{}, err
 	}
-	if prepared.SetAside != "" {
+	if prepared.setAside != "" {
 		if err := service.moveCheckoutAside(ctx, prepared); err != nil {
 			return configsync.Plan{}, err
 		}
-		fmt.Fprintf(service.Stdout, "config sync pull: %s\n", prepared.SetAsideText())
+		fmt.Fprintf(service.Stdout, "config sync pull: %s\n", prepared.setAsideText())
 	}
-	if prepared.FastForward {
-		if err := service.GitRun(
+	if prepared.fastForward {
+		if err := service.gitRun(
 			ctx, prepared.Checkout, "merge", "--ff-only", "--no-edit",
 			prepared.ExpectedRemote,
 		); err != nil {
@@ -207,10 +207,10 @@ func (service *Service) Pull(ctx context.Context, prepared *PreparedPull) (confi
 	return plan, nil
 }
 
-func (prepared *PreparedPull) SetAsideText() string {
+func (prepared *preparedPull) setAsideText() string {
 	parts := []string{}
 	if commits := prepared.candidate.ahead; commits != 0 {
-		parts = append(parts, strings.Replace(CommitCount(commits), " ", " local ", 1))
+		parts = append(parts, strings.Replace(commitCount(commits), " ", " local ", 1))
 	}
 	switch files := len(prepared.State.Paths); files {
 	case 0:
@@ -219,5 +219,5 @@ func (prepared *PreparedPull) SetAsideText() string {
 	default:
 		parts = append(parts, fmt.Sprintf("%d uncommitted files", files))
 	}
-	return "set aside " + strings.Join(parts, " and ") + " as set-aside/" + prepared.SetAside
+	return "set aside " + strings.Join(parts, " and ") + " as set-aside/" + prepared.setAside
 }

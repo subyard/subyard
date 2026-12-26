@@ -11,7 +11,7 @@ import (
 
 // Changing the authority or endpoint of a public resource must not strand its
 // old route. Its existing SHUTDOWN contract proves closure without mutation.
-func (service *Service) CheckResourceChange(ctx context.Context, loaded config.Loaded, request Request) error {
+func (service *Service) checkResourceChange(ctx context.Context, loaded config.Loaded, request Request) error {
 	level := request.Name == config.ProfileAddSetting || request.Name == config.ProfileRemoveSetting
 	if request.Scope != config.ScopeYard && !level {
 		return nil
@@ -57,12 +57,12 @@ func (service *Service) CheckResourceChange(ctx context.Context, loaded config.L
 	return nil
 }
 
-// CheckResourceChanges reports every selected change that a running
+// checkResourceChanges reports every selected change that a running
 // owner ingress resource refuses.
-func (service *Service) CheckResourceChanges(ctx context.Context, loaded config.Loaded, requests []Request) error {
+func (service *Service) checkResourceChanges(ctx context.Context, loaded config.Loaded, requests []Request) error {
 	var refusals []error
 	for _, request := range requests {
-		refusals = append(refusals, service.CheckResourceChange(ctx, loaded, request))
+		refusals = append(refusals, service.checkResourceChange(ctx, loaded, request))
 	}
 	return domain.CollectRefusals(refusals...)
 }
