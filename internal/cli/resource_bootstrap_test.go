@@ -386,6 +386,12 @@ func TestResourceBootstrapKeepsGitOnlyYardSettingsAsFallback(t *testing.T) {
 	if next.Environment["ENVIRONMENT_PROFILES"] != "existing fixture" || next.Environment["YARD_IMAGE"] != "cache:image" {
 		t.Fatalf("next command lost local selection or Git fallback: profiles=%q image=%q", next.Environment["ENVIRONMENT_PROFILES"], next.Environment["YARD_IMAGE"])
 	}
+	// Retained execution rebuilds the adapter after publishing the local selection.
+	program.options.InitPlatform = nil
+	bootstrap.Init.RebuildPlatform(program.setup())
+	if yard := nativeRuntime(bootstrap.Init.Platform).Yard.YardName; yard != "cached" {
+		t.Fatalf("retained adapter rebuild lost the selected yard: %s", yard)
+	}
 }
 
 func TestResourceBootstrapDeclineLeavesSelectionAndInitUntouched(t *testing.T) {
