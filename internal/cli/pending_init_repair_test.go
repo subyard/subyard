@@ -143,7 +143,7 @@ func TestPendingPersistAdoptionInitCommandCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	targets, err := fixture.cli.localConfigTargets(loaded, true)
+	targets, err := fixture.cli.settingsService().LocalTargets(loaded, true)
 	if err != nil {
 		t.Fatal(err)
 	}

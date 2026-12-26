@@ -5,6 +5,7 @@
 package wiring
 
 import (
+	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/domain"
 
@@ -31,6 +32,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/application/sessions"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/application/yardstatus"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
@@ -179,6 +181,11 @@ func (Native) YardStateWorker(environment []string) readiness.Worker {
 
 // HostProcesses runs resource and service handlers and the host tools they need.
 func (Native) HostProcesses() resources.Processes { return hostruntime.Processes{} }
+
+// Settings are the host programs that configuration commands run.
+func (Native) Settings() settings.Native {
+	return settings.Native{Git: hostruntime.ConfigGit{}, ObserveFiles: configmaterial.Observe}
+}
 
 // LocalAddresses are the addresses of the host's active interfaces.
 func (Native) LocalAddresses() ([]netip.Addr, error) {

@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/profile"
@@ -203,7 +202,7 @@ func (service Service) ProfileList(ctx context.Context) (ProfileList, error) {
 			continue
 		}
 		checked, output, err := runner.Run(ctx, domain.AdapterRequest{
-			Schema: shelladapter.ProtocolSchema, OperationID: service.OperationID,
+			Schema: domain.AdapterProtocolSchema, OperationID: service.OperationID,
 			Adapter: "provision", Action: "profile-check", Arguments: []string{"--check", entry.Name},
 			Context: maps.Clone(check.Context),
 			Input:   map[string]any{"profileBinding": binding},

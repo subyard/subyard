@@ -14,6 +14,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -335,7 +336,7 @@ func TestHistoryResponderFailsOnlyExactPostMigrationApply(t *testing.T) {
 	}
 	value := historyControl{Journal: journal, Runtime: root, Target: "candidate", Source: source, Guest: guest, Destination: "/home/dev/.subyard-fixture/config.txt", Migrations: []string{"first", "second"}, FailOnce: true}
 	respond := historyResponder(value, control)
-	call := testkit.IncusServerExecCall{Project: "subyard", Name: "yard", Command: []string{"python3", "-B", "-c", configmaterial.CompareWriteProgram(), "write", "/home/dev", value.Destination, "1000", configmaterial.PayloadToken([]byte("prior\n")), fmt.Sprintf("%x", sha256.Sum256([]byte("desired\n")))}, Stdin: []byte("desired\n")}
+	call := testkit.IncusServerExecCall{Project: "subyard", Name: "yard", Command: []string{"python3", "-B", "-c", configmaterial.CompareWriteProgram(), "write", "/home/dev", value.Destination, "1000", guestconfig.PayloadToken([]byte("prior\n")), fmt.Sprintf("%x", sha256.Sum256([]byte("desired\n")))}, Stdin: []byte("desired\n")}
 	verified, err := os.ReadFile(journal)
 	if err != nil {
 		t.Fatal(err)

@@ -20,9 +20,11 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -68,7 +70,7 @@ func TestConfigDesiredFingerprintIgnoresReleaseRootAlias(t *testing.T) {
 	writeConfigCommandFile(t, aliasOne, "model = \"stable\"\n")
 	writeConfigCommandFile(t, aliasTwo, "model = \"stable\"\n")
 
-	targetFor := func(source string) configTarget {
+	targetFor := func(source string) settings.Target {
 		targetLoaded := loaded
 		targetLoaded.Environment = make(map[string]string, len(loaded.Environment))
 		for name, value := range loaded.Environment {
@@ -78,7 +80,7 @@ func TestConfigDesiredFingerprintIgnoresReleaseRootAlias(t *testing.T) {
 		targetLoaded.Environment["AGENT_codex_CONFIG"] = source
 		targetLoaded.Environment["AGENT_codex_CONFIG_DEST"] = ".codex/config.toml"
 		targetLoaded.Environment["AGENT_codex_RULES"] = ""
-		return configTarget{Name: "default", Loaded: targetLoaded}
+		return settings.Target{Name: "default", Loaded: targetLoaded}
 	}
 	program := fixture.New(Options{
 		RepositoryRoot: root,
@@ -86,11 +88,11 @@ func TestConfigDesiredFingerprintIgnoresReleaseRootAlias(t *testing.T) {
 		Incus:          &testkit.Incus{Instances: map[string]ports.InstanceInfo{}},
 	})
 
-	first, err := program.assessConfigTarget(context.Background(), targetFor(aliasOne), true)
+	first, err := program.settingsService().Assess(context.Background(), targetFor(aliasOne), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := program.assessConfigTarget(context.Background(), targetFor(aliasTwo), true)
+	second, err := program.settingsService().Assess(context.Background(), targetFor(aliasTwo), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,8 +101,13 @@ func TestConfigDesiredFingerprintIgnoresReleaseRootAlias(t *testing.T) {
 			first.DesiredFingerprint, second.DesiredFingerprint)
 	}
 
+	// Another release compares these values with the ones it stored.
+	if first.DesiredFingerprint != "f1e90dc1a02507c4382726ae5d7b24273493649f951b2f77f066e61dc0cc7c31" || first.MaterializedFingerprint != "222667f43f9523fc629245ed567d43490d97c8c68ac48af5bae6433827d01900" {
+		t.Errorf("fingerprints %s and %s", first.DesiredFingerprint, first.MaterializedFingerprint)
+	}
+
 	writeConfigCommandFile(t, aliasTwo, "model = \"changed\"\n")
-	changed, err := program.assessConfigTarget(context.Background(), targetFor(aliasTwo), true)
+	changed, err := program.settingsService().Assess(context.Background(), targetFor(aliasTwo), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,12 +325,12 @@ exit "${EXIT:-1}"
 // testFileRefusals are the refusals of each relayed state of yard named.
 func testFileRefusals() map[string]error {
 	return map[string]error{
-		"unreadable":      configmaterial.FileRefusal{Yard: "named", File: configmaterial.File{Destination: "/home/dev/.claude/settings.json", Token: configmaterial.TokenUnreadable}},
-		"changed":         configmaterial.FileRefusal{Yard: "named", File: configmaterial.File{Destination: "/home/dev/.claude/settings.json", Problem: configmaterial.ProblemChanged}},
-		"unowned-invalid": configmaterial.FileRefusal{Yard: "named", File: configmaterial.File{Destination: "/home/dev/.claude/settings.json", Problem: configmaterial.ProblemUnownedInvalid}},
+		"unreadable":      guestconfig.FileRefusal{Yard: "named", File: guestconfig.File{Destination: "/home/dev/.claude/settings.json", Token: guestconfig.TokenUnreadable}},
+		"changed":         guestconfig.FileRefusal{Yard: "named", File: guestconfig.File{Destination: "/home/dev/.claude/settings.json", Problem: guestconfig.ProblemChanged}},
+		"unowned-invalid": guestconfig.FileRefusal{Yard: "named", File: guestconfig.File{Destination: "/home/dev/.claude/settings.json", Problem: guestconfig.ProblemUnownedInvalid}},
 		"unassessed": domain.CollectRefusals(
-			configmaterial.FileRefusal{Yard: "named", File: configmaterial.File{Destination: "/home/dev/.codex/config.toml", Problem: configmaterial.ProblemUnassessed}},
-			configmaterial.FileRefusal{Yard: "named", File: configmaterial.File{Destination: "/home/dev/.claude/settings.json", Problem: configmaterial.ProblemUnassessed}}),
+			guestconfig.FileRefusal{Yard: "named", File: guestconfig.File{Destination: "/home/dev/.codex/config.toml", Problem: guestconfig.ProblemUnassessed}},
+			guestconfig.FileRefusal{Yard: "named", File: guestconfig.File{Destination: "/home/dev/.claude/settings.json", Problem: guestconfig.ProblemUnassessed}}),
 	}
 }
 
@@ -335,9 +342,9 @@ func TestDispatcherConfigApplierRelaysOnlyTypedFileRefusals(t *testing.T) {
 	writeConfigCommandFile(t, dispatcher, refusalReportDispatcher, 0o700)
 	refusal := testFileRefusals()["unassessed"]
 	reports := map[string][]byte{
-		"report":    configmaterial.EncodeRefusals(refusal),
+		"report":    guestconfig.EncodeRefusals(refusal),
 		"garbage":   []byte("not a report"),
-		"oversized": append(configmaterial.EncodeRefusals(refusal), bytes.Repeat([]byte(" "), configmaterial.MaxRefusalReport)...),
+		"oversized": append(guestconfig.EncodeRefusals(refusal), bytes.Repeat([]byte(" "), guestconfig.MaxRefusalReport)...),
 	}
 	for _, test := range []struct {
 		name, exit, want string
@@ -367,7 +374,7 @@ func TestDispatcherConfigApplierRelaysOnlyTypedFileRefusals(t *testing.T) {
 			if test.want == "" && err != nil || test.want != "" && (err == nil || err.Error() != test.want) {
 				t.Fatalf("error %v, want %q", err, test.want)
 			}
-			if relayed := errors.As(err, new(configmaterial.FileRefusal)); relayed != (test.want == refusal.Error()) {
+			if relayed := errors.As(err, new(guestconfig.FileRefusal)); relayed != (test.want == refusal.Error()) {
 				t.Fatalf("relayed %v: %v", relayed, err)
 			}
 		})
@@ -415,7 +422,7 @@ func TestConfigApplyRelayedRefusalMatchesInProcessRefusal(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			refusal := testFileRefusals()[state]
 			inProcess, next := run(failingConfigApplier{err: refusal}, nil)
-			relayed, _ := run(nil, configmaterial.EncodeRefusals(refusal))
+			relayed, _ := run(nil, guestconfig.EncodeRefusals(refusal))
 			if relayed != inProcess || next != step || !strings.Contains(inProcess, "/home/dev/") {
 				t.Fatalf("relayed %q\nin process %q\nwant step %q", relayed, inProcess, step)
 			}
@@ -430,7 +437,7 @@ func TestConfigApplyRelayedRefusalMatchesInProcessRefusal(t *testing.T) {
 	// path: the child reports nothing, and the refresh runs again.
 	mixed := domain.CollectRefusals(testFileRefusals()["unowned-invalid"], errors.New("apply agent: failed"))
 	_, inProcess := run(failingConfigApplier{err: mixed}, nil)
-	if _, relayed := run(nil, configmaterial.EncodeRefusals(mixed)); inProcess != "run yard -Y named init --configs" || relayed != inProcess {
+	if _, relayed := run(nil, guestconfig.EncodeRefusals(mixed)); inProcess != "run yard -Y named init --configs" || relayed != inProcess {
 		t.Fatalf("mixed failure: in process %q, relayed %q", inProcess, relayed)
 	}
 }
@@ -469,9 +476,9 @@ func (executor symlinkedSettingsExecutor) Exec(_ context.Context, _, instance st
 	if payload, ok := testkit.GuestTokenObservation(request.Command, nil); ok || len(request.Command) < 7 || request.Command[4] != configmaterial.ModeObserve {
 		return ports.InstanceExecResult{Stdout: payload}, nil
 	}
-	raw := configmaterial.TokenAbsent
+	raw := guestconfig.TokenAbsent
 	if instance == executor.instance && strings.HasSuffix(request.Command[6], "/settings.json") {
-		raw = configmaterial.TokenUnreadable
+		raw = guestconfig.TokenUnreadable
 	}
 	return ports.InstanceExecResult{Stdout: []byte(fmt.Sprintf(`{"converged":false,"fingerprint":%q,"raw":%q}`, strings.Repeat("0", 64), raw))}, nil
 }
@@ -490,8 +497,8 @@ func TestConfigApplyRefusesOnlyTheYardWithAnUnreadableFile(t *testing.T) {
 		fake.Instances[loaded.Context.IncusProject+"/"+loaded.Context.YardInstanceName] = ports.InstanceInfo{
 			Name: loaded.Context.YardInstanceName, Project: loaded.Context.IncusProject, Status: "Running", Config: map[string]string{"volatile.uuid": loaded.Context.YardName}}
 	}
-	assets, err := effectiveConfigAssets(namedLoaded)
-	settings := slices.IndexFunc(assets, func(asset configAsset) bool { return strings.HasSuffix(asset.Destination, "/settings.json") })
+	assets, err := settings.EffectiveAssets(namedLoaded)
+	settings := slices.IndexFunc(assets, func(asset settings.Asset) bool { return strings.HasSuffix(asset.Destination, "/settings.json") })
 	if err != nil || settings < 0 {
 		t.Fatalf("fixture needs a settings.json: %v", err)
 	}
@@ -624,11 +631,11 @@ func TestManagedConfigTreeReportsEveryUnsafePath(t *testing.T) {
 	testkit.WriteFile(t, filepath.Join(root, "generated", "unsafe"), []byte("fixture\n"), 0o666)
 	testkit.WriteFile(t, filepath.Join(root, "secrets", "one"), []byte("fixture\n"), 0o666)
 	testkit.WriteFile(t, filepath.Join(root, "secrets", "two"), []byte("fixture\n"), 0o620)
-	if findings := inspectManagedConfigTree(root); len(findings) != 4 {
+	if findings := settings.InspectTree(root); len(findings) != 4 {
 		t.Fatalf("findings=%v", findings)
 	}
-	err := validateManagedConfigTree(root)
-	if findings := inspectManagedConfigTree(root); len(findings) != 2 || err == nil ||
+	err := settings.ValidateTree(root)
+	if findings := settings.InspectTree(root); len(findings) != 2 || err == nil ||
 		!strings.Contains(err.Error(), "secrets/one") || !strings.Contains(err.Error(), "secrets/two") {
 		t.Fatalf("findings=%v err=%v", findings, err)
 	}
@@ -660,7 +667,7 @@ func TestConfigValidationAllowsReadableManagedFilesAndRejectsUnsafePermissions(t
 				t.Fatal(err)
 			}
 
-			err := validateManagedConfigTree(configHome)
+			err := settings.ValidateTree(configHome)
 			if test.wantErr == "" && err != nil {
 				t.Fatalf("mode %04o was rejected: %v", test.mode, err)
 			}
@@ -675,19 +682,6 @@ func TestConfigValidationAllowsReadableManagedFilesAndRejectsUnsafePermissions(t
 }
 
 func TestConfigValidationKeepsOwnershipSymlinkAndTypeChecks(t *testing.T) {
-	t.Run("foreign owner", func(t *testing.T) {
-		path := filepath.Join(testkit.TempDir(t), "config.env")
-		writeConfigCommandFile(t, path, "value\n", 0o600)
-		info, err := os.Lstat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := validateConfigOwnerMode(path, info, false, uint32(os.Getuid()+1)); err == nil ||
-			!strings.Contains(err.Error(), "not operator-owned") {
-			t.Fatalf("foreign owner error = %v", err)
-		}
-	})
-
 	t.Run("symlink", func(t *testing.T) {
 		configHome := filepath.Join(testkit.TempDir(t), "config")
 		target := filepath.Join(testkit.TempDir(t), "target")
@@ -698,7 +692,7 @@ func TestConfigValidationKeepsOwnershipSymlinkAndTypeChecks(t *testing.T) {
 		if err := os.Symlink(target, filepath.Join(configHome, "config.env")); err != nil {
 			t.Fatal(err)
 		}
-		if err := validateManagedConfigTree(configHome); err == nil || !strings.Contains(err.Error(), "symlink") {
+		if err := settings.ValidateTree(configHome); err == nil || !strings.Contains(err.Error(), "symlink") {
 			t.Fatalf("symlink error = %v", err)
 		}
 	})
@@ -712,7 +706,7 @@ func TestConfigValidationKeepsOwnershipSymlinkAndTypeChecks(t *testing.T) {
 		if err := syscall.Mkfifo(path, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := validateManagedConfigTree(configHome); err == nil ||
+		if err := settings.ValidateTree(configHome); err == nil ||
 			!strings.Contains(err.Error(), "not a regular file") {
 			t.Fatalf("non-regular error = %v", err)
 		}
@@ -732,7 +726,7 @@ func TestConfigValidationExcludesRuntimeStateTrees(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := validateManagedConfigTree(configHome); err != nil {
+	if err := settings.ValidateTree(configHome); err != nil {
 		t.Fatalf("runtime state was treated as managed settings: %v", err)
 	}
 }
@@ -1419,10 +1413,10 @@ func TestConfigApplyRejectsDesiredChangeThatConvergedAfterConfirmation(t *testin
 		},
 	}}
 	appendMismatchedHashSteps(t, fake, loaded, "0")
-	appendObservationSteps(t, fake, loaded, func(asset configAsset) string {
+	appendObservationSteps(t, fake, loaded, func(asset settings.Asset) string {
 		hash, err := hashRegularFile(asset.Source)
 		if asset.Source == source {
-			hash, err = configmaterial.DesiredDigestFor(asset.OwnedFormat, []byte(after))
+			hash, err = guestconfig.DesiredDigestFor(asset.OwnedFormat, []byte(after))
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -2332,13 +2326,104 @@ func TestConfigSourceConnectDeclineLeavesNoCheckoutOrRegistration(t *testing.T) 
 	if len(applier.yards) != 0 {
 		t.Fatalf("declined connect materialized yards: %#v", applier.yards)
 	}
-	stages, err := filepath.Glob(filepath.Join(home, sourceStagePrefix+"*"))
+	stages, err := filepath.Glob(filepath.Join(home, ".subyard-config-source-*"))
 	if err != nil || len(stages) != 0 {
 		t.Fatalf("declined connect left stages: %#v err=%v", stages, err)
 	}
 	content, err := os.ReadFile(filepath.Join(configHome, "config.env"))
 	if err != nil || len(content) != 0 {
 		t.Fatalf("declined connect changed live config: %q %v", content, err)
+	}
+}
+
+// Facts that change while the operator decides are refused in this order, and
+// a refused connect registers and applies nothing.
+func TestConfigSourceConnectOrdersRefusalsAfterConfirmation(t *testing.T) {
+	const registration, checkout, cache = "registration", "checkout", "settings"
+	for _, test := range []struct {
+		cloned  bool
+		changes []string
+		want    string
+	}{
+		{false, []string{registration, checkout, cache}, "configuration source registration changed after preview"},
+		{false, []string{checkout, cache}, "configuration checkout appeared after preview"},
+		{false, []string{cache}, ".sync/settings/config.env changed after preview"},
+		{true, []string{registration, checkout, cache}, "configuration source registration changed after preview"},
+		{true, []string{checkout, cache}, "configuration checkout changed after preview"},
+		{true, []string{cache}, ".sync/settings/config.env changed after preview"},
+	} {
+		t.Run(fmt.Sprintf("cloned=%t %s", test.cloned, strings.Join(test.changes, "+")), func(t *testing.T) {
+			fixture := newFixture(t, withCheckoutConfig())
+			source := configSourceGitRepository(t, "owner-a", "DEV_UID=2293\n")
+			target := filepath.Join(fixture.Home, "source-checkout")
+			if test.cloned {
+				runConfigSyncGit(t, fixture.Home, "clone", "-q", source, target)
+				if _, err := settings.CheckoutPermissions(target, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			change := map[string]func(){
+				registration: func() {
+					if err := configsync.RegisterSourceOrigin(fixture.ConfigHome, filepath.Join(fixture.Home, "other"), source); err != nil {
+						t.Fatal(err)
+					}
+				},
+				checkout: func() { writeConfigCommandFile(t, filepath.Join(target, "late.txt"), "late\n") },
+				cache: func() {
+					writeConfigCommandFile(t, filepath.Join(fixture.ConfigHome, config.GitSettingsRelativePath, "config.env"), "DEV_UID=2600\n")
+				},
+			}
+			prompt := &callbackPrompt{callback: func() {
+				for _, name := range test.changes {
+					change[name]()
+				}
+			}}
+			var stderr strings.Builder
+			program := fixture.New(Options{Arguments: []string{"config", "sync", "connect", source, "--host-id", "owner-a", "--checkout", target},
+				Prompt: prompt, Stdout: io.Discard, Stderr: &stderr})
+			if code := program.Run(context.Background()); code != 1 || !strings.Contains(stderr.String(), test.want) ||
+				!strings.Contains(stderr.String(), domain.ErrPlanStale.Error()) || len(prompt.requests) != 1 {
+				t.Errorf("code=%d prompts=%d stderr=%s", code, len(prompt.requests), &stderr)
+			}
+			record, registered, err := configsync.ReadSourceRecord(fixture.ConfigHome)
+			if err != nil || registered != slices.Contains(test.changes, registration) || record.Checkout == target {
+				t.Errorf("registration after the refusal: %#v %t %v", record, registered, err)
+			}
+			if _, err := os.Lstat(filepath.Join(target, ".git")); (err == nil) != test.cloned {
+				t.Errorf("checkout after the refusal: %v", err)
+			}
+			if _, err := os.Lstat(configsync.HostIDPath(fixture.ConfigHome)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the refused connect saved the host ID: %v", err)
+			}
+			if stages, err := filepath.Glob(filepath.Join(fixture.Home, ".subyard-config-source-*")); err != nil || len(stages) != 0 {
+				t.Errorf("stages left: %v %v", stages, err)
+			}
+		})
+	}
+}
+
+// The first push is the last effect: when it fails, the source is already
+// registered and applied.
+func TestConfigSourceConnectPushesTheInitialCommitLast(t *testing.T) {
+	fixture := newFixture(t, withCheckoutConfig())
+	f := configGitAuthoringFixture{t: t, fixture: fixture, environment: append(fixture.Environment,
+		"GIT_AUTHOR_NAME=Subyard Test", "GIT_AUTHOR_EMAIL=test@invalid", "GIT_COMMITTER_NAME=Subyard Test", "GIT_COMMITTER_EMAIL=test@invalid")}
+	remote := filepath.Join(testkit.TempDir(t), "empty.git")
+	runConfigSyncGit(t, filepath.Dir(remote), "init", "--bare", "-q", remote)
+	hook := filepath.Join(remote, "hooks", "pre-receive")
+	testkit.WriteFile(t, hook, []byte("#!/bin/sh\nexit 1\n"), 0o700)
+	f.run(1, "config", "sync", "connect", remote, "--host-id", "owner-a", "--init", "--yes")
+	if !strings.Contains(f.stderr.String(), "checkout remains registered and ahead for a safe retry") {
+		t.Errorf("failed initial push: %s", &f.stderr)
+	}
+	if _, registered, err := configsync.ReadSourceRecord(fixture.ConfigHome); err != nil || !registered {
+		t.Errorf("registration: %t %v", registered, err)
+	}
+	if id, err := os.ReadFile(configsync.HostIDPath(fixture.ConfigHome)); err != nil || string(id) != "owner-a\n" {
+		t.Errorf("host ID: %q %v", id, err)
+	}
+	if refs := configSourceGitOutput(t, remote, "for-each-ref"); refs != "" {
+		t.Errorf("the refused push left %q", refs)
 	}
 }
 
@@ -2561,7 +2646,7 @@ func TestConfigSyncConnectInitDeclineLeavesExistingCheckoutUnborn(t *testing.T) 
 	runConfigSyncGit(t, filepath.Dir(remote), "init", "--bare", "-q", remote)
 	checkout := filepath.Join(home, "existing-empty")
 	runConfigSyncGit(t, home, "clone", "-q", remote, checkout)
-	if err := hardenClonedConfigSource(checkout); err != nil {
+	if _, err := settings.CheckoutPermissions(checkout, true); err != nil {
 		t.Fatal(err)
 	}
 	environment = append(environment,
@@ -2602,7 +2687,7 @@ func TestConfigSyncConnectInitChangesExistingCheckoutAfterConsent(t *testing.T) 
 	runConfigSyncGit(t, filepath.Dir(remote), "init", "--bare", "-q", remote)
 	checkout := filepath.Join(home, "existing-empty")
 	runConfigSyncGit(t, home, "clone", "-q", remote, checkout)
-	if err := hardenClonedConfigSource(checkout); err != nil {
+	if _, err := settings.CheckoutPermissions(checkout, true); err != nil {
 		t.Fatal(err)
 	}
 	environment = append(environment,
@@ -3735,29 +3820,6 @@ func TestConfigSetAndSyncPushCommitPersistentHostSettings(t *testing.T) {
 	}
 }
 
-func TestConfigGitStatusParsingAndURLRedaction(t *testing.T) {
-	state := configGitState{}
-	parseConfigGitPorcelain(&state, []byte(
-		"M  hosts/owner/config.env\x00"+
-			" M shared/config.env\x00"+
-			"?? scratch\x00"+
-			"UU hosts/owner/conflict\x00",
-	))
-	if state.Worktree != "conflicted" || state.Staged != 2 ||
-		state.Unstaged != 2 || state.Untracked != 1 || state.Conflicts != 1 {
-		t.Fatalf("parsed Git state: %#v", state)
-	}
-	for input, expected := range map[string]string{
-		"https://user:secret@example.invalid/private.git?token=secret#fragment": "https://example.invalid/private.git",
-		"ssh://git@example.invalid/private.git":                                 "ssh://git@example.invalid/private.git",
-		"git@example.invalid:private/config.git":                                "git@example.invalid:private/config.git",
-	} {
-		if actual := sanitizeConfigGitURL(input); actual != expected {
-			t.Fatalf("sanitize %q = %q, want %q", input, actual, expected)
-		}
-	}
-}
-
 func TestConfigSyncPushRejectsConcurrentRemoteAdvanceWithoutForce(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig())
 	root, configHome, environment := fixture.Root, fixture.ConfigHome, fixture.Environment
@@ -3926,7 +3988,7 @@ func loadConfigCommandContext(t *testing.T, root string, environment []string, y
 
 func appendHashSteps(t *testing.T, fake *testkit.Incus, loaded config.Loaded) {
 	t.Helper()
-	appendObservationSteps(t, fake, loaded, func(asset configAsset) string {
+	appendObservationSteps(t, fake, loaded, func(asset settings.Asset) string {
 		source := config.MaterializedAsset{Source: asset.Source, ApprovalSources: asset.ApprovalSources}
 		payload, err := source.ReadContent(loaded.ProspectiveFiles.ReadAsset)
 		if err != nil {
@@ -3939,9 +4001,9 @@ func appendHashSteps(t *testing.T, fake *testkit.Incus, loaded config.Loaded) {
 // appendObservationSteps scripts one assessment of loaded: the structured
 // observation of each owned asset, then one observation of the raw assets,
 // each holding digest.
-func appendObservationSteps(t *testing.T, fake *testkit.Incus, loaded config.Loaded, digest func(configAsset) string, converged bool) {
+func appendObservationSteps(t *testing.T, fake *testkit.Incus, loaded config.Loaded, digest func(settings.Asset) string, converged bool) {
 	t.Helper()
-	assets, err := effectiveConfigAssets(loaded)
+	assets, err := settings.EffectiveAssets(loaded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3970,7 +4032,7 @@ func appendMismatchedHashSteps(
 	digit string,
 ) {
 	t.Helper()
-	appendObservationSteps(t, fake, loaded, func(configAsset) string { return strings.Repeat(digit, 64) }, false)
+	appendObservationSteps(t, fake, loaded, func(settings.Asset) string { return strings.Repeat(digit, 64) }, false)
 }
 
 // appendUnavailableHashSteps scripts an assessment that finds no guest file.
@@ -3980,7 +4042,7 @@ func appendUnavailableHashSteps(
 	loaded config.Loaded,
 ) {
 	t.Helper()
-	appendObservationSteps(t, fake, loaded, func(configAsset) string { return "" }, false)
+	appendObservationSteps(t, fake, loaded, func(settings.Asset) string { return "" }, false)
 }
 
 func runConfigSyncGit(t *testing.T, directory string, arguments ...string) {
@@ -4232,12 +4294,12 @@ func TestConfigAssessmentUsesOwnedFormatForImportedSources(t *testing.T) {
 				loaded.Context.IncusProject + "/" + loaded.Context.YardInstanceName: {Status: "Running"},
 			}, GuestTokens: map[string]string{}}
 			program := fixture.New(Options{RepositoryRoot: root, Environment: environment, Incus: fake, Executor: fake})
-			assess := func(converged bool, fingerprint string) configTargetAssessment {
+			assess := func(converged bool, fingerprint string) settings.Assessment {
 				t.Helper()
 				fake.ExecSteps = append(fake.ExecSteps, testkit.IncusExecStep{Result: ports.InstanceExecResult{
 					Stdout: []byte(fmt.Sprintf(`{"converged":%t,"fingerprint":%q,"raw":"absent"}`, converged, strings.Repeat(fingerprint, 64))),
 				}})
-				result, err := program.assessConfigTarget(context.Background(), configTarget{Name: "default", Loaded: loaded}, true)
+				result, err := program.settingsService().Assess(context.Background(), settings.Target{Name: "default", Loaded: loaded}, true)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -4324,7 +4386,7 @@ func TestConfigYardAuthoringWaitsForIntegrationLock(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer unlock()
-			before, err := readConfigAuthoringTarget(target)
+			before, err := settings.ReadTarget(target)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -4333,8 +4395,8 @@ func TestConfigYardAuthoringWaitsForIntegrationLock(t *testing.T) {
 			if code := program.Run(ctx); code == 0 {
 				t.Fatal("config write bypassed integration lock")
 			}
-			after, err := readConfigAuthoringTarget(target)
-			if err != nil || !sameConfigAuthoringSnapshot(before, after) {
+			after, err := settings.ReadTarget(target)
+			if err != nil || !settings.SameSnapshot(before, after) {
 				t.Fatalf("locked target changed: %v", err)
 			}
 		})

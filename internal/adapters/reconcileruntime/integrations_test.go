@@ -211,7 +211,7 @@ func TestAppliedIntegrationSettingsRequireConvergenceAndRetainFailedIntent(t *te
 	ownedBytes := []byte("owned\n")
 	entries := []integrationArtifact{{ID: "sample", Kind: "package", Digest: strings.Repeat("a", 64)}, {ID: "sample", Kind: "file", Path: owned, Digest: fmt.Sprintf("%x", sha256.Sum256(ownedBytes)), Content: base64.StdEncoding.EncodeToString(ownedBytes)}}
 	settings := map[string]string{"AGENT_sample_COMMAND": "old-command"}
-	var diagnostics *IntegrationDiagnosticEvidence
+	var diagnostics *ports.IntegrationDiagnosticEvidence
 	expected := ""
 	run := func(mode string, fail bool) integrationObservation {
 		t.Helper()
@@ -253,7 +253,7 @@ func TestAppliedIntegrationSettingsRequireConvergenceAndRetainFailedIntent(t *te
 	if err != nil || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
 		t.Fatal("identical baseline replaced the inventory")
 	}
-	diagnostics = &IntegrationDiagnosticEvidence{Key: strings.Repeat("a", 64), Digests: map[string]string{"AGENT_sample_CONFIG": strings.Repeat("b", 64)}}
+	diagnostics = &ports.IntegrationDiagnosticEvidence{Key: strings.Repeat("a", 64), Digests: map[string]string{"AGENT_sample_CONFIG": strings.Repeat("b", 64)}}
 	expected = run("observe", false).Fingerprint
 	run("capture-settings", false)
 	expected = ""
@@ -362,7 +362,7 @@ type appliedSettingsExecutor struct {
 	captures         int
 	installedPackage string
 	failCapture      bool
-	diagnostics      *IntegrationDiagnosticEvidence
+	diagnostics      *ports.IntegrationDiagnosticEvidence
 }
 
 func (fixture *appliedSettingsExecutor) Exec(ctx context.Context, project, instance string, request ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
@@ -390,8 +390,8 @@ func (fixture *appliedSettingsExecutor) Exec(ctx context.Context, project, insta
 				return ports.InstanceExecResult{ExitCode: 1}, errors.New("fixture baseline publication failed")
 			}
 			var input struct {
-				Settings    map[string]string              `json:"applied_settings"`
-				Diagnostics *IntegrationDiagnosticEvidence `json:"diagnostics"`
+				Settings    map[string]string                    `json:"applied_settings"`
+				Diagnostics *ports.IntegrationDiagnosticEvidence `json:"diagnostics"`
 			}
 			if err := json.Unmarshal(request.Stdin, &input); err != nil {
 				return ports.InstanceExecResult{}, err

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -21,7 +22,7 @@ import (
 // finalize stage writes true; start and stop keep the mark. Release activation
 // and readiness leave such a yard to its own init, like a stopped yard. An older
 // engine without this rule observes the yard and fails closed.
-func instanceUninitialized(target configTarget, instance ports.InstanceInfo) bool {
+func instanceUninitialized(target settings.Target, instance ports.InstanceInfo) bool {
 	return instance.Config["user.subyard.managed"] == "true" &&
 		domain.YardMarkerOwned(instance.Config, "user.subyard.name", target.Name, yards.LocalID(target.Loaded.Context)) &&
 		instance.Config["user.subyard.initialized"] == "false"
@@ -31,7 +32,7 @@ func instanceUninitialized(target configTarget, instance ports.InstanceInfo) boo
 // leaves a local yard to its init. The decision is made once per engine
 // process and may only narrow: a yard once left out stays left out, so the
 // yard init enters mid-transaction is never touched afterwards.
-func (cli *CLI) noteYardUninitialized(target configTarget, instance ports.InstanceInfo) bool {
+func (cli *CLI) noteYardUninitialized(target settings.Target, instance ports.InstanceInfo) bool {
 	source := cli.activation
 	if source == nil || target.Loaded.Context.AccessKind == domain.AccessRemote {
 		return false
@@ -54,7 +55,7 @@ func (cli *CLI) noteYardUninitialized(target configTarget, instance ports.Instan
 // releaseYardUninitialized reads the yard's instance and applies
 // noteYardUninitialized. An absent instance is not uninitialized; any other
 // read failure is the caller's finding for that yard.
-func (cli *CLI) releaseYardUninitialized(ctx context.Context, target configTarget) (bool, error) {
+func (cli *CLI) releaseYardUninitialized(ctx context.Context, target settings.Target) (bool, error) {
 	source := cli.activation
 	if source == nil || target.Loaded.Context.AccessKind == domain.AccessRemote {
 		return false, nil
@@ -198,7 +199,7 @@ const guestAgentProbeTimeout = 10 * time.Second
 // guestAgentLost probes a yard after a failed observation: Incus reports the
 // instance running, yet a trivial command cannot run in it, or does not finish
 // in time. A guest exit status is an answer, so the agent is not lost.
-func (cli *CLI) guestAgentLost(ctx context.Context, target configTarget) bool {
+func (cli *CLI) guestAgentLost(ctx context.Context, target settings.Target) bool {
 	incus, executor := cli.statusPorts()
 	if ports.LocalInstallationAbsent(incus) || ctx.Err() != nil {
 		return false
@@ -266,7 +267,7 @@ func (err observedYardsError) ActivationYardFindings() []releasetransition.V2Yar
 // observing also tolerates a named yard whose installed context cannot be
 // read, as a lost guest agent leaves it: yard-scoped owners report that yard
 // and still observe the others. Host owners never serve a set reduced so.
-func (cli *CLI) tolerantActivationTargets(ctx context.Context, yard, home string, allLocal, observing bool) (config.Loaded, []configTarget, error, error) {
+func (cli *CLI) tolerantActivationTargets(ctx context.Context, yard, home string, allLocal, observing bool) (config.Loaded, []settings.Target, error, error) {
 	loaded, targets, err := cli.releaseActivationTargets(ctx, yard, home, allLocal)
 	if err == nil {
 		return loaded, targets, nil, nil
@@ -305,13 +306,13 @@ func (cli *CLI) probedLoadRefusals(ctx context.Context, loaded config.Loaded, er
 }
 
 // discoverYardTarget locates a yard's instance without any guest read.
-func (cli *CLI) discoverYardTarget(yard, home string) (configTarget, error) {
+func (cli *CLI) discoverYardTarget(yard, home string) (settings.Target, error) {
 	loaded, identity, sources, err := cli.discoverReleaseContext(yard, home)
 	if err == nil {
-		return configTarget{Name: yard, Loaded: loaded}, nil
+		return settings.Target{Name: yard, Loaded: loaded}, nil
 	}
 	if sources == nil {
-		return configTarget{}, err
+		return settings.Target{}, err
 	}
-	return configTarget{Name: yard, Loaded: identity}, nil
+	return settings.Target{Name: yard, Loaded: identity}, nil
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/application/sessions"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/application/yardstatus"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -70,6 +71,8 @@ type NativePorts interface {
 	// HostProcesses runs resource and service handlers and the host tools they need.
 	HostProcesses() resources.Processes
 	SecurityChecker(resource.SecurityContract) ports.SecurityChecker
+	// Settings are the host programs that configuration commands run.
+	Settings() settings.Native
 	// YardStateWorker runs the detached yard state refresh with environment.
 	YardStateWorker(environment []string) readiness.Worker
 	LocalAddresses() ([]netip.Addr, error)

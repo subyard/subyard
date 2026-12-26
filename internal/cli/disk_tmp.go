@@ -12,6 +12,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -23,7 +24,7 @@ import (
 type pendingDiskTmp struct{ Power, UUID string }
 
 // Pending state is read from the native marker, never from a saved exemption.
-func (cli *CLI) pendingDiskTmpTargets(ctx context.Context, targets []configTarget) (map[string]pendingDiskTmp, error) {
+func (cli *CLI) pendingDiskTmpTargets(ctx context.Context, targets []settings.Target) (map[string]pendingDiskTmp, error) {
 	found := map[string]pendingDiskTmp{}
 	var refusals []error
 	native, _ := cli.releaseActivationOperation().statusPorts()
@@ -54,7 +55,7 @@ func (cli *CLI) pendingDiskTmpTargets(ctx context.Context, targets []configTarge
 	return found, domain.CollectRefusals(refusals...)
 }
 
-func diskTmpWarnings(found map[string]pendingDiskTmp, targets []configTarget) []string {
+func diskTmpWarnings(found map[string]pendingDiskTmp, targets []settings.Target) []string {
 	warnings := []string{}
 	for _, target := range targets {
 		if pending, ok := found[target.Name]; ok {
@@ -68,7 +69,7 @@ func diskTmpWarnings(found map[string]pendingDiskTmp, targets []configTarget) []
 	return warnings
 }
 
-func (cli *CLI) deferredDiskTmpTargets(ctx context.Context, targets []configTarget, enabled bool) (map[string]pendingDiskTmp, error) {
+func (cli *CLI) deferredDiskTmpTargets(ctx context.Context, targets []settings.Target, enabled bool) (map[string]pendingDiskTmp, error) {
 	if !enabled {
 		return nil, nil
 	}
@@ -99,7 +100,7 @@ func (cli *CLI) prepareDiskTmpRetry(ctx context.Context, prepared *preparedComma
 	if journal.Checkpoint != releasetransition.JournalComplete || string(journal.Goal.Target) != release.prepared.TargetRelease {
 		return nil
 	}
-	targets, err := cli.releaseConfigTargets(ctx, prepared.Loaded, true)
+	targets, err := cli.settingsService().ReleaseTargets(ctx, prepared.Loaded, true)
 	if err != nil {
 		return err
 	}

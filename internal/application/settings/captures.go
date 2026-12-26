@@ -1,4 +1,4 @@
-package cli
+package settings
 
 import (
 	"context"
@@ -13,15 +13,15 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
-type integrationSettingsCapture struct {
-	loaded          config.Loaded
+type SettingsCapture struct {
+	Loaded          config.Loaded
 	prepared        ports.PreparedSettingsCapture
 	identityChanged bool
 }
 
-func (cli *CLI) prepareIntegrationSettingsCaptures(ctx context.Context, loaded config.Loaded, prospective *configProspective, requests ...configAuthoringRequest) ([]integrationSettingsCapture, error) {
+func (service *Service) PrepareCaptures(ctx context.Context, loaded config.Loaded, prospective *Prospective, requests ...Request) ([]SettingsCapture, error) {
 	names := []string{loaded.Context.YardName}
-	if requests[0].scope != config.ScopeYard {
+	if requests[0].Scope != config.ScopeYard {
 		var err error
 		names, err = config.YardNames(loaded.Context.Paths.ConfigHome)
 		if err != nil {
@@ -32,17 +32,17 @@ func (cli *CLI) prepareIntegrationSettingsCaptures(ctx context.Context, loaded c
 		}
 		slices.Sort(names)
 	}
-	environment := maps.Clone(cli.baseEnv)
+	environment := maps.Clone(service.Environment)
 	for name := range environment {
 		if _, known := loaded.Catalog.LookupSetting(name); known || loaded.Catalog.IsLegacySetting(name) {
 			delete(environment, name)
 		}
 	}
 	environment["SUBYARD_CONFIG_HOME"], environment["SUBYARD_HOME"] = loaded.Context.Paths.ConfigHome, loaded.Context.Paths.DataHome
-	var captures []integrationSettingsCapture
+	var captures []SettingsCapture
 	var failures []error
 	for _, name := range names {
-		options := config.LoadOptions{Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: loaded.Context.Paths.OperatorHome, YardName: name, Environment: environment}
+		options := config.LoadOptions{Catalog: &service.Catalog, RepositoryRoot: service.RepositoryRoot, OperatorHome: loaded.Context.Paths.OperatorHome, YardName: name, Environment: environment}
 		before, err := config.Load(options)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("yard %s: %w", name, err))
@@ -60,7 +60,7 @@ func (cli *CLI) prepareIntegrationSettingsCaptures(ctx context.Context, loaded c
 		var changed []string
 		identityChanged := false
 		for _, request := range requests {
-			setting := request.name
+			setting := request.Name
 			if !loaded.Catalog.IntegrationInitSetting(setting) || before.Environment[setting] == after.Environment[setting] {
 				continue
 			}
@@ -75,13 +75,13 @@ func (cli *CLI) prepareIntegrationSettingsCaptures(ctx context.Context, loaded c
 		if len(changed) == 0 {
 			continue
 		}
-		platform, ok := cli.initPlatform(before, nil).(interface {
+		platform, ok := service.Platform(before).(interface {
 			PrepareAppliedIntegrationSettings(context.Context) (ports.PreparedSettingsCapture, error)
 		})
 		if !ok {
 			continue
 		}
-		incus, _ := cli.statusPorts()
+		incus, _ := service.Guests()
 		if ports.LocalInstallationAbsent(incus) {
 			continue
 		}
@@ -114,12 +114,12 @@ func (cli *CLI) prepareIntegrationSettingsCaptures(ctx context.Context, loaded c
 			failures = append(failures, fmt.Errorf("yard %s: %w", name, err))
 			continue
 		}
-		captures = append(captures, integrationSettingsCapture{loaded: before, prepared: capture, identityChanged: identityChanged})
+		captures = append(captures, SettingsCapture{Loaded: before, prepared: capture, identityChanged: identityChanged})
 	}
 	return captures, domain.CollectRefusals(failures...)
 }
 
-func lockIntegrationSettingsCaptures(ctx context.Context, loaded config.Loaded, yardLocked bool, captures []integrationSettingsCapture) (func(), error) {
+func (service *Service) lockCaptures(ctx context.Context, loaded config.Loaded, yardLocked bool, captures []SettingsCapture) (func(), error) {
 	var unlocks []func()
 	unlock := func() {
 		for i := len(unlocks) - 1; i >= 0; i-- {
@@ -127,10 +127,10 @@ func lockIntegrationSettingsCaptures(ctx context.Context, loaded config.Loaded, 
 		}
 	}
 	for _, capture := range captures {
-		if yardLocked && capture.loaded.Context.YardName == loaded.Context.YardName {
+		if yardLocked && capture.Loaded.Context.YardName == loaded.Context.YardName {
 			continue
 		}
-		release, err := lockIntegrationYard(ctx, capture.loaded)
+		release, err := service.Hold(ctx, capture.Loaded)
 		if err != nil {
 			unlock()
 			return nil, err

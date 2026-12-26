@@ -20,7 +20,7 @@ func (cli *CLI) runRegisteredHostRename(ctx context.Context, yard string, args [
 	if len(arguments) == 0 || arguments[0] != "rename" || grammar.HelpRequested(arguments) {
 		return 0, false
 	}
-	values := cli.configSourceEnvironment()
+	values := cli.settingsService().SourceEnvironment()
 	home, err := config.ResolveConfigHome(values["SUBYARD_OPERATOR_HOME"], values)
 	if err != nil {
 		return 0, false

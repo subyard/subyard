@@ -8,15 +8,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOOK="$ROOT/config/agents/opencode/provision.sh"
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/subyard-opencode-agent-provision.XXXXXX")"
-trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/fake-bin" "$tmp/system-bin" "$tmp/home" "$tmp/bin"
+server=""
+trap '[ -z "$server" ] || kill "$server" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/system-bin" "$tmp/home" "$tmp/bin"
 
-cat > "$tmp/fake-bin/curl" <<'CURL'
-#!/usr/bin/env bash
-set -euo pipefail
-[ "${1:-}" = -fsSL ]
-[ -n "${2:-}" ]
-cat <<'INSTALLER'
+cat > "$tmp/installer" <<'INSTALLER'
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'run\n' >> "$OPENCODE_TEST_COUNT"
@@ -37,8 +33,34 @@ printf 'test-version\n'
 BIN
 chmod +x "$HOME/.opencode/bin/opencode"
 INSTALLER
-CURL
-chmod +x "$tmp/fake-bin/curl"
+
+# The real curl talks to a server whose first answer is a temporary failure.
+cat > "$tmp/server.py" <<'SERVER'
+import http.server, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with (root / 'requests').open('a') as log:
+            log.write(self.path + '\n')
+        first = len((root / 'requests').read_text().splitlines()) == 1
+        body = b'exit 77\n' if first else (root / 'installer').read_bytes()
+        self.send_response(503 if first else 200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *_):
+        pass
+server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+(root / 'port.tmp').write_text(str(server.server_port))
+(root / 'port.tmp').rename(root / 'port')
+server.serve_forever()
+SERVER
+python3 "$tmp/server.py" "$tmp" &
+server=$!
+for _ in $(seq 100); do [ ! -s "$tmp/port" ] || break; sleep 0.1; done
+[ -s "$tmp/port" ] || fail "test download server did not start"
+INSTALL_URL="http://127.0.0.1:$(cat "$tmp/port")/install"
+export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
 
 export OPENCODE_TEST_COUNT="$tmp/install-count"
 export OPENCODE_TEST_ARGS="$tmp/install-args"
@@ -48,10 +70,11 @@ common_env=(
   OPENCODE_INSTALL_HOME="$tmp/home"
   OPENCODE_BIN_LINK="$tmp/bin/opencode"
   OPENCODE_SYSTEM_PATH="$tmp/system-bin"
-  OPENCODE_INSTALL_URL=https://opencode.ai/install
+  OPENCODE_INSTALL_URL="$INSTALL_URL"
 )
 
-env PATH="$tmp/fake-bin:$PATH" "${common_env[@]}" bash "$HOOK" >/dev/null
+env "${common_env[@]}" bash "$HOOK" >/dev/null
+[ "$(wc -l < "$tmp/requests")" -eq 2 ] || fail "a temporary download failure was not retried once"
 [ -x "$tmp/home/.opencode/bin/opencode" ] || fail "official installer target is missing"
 [ -L "$tmp/bin/opencode" ] || fail "yard-wide OpenCode link is missing"
 [ "$(readlink "$tmp/bin/opencode")" = "$tmp/home/.opencode/bin/opencode" ] \
@@ -85,19 +108,18 @@ assert 'private-sentinel' not in text
 PY
 
 # Re-provision is idempotent.
-env PATH="$tmp/fake-bin:$PATH" "${common_env[@]}" bash "$HOOK" >/dev/null
+env "${common_env[@]}" bash "$HOOK" >/dev/null
 [ "$(wc -l < "$OPENCODE_TEST_COUNT")" -eq 1 ] || fail "provision is not idempotent"
 
 # Preserve a pre-existing executable.
 mkdir -p "$tmp/existing-home" "$tmp/existing-bin"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/existing-bin/opencode"
 chmod +x "$tmp/existing-bin/opencode"
-env PATH="$tmp/fake-bin:$PATH" \
-  DEV_USER="$(id -un)" \
+env DEV_USER="$(id -un)" \
   OPENCODE_INSTALL_HOME="$tmp/existing-home" \
   OPENCODE_BIN_LINK="$tmp/existing-bin/opencode" \
   OPENCODE_SYSTEM_PATH="$tmp/system-bin" \
-  OPENCODE_INSTALL_URL=https://opencode.ai/install \
+  OPENCODE_INSTALL_URL="$INSTALL_URL" \
   bash "$HOOK" >/dev/null
 [ ! -e "$tmp/existing-home/.opencode/bin/opencode" ] \
   || fail "provision replaced a pre-existing OpenCode install"

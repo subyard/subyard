@@ -708,7 +708,7 @@ func TestRemovedProfileStatusDisableAndStaleConsent(t *testing.T) {
 				t.Fatal(err)
 			}
 			cli.baseEnv["REMOVED_PORT"] = "retained"
-			for _, environment := range []map[string]string{cli.configSourceEnvironment(), cli.freshMigrationEnvironment(cli.baseEnv, cli.options.RepositoryRoot)} {
+			for _, environment := range []map[string]string{cli.settingsService().SourceEnvironment(), cli.freshMigrationEnvironment(cli.baseEnv, cli.options.RepositoryRoot)} {
 				if _, ok := environment["REMOVED_PORT"]; ok {
 					t.Fatal("removed setting forwarded as an unrelated process input")
 				}

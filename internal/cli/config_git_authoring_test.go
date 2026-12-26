@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -138,7 +139,7 @@ func TestConfigSyncSharedDevSudoCacheReplacement(t *testing.T) {
 			} else {
 				checkout := filepath.Join(home, ".local", "share", "subyard-config")
 				runConfigSyncGit(t, checkout, "pull", "--ff-only")
-				if err := hardenClonedConfigSource(checkout); err != nil {
+				if _, err := settings.CheckoutPermissions(checkout, true); err != nil {
 					t.Fatal(err)
 				}
 			}

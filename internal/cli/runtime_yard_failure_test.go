@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -635,7 +636,7 @@ if [ -e '%s' ]; then cat '%s'; else cat '%s'; fi
 		if err != nil {
 			t.Fatal(err)
 		}
-		assets, err := effectiveConfigAssets(loaded)
+		assets, err := settings.EffectiveAssets(loaded)
 		if err != nil {
 			t.Fatal(err)
 		}

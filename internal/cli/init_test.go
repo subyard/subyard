@@ -16,11 +16,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -521,13 +521,13 @@ func TestInitTokenSources(t *testing.T) {
 // its own children; any other outcome reports nothing.
 func TestInitConfigsReportsRefusedFiles(t *testing.T) {
 	refused := domain.CollectRefusals(
-		configmaterial.FileRefusal{Yard: "default", File: configmaterial.File{Destination: "/home/dev/a.md", Token: configmaterial.TokenUnreadable}},
-		configmaterial.FileRefusal{Yard: "default", File: configmaterial.File{Destination: "/home/dev/b.json", Problem: configmaterial.ProblemChanged}})
+		guestconfig.FileRefusal{Yard: "default", File: guestconfig.File{Destination: "/home/dev/a.md", Token: guestconfig.TokenUnreadable}},
+		guestconfig.FileRefusal{Yard: "default", File: guestconfig.File{Destination: "/home/dev/b.json", Problem: guestconfig.ProblemChanged}})
 	for name, test := range map[string]struct {
 		refresh error
 		want    []byte
 	}{
-		"file refusals": {refresh: refused, want: configmaterial.EncodeRefusals(refused)},
+		"file refusals": {refresh: refused, want: guestconfig.EncodeRefusals(refused)},
 		"other failure": {refresh: errors.Join(refused, errors.New("apply agent: failed"))},
 		"refreshed":     {},
 	} {

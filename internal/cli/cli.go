@@ -36,6 +36,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/application/security"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/application/yardstatus"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
@@ -207,8 +208,6 @@ type callState struct {
 	// coldNative marks a release-activation operation of an installation that
 	// owns no native yard state; its Incus reads observe an absent server.
 	coldNative bool
-	// configGitDetached runs Git without the terminal: SSH asks there even without an askpass program.
-	configGitDetached bool
 
 	callResources
 }
@@ -230,7 +229,7 @@ type callResources struct {
 	ownerAdmission            *ownerWriteAdmission
 	ownerAdmissionMutex       *sync.Mutex
 	// configGitSSH shares one SSH connection across a configuration command.
-	configGitSSH *configGitSSHSession
+	configGitSSH ports.GitConnection
 }
 
 func (cli *CLI) rpcOperation(operationID string) *CLI {
@@ -2902,7 +2901,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		} else if params.Export != nil {
 			prepared, err = operationCLI.prepareOwnerProjectExport(ctx, handler.loaded, *params.Export)
 		} else {
-			prepared, err = operationCLI.prepareCommand(context.WithValue(ctx, rpcPlanContextKey{}, true), prepareCommandRequest{
+			prepared, err = operationCLI.prepareCommand(settings.WithoutPrompts(ctx), prepareCommandRequest{
 				Loaded: operationLoaded, Definition: definition, Arguments: params.Arguments,
 				ExplicitYard: true, ReadOnly: params.Exact, Bootstrap: bootstrap, StatePrivilege: true, Input: handler.input,
 			})

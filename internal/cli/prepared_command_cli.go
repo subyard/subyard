@@ -11,6 +11,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -45,21 +46,21 @@ func (cli *CLI) reportPreparationError(definition command.Definition, err error)
 	if errors.Is(err, domain.ErrPlanStale) {
 		code = 1
 	}
-	if usageFailure || errors.Is(err, errNetworkUsage) || errors.Is(err, hosts.ErrUsage) || errors.Is(err, errConfigUsage) {
+	if usageFailure || errors.Is(err, errNetworkUsage) || errors.Is(err, hosts.ErrUsage) || errors.Is(err, settings.ErrUsage) {
 		code = 2
 	}
 	// Only configuration validation and usage causes go through the renderer.
-	var authoring configAuthoringFailure
-	var usage configUsageError
-	var prospective configProspectiveError
+	var authoring settings.AuthoringFailure
+	var usage settings.UsageError
+	var prospective settings.ProspectiveError
 	if !errors.As(err, &prospective) {
 		if errors.As(err, &authoring) {
-			cli.reportConfigRefusal(prefix, authoring.home, authoring.cause)
+			cli.reportConfigRefusal(prefix, authoring.Home, authoring.Cause)
 			return code
 		}
 		if errors.As(err, &usage) {
 			home, _ := config.ResolveConfigHome(firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), cli.env)
-			cli.reportConfigRefusal(prefix, home, usage.cause)
+			cli.reportConfigRefusal(prefix, home, usage.Cause)
 			return code
 		}
 	}
@@ -76,7 +77,7 @@ func preparationRPCError(definition command.Definition, err error) error {
 		return operationRPCError(rpc.CodeInvalidParams, err)
 	}
 
-	if errors.Is(err, errNetworkUsage) || errors.Is(err, hosts.ErrUsage) || errors.Is(err, errConfigUsage) {
+	if errors.Is(err, errNetworkUsage) || errors.Is(err, hosts.ErrUsage) || errors.Is(err, settings.ErrUsage) {
 		return operationRPCError(rpc.CodeInvalidParams, err)
 	}
 	code := rpc.CodePlanFailed

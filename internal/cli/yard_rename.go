@@ -23,7 +23,7 @@ func (cli *CLI) yardRenameUsage() {
 }
 
 func (cli *CLI) yardRenameRoots() (string, string, string, error) {
-	values := cli.configSourceEnvironment()
+	values := cli.settingsService().SourceEnvironment()
 	operatorHome := values["SUBYARD_OPERATOR_HOME"]
 	home, err := config.ResolveConfigHome(operatorHome, values)
 	if err != nil {

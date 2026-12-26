@@ -10,6 +10,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/installation"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -46,7 +47,7 @@ func (cli *CLI) runInstallationCheck(ctx context.Context, explicit bool, argumen
 	}
 	// Configuration is judged from its persisted sources, as config validate
 	// does; host and state readers see the command environment.
-	sources := cli.configSourceEnvironment()
+	sources := cli.settingsService().SourceEnvironment()
 	command := maps.Clone(cli.baseEnv)
 	for _, key := range []string{"SUBYARD_YARD", "YARD_NAME", "ACCESS_KIND", "OWNER_ENDPOINT", "OWNER_YARD_NAME"} {
 		delete(command, key)
@@ -80,9 +81,9 @@ func (cli *CLI) installationCheck(sources, command map[string]string) installati
 				YardName: name, Environment: environment, ConfigLocked: true})
 		},
 		YardRefusal: func(home, name string, err error) (string, string) {
-			return (configProspectiveError{home, err}).Error(), config.SourceRetry(home, name, err)
+			return (settings.ProspectiveError{Home: home, Cause: err}).Error(), config.SourceRetry(home, name, err)
 		},
-		LegacyInputs: legacyConfigInputsAt, ConfigTree: configTreeRefusals, CleanupJournals: inspectHardCleanupJournals,
+		LegacyInputs: settings.LegacyInputsAt, ConfigTree: configTreeRefusals, CleanupJournals: inspectHardCleanupJournals,
 		Release: func() (func(context.Context) []domain.Inspected, error) {
 			options, available, err := cli.mutationGateReleaseOptions()
 			if err == nil && !available {
@@ -102,15 +103,15 @@ func (cli *CLI) installationCheck(sources, command map[string]string) installati
 // configTreeRefusals inspects the managed configuration tree below home.
 func configTreeRefusals(home string) []installation.ConfigPathRefusal {
 	var refusals []installation.ConfigPathRefusal
-	for _, refusal := range inspectManagedConfigTree(home) {
+	for _, refusal := range settings.InspectTree(home) {
 		result := installation.ConfigPathRefusal{Err: refusal}
-		var permission *configPermissionError
-		var unread *configReadError
+		var permission *settings.PermissionError
+		var unread *settings.ReadError
 		switch {
 		case errors.As(refusal, &permission):
-			result.Path, result.Repair = permission.path, permission.repair()
+			result.Path, result.Repair = permission.Path, permission.Repair()
 		case errors.As(refusal, &unread):
-			result.Path, result.Unread = unread.path, true
+			result.Path, result.Unread = unread.Path, true
 		}
 		refusals = append(refusals, result)
 	}

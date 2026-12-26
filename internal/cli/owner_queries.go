@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -104,15 +105,21 @@ func (handler *rpcHandler) ownerQueries() ownerapi.Service {
 			return refusals, data.Incomplete || data.Omitted != 0
 		},
 		InspectGit: func(ctx context.Context, record configsync.SourceRecord) ownerapi.GitState {
-			state := handler.cli.inspectConfigGit(ctx, record.Checkout)
-			verifyConfigGitRegistration(record, &state)
+			state := handler.cli.settingsService().InspectGit(ctx, record.Checkout)
+			settings.VerifyGitRegistration(record, &state)
+			paths := make([]ownerapi.SyncPath, 0, len(state.Paths))
+			for _, path := range state.Paths {
+				paths = append(paths, ownerapi.SyncPath(path))
+			}
 			return ownerapi.GitState{Branch: state.Branch, Upstream: state.Upstream, Head: state.Head,
 				Relation: state.Relation, Worktree: state.Worktree, Remote: state.RemoteRaw,
 				Staged: state.Staged, Unstaged: state.Unstaged, Untracked: state.Untracked,
 				Conflicts: state.Conflicts, Ahead: state.Ahead, Behind: state.Behind,
-				LastFetch: state.LastFetch, Paths: state.Paths, Available: state.Problem == nil}
+				LastFetch: state.LastFetch, Paths: paths, Available: state.Problem == nil}
 		},
-		FetchGit: handler.cli.fetchConfigGitHistory,
+		FetchGit: func(ctx context.Context, record configsync.SourceRecord) ownerapi.GitFetch {
+			return ownerapi.GitFetch(handler.cli.settingsService().FetchGitHistory(ctx, record))
+		},
 	}
 }
 
@@ -187,7 +194,7 @@ func (handler *rpcHandler) settingsValidate() (ownerapi.SettingsValidation, erro
 	if err := handler.requireQueryOwner(); err != nil {
 		return ownerapi.SettingsValidation{}, err
 	}
-	return handler.ownerQueries().SettingsValidate(handler.cli.configSourceEnvironment()), nil
+	return handler.ownerQueries().SettingsValidate(handler.cli.settingsService().SourceEnvironment()), nil
 }
 
 // settingsApplied loads every yard itself, so it also answers when the session's
@@ -205,7 +212,7 @@ func (handler *rpcHandler) settingsApplied(ctx context.Context) (ownerapi.Settin
 		return ownerapi.SettingsApplied{}, ctx.Err()
 	}
 	names, inventoryErr := config.LocalBatchYardNames(handler.loaded.Context.Paths.ConfigHome)
-	result, err := handler.ownerQueries().SettingsApplied(ctx, names, trackedSettings(config.Loaded{Catalog: handler.cli.catalog}),
+	result, err := handler.ownerQueries().SettingsApplied(ctx, names, settings.TrackedSettings(config.Loaded{Catalog: handler.cli.catalog}),
 		func(ctx context.Context, yard string) ownerapi.YardComparison {
 			// A read that outlived its time is never joined by a second one.
 			if _, running := handler.appliedReads.LoadOrStore(yard, true); running {
@@ -223,12 +230,12 @@ func (cli *CLI) compareYardSettings(ctx context.Context, yard string, session co
 	if err != nil {
 		return ownerapi.YardComparison{State: ownerapi.AppliedUnreadable, Reason: ownerapi.AppliedConfigurationInvalid}
 	}
-	result := ownerapi.YardComparison{State: ownerapi.AppliedUnreadable, Tracked: trackedSettings(loaded), Lookup: loaded.Catalog.LookupSetting}
+	result := ownerapi.YardComparison{State: ownerapi.AppliedUnreadable, Tracked: settings.TrackedSettings(loaded), Lookup: loaded.Catalog.LookupSetting}
 	if loaded.Context.AccessKind != domain.AccessLocal {
 		return ownerapi.YardComparison{Remote: true}
 	}
-	target := configTarget{Name: yard, Loaded: loaded}
-	assessment, stateErr, err := cli.inspectConfigTarget(ctx, target, true)
+	target := settings.Target{Name: yard, Loaded: loaded}
+	assessment, stateErr, err := cli.settingsService().InspectTarget(ctx, target, true)
 	var foreign *domain.NativeTargetRefusal
 	if errors.As(err, &foreign) {
 		result.Reason = ownerapi.AppliedForeignInstance
@@ -252,7 +259,7 @@ func (cli *CLI) compareYardSettings(ctx context.Context, yard string, session co
 		return result
 	}
 	var installedErr error
-	result.Diagnostic, installedErr = cli.configTargetDiagnostic(ctx, target, assessment)
+	result.Diagnostic, installedErr = cli.settingsService().Diagnose(ctx, target, assessment)
 	switch {
 	case err != nil || installedErr != nil:
 		result.Reason = ownerapi.AppliedReadFailed
@@ -260,7 +267,7 @@ func (cli *CLI) compareYardSettings(ctx context.Context, yard string, session co
 		result.Reason = ownerapi.AppliedNoBaseline
 	}
 	// A yard that stopped during the reads also answers without a baseline.
-	if result.Reason != "" && notRunning(cli.configDiagnosticState(ctx, target)) {
+	if result.Reason != "" && notRunning(cli.settingsService().TargetState(ctx, target)) {
 		return result
 	}
 	if installedErr == nil || len(result.Diagnostic.Equal) != 0 || slices.ContainsFunc(result.Diagnostic.Differences, domain.ConfigurationDifference.Known) {

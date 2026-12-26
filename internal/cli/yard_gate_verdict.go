@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasegate"
 )
@@ -29,14 +30,14 @@ func initSubject(request initArguments) releasegate.Subject {
 // configAuthoringSubject: local authoring at any scope is a configuration
 // repair; Git authoring is not. A host or shared setting, and any Git write,
 // reaches every yard's desired configuration.
-func configAuthoringSubject(yard string, requests []configAuthoringRequest) releasegate.Subject {
+func configAuthoringSubject(yard string, requests []settings.Request) releasegate.Subject {
 	subject := releasegate.SelectedSubject()
 	subject.Member = releasegate.MemberConfig
 	for _, request := range requests {
-		if request.git {
+		if request.Git {
 			subject.Unfit = fmt.Errorf("Git authoring is not a repair; correct the setting by editing its file, then yard -Y %s config validate", firstNonempty(yard, "default"))
 		}
-		if request.git || request.scope != "yard" {
+		if request.Git || request.Scope != "yard" {
 			subject.Scope = releasegate.ScopeEvery
 		}
 	}
@@ -51,7 +52,7 @@ func configSyncSubject(paths []string, consumers []string) releasegate.Subject {
 	subject.Member = releasegate.MemberConfig
 	subject.Scope = releasegate.ScopeNamed
 	for _, path := range paths {
-		yard, ok := configSyncPathYard(path)
+		yard, ok := settings.PathYard(path)
 		if !ok {
 			subject.Scope, subject.Named = releasegate.ScopeEvery, nil
 			break
@@ -117,13 +118,13 @@ func (prepared *preparedCommand) earlyGate() error {
 
 // gateSkipped leaves out, and reports once, the targets the admission's
 // snapshot does not let this command act on.
-func (prepared *preparedCommand) gateSkipped(targets []configTarget, report bool) []configTarget {
+func (prepared *preparedCommand) gateSkipped(targets []settings.Target, report bool) []settings.Target {
 	verdict, decided := prepared.gateVerdictNow()
 	if !decided || len(verdict.Skip) == 0 {
 		return targets
 	}
 	admission := prepared.gateRecord
-	return slices.DeleteFunc(slices.Clone(targets), func(target configTarget) bool {
+	return slices.DeleteFunc(slices.Clone(targets), func(target settings.Target) bool {
 		if !slices.Contains(verdict.Skip, target.Name) {
 			return false
 		}

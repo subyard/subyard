@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -135,7 +136,7 @@ func (source *releaseConfiguration) load(ctx context.Context, cli *CLI, yard, ho
 				identity = loaded
 			}
 			if identity.Context.AccessKind != domain.AccessRemote &&
-				source.uninitializedLocked(ctx, cli, configTarget{Name: yard, Loaded: identity}) {
+				source.uninitializedLocked(ctx, cli, settings.Target{Name: yard, Loaded: identity}) {
 				identity.Environment = maps.Clone(identity.Environment)
 				for name := range sources {
 					delete(identity.Environment, name) // discovery placeholders are no inputs
@@ -149,9 +150,9 @@ func (source *releaseConfiguration) load(ctx context.Context, cli *CLI, yard, ho
 	if !exists {
 		entry.loaded, entry.err = cli.resolveInstalledReleaseContext(ctx, yard, home)
 		if entry.err == nil && entry.loaded.Context.AccessKind != domain.AccessRemote {
-			var target configTarget
+			var target settings.Target
 			readiness := source.request.Mode == releasetransition.ProcessInspect
-			target, _, entry.err = cli.observeInstalledReleaseTarget(ctx, configTarget{Name: yard, Loaded: entry.loaded}, readiness)
+			target, _, entry.err = cli.observeInstalledReleaseTarget(ctx, settings.Target{Name: yard, Loaded: entry.loaded}, readiness)
 			entry.loaded = target.Loaded
 		}
 		source.yards[key] = entry
@@ -164,7 +165,7 @@ func (source *releaseConfiguration) load(ctx context.Context, cli *CLI, yard, ho
 // installedReleaseTarget is shared by activation and pending-init detection.
 // Recorded integration absence stays absent. Unrecorded legacy/core inputs keep
 // ordinary desired values; protected core receipts override those when known.
-func (cli *CLI) installedReleaseTarget(ctx context.Context, target configTarget) (configTarget, bool, error) {
+func (cli *CLI) installedReleaseTarget(ctx context.Context, target settings.Target) (settings.Target, bool, error) {
 	return cli.observeInstalledReleaseTarget(ctx, target, false)
 }
 
@@ -176,7 +177,7 @@ func (cli *CLI) installedReleaseTarget(ctx context.Context, target configTarget)
 // ownership-closing shutdown, are judged independently. Convergence keeps the
 // refusal; it would otherwise apply desired values over unread installed ones.
 // A guest exit status, invalid evidence or a stale read remains a refusal.
-func (cli *CLI) observeInstalledReleaseTarget(ctx context.Context, target configTarget, unavailableUnknown bool) (configTarget, bool, error) {
+func (cli *CLI) observeInstalledReleaseTarget(ctx context.Context, target settings.Target, unavailableUnknown bool) (settings.Target, bool, error) {
 	if err := cli.checkNativeOwner(ctx, target.Loaded); err != nil {
 		var refusal *domain.NativeTargetRefusal
 		if errors.As(err, &refusal) {
@@ -236,11 +237,11 @@ func (cli *CLI) observeInstalledReleaseTarget(ctx context.Context, target config
 		}
 	}
 	maps.Copy(installed.Loaded.Environment, guest)
-	if installed.installed == nil {
-		installed.installed = &installedConfigurationEvidence{known: map[string]bool{}}
+	if installed.Installed == nil {
+		installed.Installed = &settings.InstalledEvidence{Known: map[string]bool{}}
 	}
 	for name := range guest {
-		installed.installed.known[name] = true
+		installed.Installed.Known[name] = true
 	}
 	if value, known := installed.Loaded.Environment["DEV_USER"]; known {
 		installed.Loaded.Context.DevUser = value
@@ -313,7 +314,7 @@ func (source *releaseConfiguration) runtime(runtime reconcileruntime.Runtime) re
 // uninitializedLocked is releaseYardUninitialized for a caller that holds the
 // mutex. It reads only the instance, never the guest; a failed read leaves the
 // decision to the owners' own observation.
-func (source *releaseConfiguration) uninitializedLocked(ctx context.Context, cli *CLI, target configTarget) bool {
+func (source *releaseConfiguration) uninitializedLocked(ctx context.Context, cli *CLI, target settings.Target) bool {
 	if source.uninitialized[target.Name] {
 		return true
 	}

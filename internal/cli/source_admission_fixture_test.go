@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasegate"
@@ -575,11 +576,11 @@ func completedSourceNativeObservation(program *CLI, ready string, call testkit.I
 			if call.Project == "subyard" {
 				yard = "default"
 			}
-			loaded, loadErr := program.loadSelectionRepair(yard)
+			loaded, loadErr := program.settingsService().LoadSources(yard)
 			if loadErr != nil {
 				return testkit.IncusServerExecStep{ExitCode: 1}
 			}
-			assets, assetErr := effectiveConfigAssets(loaded)
+			assets, assetErr := settings.EffectiveAssets(loaded)
 			if assetErr != nil {
 				return testkit.IncusServerExecStep{ExitCode: 1}
 			}

@@ -8,8 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/releasegate"
 )
 
@@ -57,15 +58,15 @@ func (world recoveryWorld) gate() releasegate.Gate {
 
 // file is the guest observation of the files yard's one config file: a
 // changed file differs from its desired bytes.
-func (world recoveryWorld) file() configmaterial.File {
-	file := configmaterial.File{Label: "agent", Destination: "/home/dev/.config/agent.md", Token: configmaterial.PayloadToken([]byte("desired\n")), Converged: true}
+func (world recoveryWorld) file() guestconfig.File {
+	file := guestconfig.File{Label: "agent", Destination: "/home/dev/.config/agent.md", Token: guestconfig.PayloadToken([]byte("desired\n")), Converged: true}
 	switch world.files {
 	case "changed":
 		file.Token, file.Converged = "sha256:"+strings.Repeat("a", 64), false
 	case "unreadable":
-		file.Token, file.Converged = configmaterial.TokenUnreadable, false
+		file.Token, file.Converged = guestconfig.TokenUnreadable, false
 	case "unowned-invalid", "unassessed":
-		file.Token, file.Converged, file.Problem = "", false, configmaterial.Problem(world.files)
+		file.Token, file.Converged, file.Problem = "", false, guestconfig.Problem(world.files)
 	}
 	return file
 }
@@ -97,20 +98,20 @@ func gateEntry(render func(gate releasegate.Gate, yard string, attempted domain.
 	return func(world recoveryWorld, attempted domain.Action) (string, string) {
 		gate := world.gate()
 		// A refused refresh of the files yard names its files and next step.
-		files := []configmaterial.File{world.file()}
+		files := []guestconfig.File{world.file()}
 		if attempted.Verb == domain.VerbConfigApply && attempted.Yard == world.filesYard && !world.filesConverged() {
 			// The writer refuses a file the guest changed since the plan.
 			written := world.file()
 			if world.files == "changed" {
-				written.Problem = configmaterial.ProblemChanged
+				written.Problem = guestconfig.ProblemChanged
 			}
-			cause := domain.CollectRefusals(configmaterial.Refusals(world.filesYard, []configmaterial.File{written})...)
-			_, next := configApplyFailure(configTargetAssessment{Target: configTarget{Name: world.filesYard}}, cause).(configApplyRefusal).ActivationDiagnostic()
+			cause := domain.CollectRefusals(guestconfig.Refusals(world.filesYard, []guestconfig.File{written})...)
+			_, next := (&CLI{}).settingsService().ApplyFailure(settings.Assessment{Target: settings.Target{Name: world.filesYard}}, cause).(settings.ApplyRefusal).ActivationDiagnostic()
 			return world.filesYard, next
 		}
 		// config status names the files a refresh refuses, with their step.
 		if attempted.Verb == domain.VerbConfigStatus && attempted.Yard == world.filesYard {
-			if lines := configFileAttention(configTargetAssessment{Target: configTarget{Name: world.filesYard}, Files: files}); len(lines) != 0 {
+			if lines := configFileAttention(settings.Assessment{Target: settings.Target{Name: world.filesYard}, Files: files}); len(lines) != 0 {
 				return world.filesYard, lastNext(lines[0])
 			}
 		}

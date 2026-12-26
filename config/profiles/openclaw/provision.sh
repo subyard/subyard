@@ -301,7 +301,8 @@ if [ "$(/usr/local/bin/node --version 2>/dev/null)" != "v${NODE_VERSION}" ]; the
     [ "$attempt" != 4 ] || exit 1
     sleep 2
   done
-  curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" -o "$tmp/sha.txt"
+  curl -fsSL --retry 5 --retry-all-errors --retry-max-time 120 --connect-timeout 20 --max-time 60 \
+    "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" -o "$tmp/sha.txt"
   ( cd "$tmp" && grep " ${base}.tar.xz\$" sha.txt | sha256sum -c - )
   # tar won't prune files a new release dropped, so an in-place major upgrade would merge the old
   # npm/corepack into the new one (broken deps, e.g. minipass mismatch). Replace them cleanly.

@@ -14,11 +14,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -299,7 +300,7 @@ func TestConfigExactScalarRejectsInvalidProspectiveScopeBeforeConsent(t *testing
 			if prepared != nil {
 				_ = prepared.Close()
 			}
-			var diagnostic configProspectiveError
+			var diagnostic settings.ProspectiveError
 			if !errors.As(err, &diagnostic) || !strings.Contains(diagnostic.Unwrap().Error(), "HOST_BASE must equal") {
 				t.Fatalf("invalid prospective scope accepted: %v", err)
 			}
@@ -349,6 +350,60 @@ func TestConfigExactScalarRejectsChangedDependencyBeforeWrite(t *testing.T) {
 	}
 }
 
+// Several inputs change while the operator decides: the first broken check is
+// the one reported, and nothing is written.
+func TestConfigAuthoringOrdersRefusalsAfterConfirmation(t *testing.T) {
+	const transaction, dependency, target = "transaction", "dependency", "target"
+	for _, test := range []struct {
+		changes []string
+		want    string
+	}{
+		{[]string{transaction, dependency, target}, "interrupted"},
+		{[]string{dependency, target}, "configuration dependencies changed after confirmation"},
+		{[]string{target}, "persistent configuration changed after confirmation"},
+	} {
+		for _, action := range []string{"set", "import"} {
+			t.Run(action+" "+strings.Join(test.changes, "+"), func(t *testing.T) {
+				fixture := newFixture(t, withCheckoutConfig())
+				paths := map[string]string{
+					transaction: filepath.Join(fixture.ConfigHome, ".sync/transaction.json"),
+					dependency:  filepath.Join(fixture.ConfigHome, "overrides/shared/config.env"),
+					target:      filepath.Join(fixture.ConfigHome, "config.env"),
+				}
+				contents := map[string]string{transaction: "{}\n", dependency: "E2E_VM_SLOT_COUNT=3\n", target: "SSH_PORT=2400\n"}
+				arguments := []string{"config", "set", "SSH_PORT", "2390", "--scope", "host"}
+				if action == "import" {
+					paths[target] = filepath.Join(fixture.ConfigHome, "overrides/host/agents/codex/config.toml")
+					contents[target] = "model = \"concurrent\"\n"
+					writeConfigCommandFile(t, paths[target], "model = \"before\"\n")
+					source := filepath.Join(testkit.TempDir(t), "config.toml")
+					writeConfigCommandFile(t, source, "model = \"approved\"\n")
+					arguments = []string{"config", "import", "AGENT_codex_CONFIG", source, "--scope", "host"}
+				}
+				writeConfigCommandFile(t, paths[dependency], "E2E_VM_SLOT_COUNT=2\n")
+				before, _ := os.ReadFile(paths[target])
+				prompt := &callbackPrompt{callback: func() {
+					for _, change := range test.changes {
+						writeConfigCommandFile(t, paths[change], contents[change])
+					}
+				}}
+				var stderr strings.Builder
+				program := fixture.New(Options{Arguments: arguments, Prompt: prompt, Stdout: io.Discard, Stderr: &stderr})
+				if code := program.Run(context.Background()); code != 1 || !strings.Contains(stderr.String(), test.want) || len(prompt.requests) != 1 {
+					t.Errorf("code=%d prompts=%d stderr=%s", code, len(prompt.requests), &stderr)
+				}
+				want := string(before)
+				if slices.Contains(test.changes, target) {
+					want = contents[target]
+				}
+				if content, _ := os.ReadFile(paths[target]); string(content) != want {
+					t.Errorf("the refused change wrote %q", content)
+				}
+			})
+		}
+	}
+}
+
 func TestConfigExactSharedScalarValidatesRegisteredNeighbor(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig())
 	root, configHome, environment := fixture.Root, fixture.ConfigHome, fixture.Environment
@@ -360,7 +415,7 @@ func TestConfigExactSharedScalarValidatesRegisteredNeighbor(t *testing.T) {
 	if prepared != nil {
 		_ = prepared.Close()
 	}
-	var diagnostic configProspectiveError
+	var diagnostic settings.ProspectiveError
 	if !errors.As(err, &diagnostic) || !strings.Contains(diagnostic.Unwrap().Error(), "neighbor") {
 		t.Fatalf("invalid registered neighbor accepted: %v", err)
 	}
@@ -428,17 +483,17 @@ func TestConfigProspectiveRefusesFlatRegistrationArrivingAfterTargetSelection(t 
 	root, home, environment := fixture.Root, fixture.ConfigHome, fixture.Environment
 	writeConfigCommandFile(t, filepath.Join(home, config.GitSettingsRelativePath, "yards/named/config.env"), "")
 	loaded := loadConfigCommandContext(t, root, environment, "named")
-	path, err := configScalarAuthoringPath(loaded, config.ScopeYard)
+	path, err := settings.ScalarPath(loaded, config.ScopeYard)
 	if err != nil || path != filepath.Join(home, "yards/named/config.env") {
 		t.Fatalf("selected target = %s, %v", path, err)
 	}
 	flat := filepath.Join(home, "yards/named.env")
 	writeConfigCommandFile(t, flat, "GIT_USER_EMAIL=flat@example.invalid\n")
 	program := fixture.New(configExactOptions(environment, nil, nil))
-	plan, err := program.prepareConfigProspective(loaded, configAuthoringRequest{action: "set", scope: config.ScopeYard}, path,
+	plan, err := program.settingsService().PrepareProspective(loaded, settings.Request{Action: "set", Scope: config.ScopeYard}, path,
 		config.PersistentFileSnapshot{Exists: true, Content: []byte("GIT_USER_NAME='Jane'\n")})
 	if plan != nil {
-		plan.close()
+		plan.Close()
 	}
 	var conflict *config.SettingsFileConflict
 	if !errors.Is(err, domain.ErrPlanStale) || !errors.As(err, &conflict) || conflict.First != path || conflict.Second != flat {
@@ -457,10 +512,10 @@ func TestConfigProspectiveCollectsExpansionAndDependencyRefusals(t *testing.T) {
 	}
 	loaded := loadConfigCommandContext(t, root, environment, "default")
 	program := fixture.New(configExactOptions(environment, nil, nil))
-	plan, err := program.prepareConfigProspective(loaded, configAuthoringRequest{action: "set", scope: config.ScopeHost}, filepath.Join(home, "config.env"),
+	plan, err := program.settingsService().PrepareProspective(loaded, settings.Request{Action: "set", Scope: config.ScopeHost}, filepath.Join(home, "config.env"),
 		config.PersistentFileSnapshot{Exists: true, Content: []byte("GIT_USER_NAME='Jane'\n")})
 	if plan != nil {
-		plan.close()
+		plan.Close()
 	}
 	message := config.Diagnose(home, err).Message("invalid configuration")
 	if !strings.Contains(message, "yards/alpha/config.env:1: GIT_USER_EMAIL") ||
@@ -564,11 +619,11 @@ func TestConfigProspectiveRejectsFailedDependencySnapshot(t *testing.T) {
 	// snapshot must refuse a symbolic link instead of discarding its error.
 	loaded := loadConfigCommandContext(t, root, environment, "default")
 	program := fixture.New(configExactOptions(environment, nil, nil))
-	plan, err := program.prepareConfigProspective(loaded,
-		configAuthoringRequest{scope: config.ScopeHost}, target,
+	plan, err := program.settingsService().PrepareProspective(loaded,
+		settings.Request{Scope: config.ScopeHost}, target,
 		config.PersistentFileSnapshot{Exists: true, Content: []byte("SSH_PORT=2390\n")})
 	if plan != nil {
-		plan.close()
+		plan.Close()
 	}
 	cause := errors.Unwrap(err)
 	if cause == nil || !strings.Contains(cause.Error(), "source is not a regular file") {
@@ -859,14 +914,14 @@ func TestConfigApplyAndRPCAuthoringIgnoreProfileOnlyAssignments(t *testing.T) {
 	writeConfigCommandFile(t, other, "YARD_DEVICES=fuse\n")
 	loaded := loadConfigCommandContext(t, root, environment, "default")
 	program := fixture.New(configExactOptions(environment, nil, &recordingConfigApplier{}))
-	targets, err := program.localConfigTargets(loaded, true)
+	targets, err := program.settingsService().LocalTargets(loaded, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(targets) < 2 || !slices.ContainsFunc(targets, func(target configTarget) bool { return len(target.Loaded.IgnoredAssignments()) == 1 }) {
+	if len(targets) < 2 || !slices.ContainsFunc(targets, func(target settings.Target) bool { return len(target.Loaded.IgnoredAssignments()) == 1 }) {
 		t.Fatalf("--all-local fixture lacks the target with an ignored assignment: %d", len(targets))
 	}
-	if _, err := program.prepareConfigApply(context.Background(), targets, nil); err != nil {
+	if _, err := program.settingsService().PrepareApply(context.Background(), targets, nil); err != nil {
 		t.Fatalf("--all-local apply refused an ignored assignment: %v", err)
 	}
 
@@ -959,15 +1014,18 @@ func TestConfigPreparationFailuresKeepTheirOwnDiagnostics(t *testing.T) {
 	var stderr bytes.Buffer
 	program := fixture.New(Options{Stdout: io.Discard, Stderr: &stderr})
 	definition, _ := program.manifest.Lookup("config")
+	command, _ := domain.ConfigCommandName("sample")
+	action, _ := domain.ConfigCommandName("stop")
+	setting, _ := domain.ConfigSettingName("ENVIRONMENT_PROFILES")
 	for _, test := range []struct {
 		err  error
 		want []string
 	}{
-		{resourceRefusal(domain.ConfigResourceIngressEnabled, "sample", "stop", "ENVIRONMENT_PROFILES"), []string{
+		{domain.NewConfigRefusal(domain.ConfigResourceIngressEnabled, command, action, setting), []string{
 			"prepare config: run sample stop before changing ENVIRONMENT_PROFILES; its public ingress or runtime is still enabled", "Next: run that resource shutdown"}},
 		{domain.ErrPlanStale, []string{"prepare config: operation plan is stale"}},
 		{context.Canceled, []string{"prepare config: context canceled"}},
-		{configUsage(domain.SettingRefusal(domain.ConfigSettingNumeric, "DEV_UID")), []string{"prepare config: DEV_UID must be numeric", "Next: set the named setting"}},
+		{settings.Usage(domain.SettingRefusal(domain.ConfigSettingNumeric, "DEV_UID")), []string{"prepare config: DEV_UID must be numeric", "Next: set the named setting"}},
 	} {
 		stderr.Reset()
 		program.reportPreparationError(definition, test.err)
@@ -1397,7 +1455,7 @@ func (executor syncUnreadableExecutor) Exec(_ context.Context, _, instance strin
 			token = "sha256:" + digest
 		}
 		if executor.yards[instance] == "hermes" && index == 0 {
-			token = configmaterial.TokenUnreadable
+			token = guestconfig.TokenUnreadable
 		}
 		files = append(files, map[string]string{"destination": destination, "token": token})
 	}
@@ -1434,7 +1492,7 @@ func TestConfigSyncApplyRefusesOnlyTheConsumerWithAnUnreadableFile(t *testing.T)
 		instance := candidate.Context.YardInstanceName
 		fake.Instances[candidate.Context.IncusProject+"/"+instance] = ports.InstanceInfo{Name: instance, Project: candidate.Context.IncusProject, Status: "Running"}
 		executor.yards[instance] = candidate.Context.YardName
-		materialization, _, _, err := materializationDesired(configTarget{Name: candidate.Context.YardName, Loaded: candidate}, true, candidate.ProspectiveFiles.ReadAsset)
+		materialization, _, _, err := settings.DesiredMaterialization(settings.Target{Name: candidate.Context.YardName, Loaded: candidate}, true, candidate.ProspectiveFiles.ReadAsset)
 		if err != nil {
 			t.Fatal(err)
 		}

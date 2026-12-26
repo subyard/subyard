@@ -11,6 +11,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/profiles"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -94,7 +95,7 @@ func (cli *CLI) serviceStageApplicability(ctx context.Context, activation string
 		return activationApplicability{}, err
 	}
 	result := activationApplicability{state: "inactive", target: yard}
-	if cli.serviceYardUninitialized(configTarget{Name: yard, Loaded: loaded}, instance) {
+	if cli.serviceYardUninitialized(settings.Target{Name: yard, Loaded: loaded}, instance) {
 		service := definition.InfrastructureService
 		pool, err := cli.serviceYardPool(service.ID, yard)
 		if err != nil {
@@ -118,7 +119,7 @@ func (cli *CLI) serviceStageApplicability(ctx context.Context, activation string
 // serviceYardUninitialized is the release decision for a service default yard,
 // made once per engine process like every other owner's. Outside release work
 // the instance decides.
-func (cli *CLI) serviceYardUninitialized(target configTarget, instance ports.InstanceInfo) bool {
+func (cli *CLI) serviceYardUninitialized(target settings.Target, instance ports.InstanceInfo) bool {
 	if cli.activation == nil {
 		return instanceUninitialized(target, instance)
 	}
@@ -389,7 +390,7 @@ func (cli *CLI) bindServiceUpdate(request releasetransition.ProcessRequest, reco
 // legacyTestYardName is the pre-v0.11 test-yard name. Release work never loads
 // it and its init refuses; the operator recreates it explicitly.
 const (
-	legacyTestYardName       = "e2e-yard"
+	legacyTestYardName       = settings.LegacyTestYard
 	legacyTestYardRecreation = "yard -Y e2e-yard teardown --reset-config, then yard service install test-vms"
 	legacyTestYardWarning    = legacyTestYardName + " requires recreation and is not updated; preserve other sessions' VMs; run " + legacyTestYardRecreation
 )

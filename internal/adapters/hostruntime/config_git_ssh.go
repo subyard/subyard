@@ -1,4 +1,4 @@
-package cli
+package hostruntime
 
 import (
 	"bufio"
@@ -19,7 +19,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/ports"
 	"golang.org/x/sys/unix"
+
+	"github.com/Subyard/Subyard/internal/resource"
 )
 
 // One configuration command shares one OpenSSH control master per SSH
@@ -57,26 +60,14 @@ const (
 	ConfigGitSSHWatchdogVerb = "_config-git-ssh-watchdog"
 )
 
-var (
-	// configGitSSHExitWait bounds the orderly exit of the masters before they
-	// are terminated.
-	configGitSSHExitWait = 5 * time.Second
-	// configGitSSHCloseTimeout bounds the wait for the watchdog itself.
-	configGitSSHCloseTimeout = 2 * configGitSSHTimeout
-	// configGitSSHWatchdogRegistered records that this executable dispatches
-	// ConfigGitSSHWatchdogVerb, so re-running it starts the watchdog.
-	configGitSSHWatchdogRegistered bool
-)
+// configGitSSHWatchdogRegistered records that this executable dispatches
+// ConfigGitSSHWatchdogVerb, so re-running it starts the watchdog.
+var configGitSSHWatchdogRegistered bool
 
 // RegisterConfigGitSSHWatchdog declares that this executable dispatches the
 // watchdog verb. Other programs linking this package keep shared SSH with only
 // the normal-close cleanup, instead of re-running themselves.
 func RegisterConfigGitSSHWatchdog() { configGitSSHWatchdogRegistered = true }
-
-// configGitSSHRemote is one effective Git URL and the remote program Git runs on it.
-type configGitSSHRemote struct {
-	url, program string
-}
 
 type configGitSSHSession struct {
 	directory string
@@ -85,6 +76,8 @@ type configGitSSHSession struct {
 	watchdog  *exec.Cmd
 	ssh       string
 	env       []string
+	exitWait  time.Duration
+	waitDelay time.Duration
 	done      chan struct{}
 	once      sync.Once
 	mu        sync.Mutex
@@ -95,46 +88,27 @@ type configGitSSHSession struct {
 	probed  map[string]bool
 }
 
-// shareConfigGitSSH starts the command-scoped SSH sharing for the effective
-// remotes when the operator has not chosen an SSH command or multiplexing of
-// their own. It returns an idempotent release that closes every master and
-// removes the private directory. Any failed probe keeps Git's previous
-// per-connection behavior.
-func (cli *CLI) shareConfigGitSSH(ctx context.Context, directory string, remotes []configGitSSHRemote) func() {
-	if cli.configGitSSH != nil {
-		return func() {}
-	}
-	session := cli.startConfigGitSSH(ctx, directory, remotes)
-	if session == nil {
-		return func() {}
-	}
-	cli.configGitSSH = session
-	return func() {
-		if cli.configGitSSH == session {
-			cli.configGitSSH = nil
-		}
-		session.close()
-	}
-}
-
-func (cli *CLI) startConfigGitSSH(ctx context.Context, directory string, remotes []configGitSSHRemote) *configGitSSHSession {
+// Share starts one OpenSSH control master per SSH endpoint of the remotes,
+// when the operator has not chosen an SSH command or multiplexing of their
+// own. Any failed probe returns nil and keeps Git's connection per command.
+func (git ConfigGit) Share(ctx context.Context, directory string, environment map[string]string, stderr io.Writer, remotes []ports.GitRemote) ports.GitConnection {
 	var endpoints []configGitSSHEndpoint
 	for _, remote := range remotes {
-		if endpoint, ok := configGitSSHEndpointFor(remote.url, remote.program); ok {
+		if endpoint, ok := configGitSSHEndpointFor(remote.URL, remote.Program); ok {
 			endpoints = append(endpoints, endpoint)
 		}
 	}
 	if len(endpoints) == 0 {
 		return nil
 	}
-	ssh := lookPathIn("ssh", cli.env["PATH"])
+	ssh := lookPathIn("ssh", environment["PATH"])
 	if ssh == "" || !configGitSSHSafePath(ssh) {
 		return nil
 	}
-	if cli.configGitSSHOverridden(ctx, directory) {
+	if git.sshOverridden(ctx, directory, environment) {
 		return nil
 	}
-	shared, keepAlive := cli.configGitSSHUnmultiplexed(ctx, ssh, endpoints)
+	shared, keepAlive := git.sshUnmultiplexed(ctx, ssh, environment, endpoints)
 	if !shared {
 		return nil
 	}
@@ -150,7 +124,7 @@ func (cli *CLI) startConfigGitSSH(ctx context.Context, directory string, remotes
 		command = append(command, "-o", "ServerAliveInterval="+configGitSSHAliveInterval)
 	}
 	session := &configGitSSHSession{directory: private, done: make(chan struct{}), command: strings.Join(command, " "),
-		ssh: ssh, env: environmentList(cli.env, nil), masters: map[string]int{}, probed: map[string]bool{}}
+		ssh: ssh, env: resource.EnvironmentList(environment), exitWait: git.exitWait(), waitDelay: git.waitDelay(), masters: map[string]int{}, probed: map[string]bool{}}
 	if !configGitSSHWatchdogRegistered {
 		close(session.done)
 		return session
@@ -161,12 +135,12 @@ func (cli *CLI) startConfigGitSSH(ctx context.Context, directory string, remotes
 		return nil
 	}
 	// /proc/self/exe remains this engine even if its installed file is replaced.
-	watchdog := exec.Command("/proc/self/exe", ConfigGitSSHWatchdogVerb, ssh, private, configGitSSHExitWait.String())
+	watchdog := exec.Command("/proc/self/exe", ConfigGitSSHWatchdogVerb, ssh, private, session.exitWait.String())
 	watchdog.Env = session.env
 	watchdog.Stdin = reader
 	watchdog.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if stderr, ok := cli.options.Stderr.(*os.File); ok {
-		watchdog.Stderr = stderr
+	if file, ok := stderr.(*os.File); ok {
+		watchdog.Stderr = file
 	}
 	err = watchdog.Start()
 	_ = reader.Close()
@@ -211,7 +185,7 @@ func (session *configGitSSHSession) record() {
 		ctx, cancel := context.WithTimeout(context.Background(), configGitSSHTimeout)
 		command := exec.CommandContext(ctx, session.ssh, "-F", "none", "-o", "ControlPath="+socket, "-O", "check", "subyard-config-git")
 		command.Env = session.env
-		command.WaitDelay = configGitWaitDelay
+		command.WaitDelay = session.waitDelay
 		output, _ := command.CombinedOutput()
 		cancel()
 		match := configGitSSHMasterPID.FindSubmatch(output)
@@ -262,7 +236,8 @@ func pinConfigGitSSHMaster(pid int, socket string) (int, bool) {
 	return 0, false
 }
 
-func (session *configGitSSHSession) close() {
+// Close stops every master and removes the private directory, once.
+func (session *configGitSSHSession) Close() {
 	session.once.Do(func() {
 		session.mu.Lock()
 		session.closed = true
@@ -271,12 +246,12 @@ func (session *configGitSSHSession) close() {
 			_ = session.release.Close()
 			select {
 			case <-session.done:
-			case <-time.After(configGitSSHCloseTimeout):
+			case <-time.After(2 * configGitSSHTimeout):
 				_ = session.watchdog.Process.Kill()
 				<-session.done
 			}
 		}
-		_ = configGitSSHStop(session.ssh, session.env, session.directory, session.masters, configGitSSHExitWait)
+		_ = configGitSSHStop(session.ssh, session.env, session.directory, session.masters, session.exitWait)
 	})
 }
 
@@ -435,7 +410,7 @@ func configGitSSHEndpointFor(remote, program string) (configGitSSHEndpoint, bool
 		if parsed.User != nil {
 			user = parsed.User.Username()
 		}
-	} else if configGitSCPStyle(remote) {
+	} else if ports.GitSCPStyle(remote) {
 		colon := strings.IndexByte(remote, ':')
 		host, path = remote[:colon], remote[colon+1:]
 		if at := strings.LastIndexByte(host, '@'); at >= 0 {
@@ -480,11 +455,11 @@ func configGitShellQuote(value string) string {
 	return quoted.String()
 }
 
-// configGitSSHOverridden reports an explicit operator SSH command or variant.
+// sshOverridden reports an explicit operator SSH command or variant.
 // Unknown results also leave Git's SSH selection untouched.
-func (cli *CLI) configGitSSHOverridden(ctx context.Context, directory string) bool {
+func (git ConfigGit) sshOverridden(ctx context.Context, directory string, environment map[string]string) bool {
 	for _, name := range []string{"GIT_SSH_COMMAND", "GIT_SSH", "GIT_SSH_VARIANT"} {
-		if cli.env[name] != "" {
+		if environment[name] != "" {
 			return true
 		}
 	}
@@ -494,10 +469,10 @@ func (cli *CLI) configGitSSHOverridden(ctx context.Context, directory string) bo
 	for _, key := range []string{"core.sshCommand", "ssh.variant"} {
 		ctx, cancel := context.WithTimeout(ctx, configGitSSHTimeout)
 		command := exec.CommandContext(ctx, "git", "-C", directory, "config", "--get", key)
-		command.Env = environmentList(cli.env, map[string]string{
+		command.Env = gitEnvironment(environment, map[string]string{
 			"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C",
 		})
-		command.WaitDelay = configGitWaitDelay
+		command.WaitDelay = git.waitDelay()
 		output, err := command.Output()
 		cancel()
 		var exit *exec.ExitError
@@ -512,7 +487,7 @@ func (cli *CLI) configGitSSHOverridden(ctx context.Context, directory string) bo
 	return false
 }
 
-// configGitSSHUnmultiplexed resolves the operator's OpenSSH configuration as
+// sshUnmultiplexed resolves the operator's OpenSSH configuration as
 // Git invokes each endpoint, including its remote command. A configured
 // master or control path is the operator's own multiplexing and keeps
 // precedence. Endpoints are grouped by the control socket OpenSSH derives for
@@ -523,17 +498,17 @@ func (cli *CLI) configGitSSHOverridden(ctx context.Context, directory string) bo
 // requested alias itself, may differ; it does not change the connection.
 //
 // keepAlive reports that every endpoint leaves ServerAliveInterval at 0.
-func (cli *CLI) configGitSSHUnmultiplexed(ctx context.Context, ssh string, endpoints []configGitSSHEndpoint) (shared, keepAlive bool) {
+func (git ConfigGit) sshUnmultiplexed(ctx context.Context, ssh string, environment map[string]string, endpoints []configGitSSHEndpoint) (shared, keepAlive bool) {
 	keepAlive = true
 	resolved := make(map[string][]byte, len(endpoints))
 	for _, endpoint := range endpoints {
-		output, err := cli.configGitSSHResolve(ctx, ssh, nil, endpoint)
+		output, err := git.sshResolve(ctx, ssh, environment, nil, endpoint)
 		unmultiplexed, alive := configGitSSHOutputUnmultiplexed(output)
 		if err != nil || !unmultiplexed {
 			return false, false
 		}
 		keepAlive = keepAlive && !alive
-		keyed, err := cli.configGitSSHResolve(ctx, ssh, []string{"-o", "ControlPath=" + configGitSSHProbePath}, endpoint)
+		keyed, err := git.sshResolve(ctx, ssh, environment, []string{"-o", "ControlPath=" + configGitSSHProbePath}, endpoint)
 		socket := configGitSSHOutputValue(keyed, "controlpath")
 		if err != nil || socket == "" {
 			return false, false
@@ -555,14 +530,14 @@ func (cli *CLI) configGitSSHUnmultiplexed(ctx context.Context, ssh string, endpo
 // configGitSSHProbePath only names the socket OpenSSH would derive; it is never created.
 const configGitSSHProbePath = "/subyard-config-git-probe/%C"
 
-func (cli *CLI) configGitSSHResolve(ctx context.Context, ssh string, options []string, endpoint configGitSSHEndpoint) ([]byte, error) {
+func (git ConfigGit) sshResolve(ctx context.Context, ssh string, environment map[string]string, options []string, endpoint configGitSSHEndpoint) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, configGitSSHTimeout)
 	defer cancel()
 	arguments := append(append(append([]string{"-G"}, options...), endpoint.destination...), endpoint.command)
 	command := exec.CommandContext(ctx, ssh, arguments...)
-	command.Env = environmentList(cli.env, nil)
+	command.Env = resource.EnvironmentList(environment)
 	command.Stderr = io.Discard
-	command.WaitDelay = configGitWaitDelay
+	command.WaitDelay = git.waitDelay()
 	return command.Output()
 }
 

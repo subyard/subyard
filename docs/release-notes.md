@@ -15,6 +15,16 @@
   Claude chat still has Full access then, each `yard orca up` and `yard orca restart` of Subyard 0.42.1
   restarts Orca again until you switch that chat to Ask.
 
+### Agent downloads
+
+- Installing OpenCode, ccusage or the Node of the `openclaw` profile no longer fails when the download
+  server has a short outage: the download is retried for up to two minutes.
+
+### Renaming the yard developer
+
+- `yard init` that continues a developer rename after a restart of the yard no longer fails now and then
+  with `telemetry identity service intent changed` or a similar message about Orca or GitHub.
+
 ### Root password from a desktop client
 
 - A client on the same computer can now run operations that need root, such as the first `yard init`,
