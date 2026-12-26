@@ -208,6 +208,8 @@ type callState struct {
 	// coldNative marks a release-activation operation of an installation that
 	// owns no native yard state; its Incus reads observe an absent server.
 	coldNative bool
+	// configGitDetached runs Git without the terminal: SSH asks there even without an askpass program.
+	configGitDetached bool
 
 	callResources
 }
@@ -230,8 +232,6 @@ type callResources struct {
 	ownerAdmissionMutex       *sync.Mutex
 	// configGitSSH shares one SSH connection across a configuration command.
 	configGitSSH *configGitSSHSession
-	// configGitDetached runs Git without the terminal: SSH asks there even without an askpass program.
-	configGitDetached bool
 }
 
 func (cli *CLI) rpcOperation(operationID string) *CLI {
