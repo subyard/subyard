@@ -106,6 +106,15 @@ func TestRefusalNamesAreAllValidOrAbsent(t *testing.T) {
 	}
 }
 
+func TestRefusalErrorRefusesAnUndeclaredCode(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("an undeclared host code was sent")
+		}
+	}()
+	RefusalError(CodeInternal, "m", ErrorData{Refusals: []Refusal{{Source: RefusalSourceHost, Code: "undeclared", Text: "t"}}})
+}
+
 func TestRefusalErrorBoundsTheGateAndDecodeAppliesTheSameBounds(t *testing.T) {
 	transaction := "tx\x1b[0m-a"
 	gate := &GateOutcome{Status: "migration-required", Code: "transition-required",
@@ -155,7 +164,7 @@ func TestBoundTextReplacesControlAndFormatCharacters(t *testing.T) {
 // owner's error sends the refusal without it.
 func TestRelayedErrorsLoseTheirRepairs(t *testing.T) {
 	// The code is one that only a newer owner knows.
-	own := RefusalError(CodePlanFailed, "refused", ErrorData{SchemaVersion: 1, Refusals: []Refusal{{Source: RefusalSourceHost, Code: "future-code", Text: "t",
+	own := refusalError(CodePlanFailed, "refused", ErrorData{SchemaVersion: 1, Refusals: []Refusal{{Source: RefusalSourceHost, Code: "future-code", Text: "t",
 		Action: &RefusalAction{Verb: "migrate", Command: "yard migrate"}, Repair: &Repair{Command: "migrate", Arguments: []string{}}}}})
 	if data, _ := DecodeErrorData(FaultOf(context.Background(), own)); data.Refusals[0].Repair == nil {
 		t.Fatal("an own refusal lost its repair")

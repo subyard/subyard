@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -81,6 +82,15 @@ type RefusalAction struct {
 // It returns the plain error when there is nothing typed to attach.
 func RefusalError(code ErrorCode, message string, data ErrorData) *Error {
 	data = data.Bounded()
+	for _, refusal := range data.Refusals {
+		if StrictErrorCodes && refusal.Source != RefusalSourceGate && !DeclaredRefusalCode(refusal.Source, refusal.Code) {
+			panic(fmt.Sprintf("undeclared local %s refusal code %q", refusal.Source, refusal.Code))
+		}
+	}
+	return refusalError(code, message, data)
+}
+
+func refusalError(code ErrorCode, message string, data ErrorData) *Error {
 	fault := &Error{Code: code, Message: message}
 	if len(data.Refusals) == 0 {
 		return fault
@@ -105,7 +115,7 @@ func (fault *Error) withoutPeerRepairs() *Error {
 	for index := range data.Refusals {
 		data.Refusals[index].Repair = nil
 	}
-	stripped := RefusalError(fault.Code, fault.Message, data)
+	stripped := refusalError(fault.Code, fault.Message, data.Bounded())
 	stripped.relayed = true
 	return stripped
 }

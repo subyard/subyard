@@ -22,10 +22,10 @@ import (
 
 // Refusal codes of a root authorization, under the refusal source host.
 const (
-	rootAuthorizationUnavailable    = "root-authorization-unavailable"
-	rootAuthorizationFailed         = "root-authorization-failed"
-	rootAuthorizationTimedOut       = "root-authorization-timed-out"
-	rootAuthorizationNotSessionWide = "root-authorization-not-session-wide"
+	rootAuthorizationUnavailable    = rpc.HostRefusalRootAuthorizationUnavailable
+	rootAuthorizationFailed         = rpc.HostRefusalRootAuthorizationFailed
+	rootAuthorizationTimedOut       = rpc.HostRefusalRootAuthorizationTimedOut
+	rootAuthorizationNotSessionWide = rpc.HostRefusalRootAuthorizationNotSessionWide
 )
 
 type rootAuthorizationError struct {

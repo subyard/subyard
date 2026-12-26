@@ -106,7 +106,7 @@ func newLoginRefusals(accessDenied bool) []rpc.Refusal {
 	if !accessDenied || !incusLoginPending() {
 		return nil
 	}
-	return []rpc.Refusal{{Source: rpc.RefusalSourceHost, Code: "incus-access-new-login", Text: newLoginText}}
+	return []rpc.Refusal{{Source: rpc.RefusalSourceHost, Code: rpc.HostRefusalIncusAccessNewLogin, Text: newLoginText}}
 }
 
 func hostRefusals(err error) []rpc.Refusal {

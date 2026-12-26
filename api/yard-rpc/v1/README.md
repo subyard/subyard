@@ -18,7 +18,7 @@ Protocol `version` is `1`. An absent operation ID defaults to the request ID.
 Responses may arrive out of request order: correlate by ID. A typed error has
 `code` and `message`; clients must not derive state by parsing that message.
 [`vocabulary.json`](vocabulary.json) owns the protocol version, methods, capabilities,
-error codes and event names. Errors in its `release-gate` group require owner repair.
+error codes, event names and refusal codes. Errors in its `release-gate` group require owner repair.
 
 ## Error refusals
 
@@ -33,7 +33,9 @@ refusals name only validated profile, setting, integration or yard-kind names,
 never a setting value, secret or path; `names` lists those names, at most 16, in the
 order of the text. `source-invalid` (source `config`) is a wrong value, an unknown name or
 another error in a configuration source: `names` holds its setting when one is known, and
-the owner's diagnostics give the file and line. A client handles an unknown code by its text. At most 32 refusals are sent; `omitted`
+the owner's diagnostics give the file and line. [`vocabulary.json`](vocabulary.json) lists the
+codes of the sources `config` and `host` under `refusalCodes`; those of `release-gate` are the
+error codes of that group. A client handles an unknown code by its text. At most 32 refusals are sent; `omitted`
 counts the rest. Texts are at most 512 bytes and contain no control or format
 characters. The owner leaves out a refusal outside these rules and marks the
 data `incomplete`, which also means the error had causes that are not typed
@@ -808,7 +810,8 @@ supported contract, records every entry it shipped with. Capabilities declare `s
 (`workspace` or `owner-services`), and `deprecated`: `null`, or the revision that
 deprecated the capability, set once and never changed. Deprecation does not
 remove support. Explicit `ident` values resolve generated identifier collisions
-and remain stable. New manifest sections are allowed; DTOs and their schemas
+and remain stable. An entry of `refusalCodes` lists codes of one source; codes added after
+its release get a new entry, such as `config-8`, with their own `since`. New manifest sections are allowed; DTOs and their schemas
 remain handwritten. A parameter added to a released method needs a capability
 added after that release, like a new method. A new capability prevents clients
 from calling the new method or using the new parameter on an older engine.
