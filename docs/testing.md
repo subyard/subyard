@@ -1121,6 +1121,31 @@ subyard-github run -- gh run list --workflow periodic-e2e.yml --branch BRANCH --
 subyard-github run -- gh run watch RUN_ID --exit-status
 ```
 
+##### Ledger of red runs
+
+`dev/ci/red-runs.py` records what each red Periodic E2E run on `master` found, so that a month of
+runs shows which checks find defects and which only make noise. It decides nothing about the checks.
+
+```sh
+python3 dev/ci/red-runs.py LEDGER.tsv --since 2026-01-01 --cache DIR
+```
+
+It adds a line for each failed check of the finished scheduled and dispatched runs, then prints per
+check the runs, failures and causes, and the lines without a cause. The ledger is a tab-separated
+file outside this repository. Edit `class`, `reason` and `fix` by hand; the script never changes an
+existing line, and lines that start with `#` are comments. The classes are:
+
+- `product`: a defect in what Subyard ships;
+- `test`: a defect in the check, its fixture or the runner setup;
+- `service`: an external service, upstream package or GitHub itself failed;
+- `unknown`: the log does not prove a cause; `reason` says what is missing;
+- `unclassified`: nobody has looked yet.
+
+An Intel retry counts for the run that started it, and a check that failed in several jobs of one
+run counts once. A failed check in a batch job has its own line. Cancelled runs are left out. A
+check that passed on Re-run stays in the ledger. `--cache` keeps the answers about finished runs,
+so a later call reads only the new ones.
+
 Agent compatibility regressions run locally with
 `go test ./internal/adapters/statusruntime` and `bash tests/codex-agent-provision.sh`.
 They use temporary rules, fake CLI programs and release metadata; they do not start VMs,
