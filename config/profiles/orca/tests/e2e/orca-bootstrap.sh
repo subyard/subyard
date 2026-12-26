@@ -359,15 +359,15 @@ ORCA_UNIT_CONSEQUENCE='Orca service restarts to apply its updated unit; Orca cli
 orca_main_pid() { guest_root systemctl show -p MainPID --value subyard-orca.service; }
 orca_unit_hash() { guest_root sha256sum /etc/systemd/system/subyard-orca.service; }
 
-# An approved update restarts a running Orca only to apply a changed unit, and says so.
-assert_update_restarted_orca_only_for_its_unit() { # old PID, old unit, update output...
-  local old_pid="$1" old_unit="$2"
-  shift 2
+# An approved update restarts a running Orca only to apply a changed unit, and its plan says so.
+assert_update_restarted_orca_only_for_its_unit() { # old PID, old unit, output of yard update --check
+  local old_pid="$1" old_unit="$2" plan="$3"
   if [ "$(orca_unit_hash)" = "$old_unit" ]; then
     [ "$(orca_main_pid)" = "$old_pid" ] || die 'the update restarted active Orca without a changed unit'
   else
     [ "$(orca_main_pid)" != "$old_pid" ] || die 'the update left Orca running its old unit'
-    grep -Fq "$ORCA_UNIT_CONSEQUENCE" "$@" || die 'the update did not disclose the Orca restart'
+    grep -Fq "$ORCA_UNIT_CONSEQUENCE" "$plan" \
+      || { sed -n '1,80p' "$plan" >&2; die 'the update plan did not disclose the Orca restart'; }
   fi
 }
 
@@ -477,6 +477,8 @@ EOF_SECONDARY_HANDLER
   stage 'seeding a representative cache before candidate activation'
   seed_handler_cache
   stage "updating the $mode predecessor to candidate $target_version"
+  YARD_RELEASE_BASE_URL="file://$STATE/release" yard update --version "$target_version" --check \
+    >"$STATE/handler-candidate-check.out" 2>&1 || :
   YARD_RELEASE_BASE_URL="file://$STATE/release" \
     yard update --version "$target_version" --yes >"$STATE/handler-candidate-update.out" \
       2>"$STATE/handler-candidate-update.err" || {
@@ -494,8 +496,7 @@ EOF_SECONDARY_HANDLER
     || die 'candidate activation did not enable periodic discovery'
   guest_root systemctl is-active --quiet subyard-orca-discovery.timer \
     || die 'candidate activation did not schedule periodic discovery'
-  assert_update_restarted_orca_only_for_its_unit "$primary_pid" "$primary_unit" \
-    "$STATE/handler-candidate-update.out" "$STATE/handler-candidate-update.err"
+  assert_update_restarted_orca_only_for_its_unit "$primary_pid" "$primary_unit" "$STATE/handler-candidate-check.out"
   PROJECT="$primary_project-secondary"
   INSTANCE="$primary_instance-secondary"
   secondary_helper_after="$(orca_registration_hash)"
@@ -1527,6 +1528,8 @@ EOF
   stage "updating published Subyard $UPGRADE_FROM through the public update command"
   upgrade_orca_pid="$(orca_main_pid)"
   upgrade_orca_unit="$(orca_unit_hash)"
+  YARD_RELEASE_BASE_URL="file://$STATE/release" yard update --version "$release_version" --check \
+    >"$STATE/upgrade-check.out" 2>&1 || :
   YARD_RELEASE_BASE_URL="file://$STATE/release" yard update --version "$release_version" --yes \
     >"$STATE/upgrade.out" 2>"$STATE/upgrade.err" \
     || {
@@ -1559,8 +1562,7 @@ PY_UPGRADE_ERROR
   release_ready upgraded || { print_release_state upgraded; die 'upgraded release is not ready'; }
   [ "$(guest_root loginctl show-user dev --property=Linger --value)" = yes ] \
     || die 'lingering is not enabled on the running yard after the upgrade'
-  assert_update_restarted_orca_only_for_its_unit "$upgrade_orca_pid" "$upgrade_orca_unit" \
-    "$STATE/upgrade.out" "$STATE/upgrade.err"
+  assert_update_restarted_orca_only_for_its_unit "$upgrade_orca_pid" "$upgrade_orca_unit" "$STATE/upgrade-check.out"
   yard config status --all-local >"$STATE/upgrade-config.out" 2>"$STATE/upgrade-config.err" \
     || die 'upgrade left materialized config drift in a local yard'
   rg -Fxq 'yard secondary materialized-config: converged' "$STATE/upgrade-config.out" \
