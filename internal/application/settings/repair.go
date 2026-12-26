@@ -28,15 +28,27 @@ type RepairRequest struct {
 // Choice is one explicit desired value.
 type Choice struct{ Name, Value string }
 
-// RepairRefusal is a complete refusal of a source repair. Usage marks an
-// invalid invocation; Next carries the cause that has next steps, if any.
+// Command is the command that asks for this repair.
+func (request RepairRequest) Command() string {
+	if request.Selection {
+		return "config reduce-selection"
+	}
+	return "config repair-alias"
+}
+
+// RepairRefusal is the complete text of a fixed refusal of a source repair.
+// Usage marks an invalid invocation. Every other error of a repair keeps its
+// type and names no command: the caller renders it after the command.
 type RepairRefusal struct {
 	Text  string
 	Usage bool
-	Next  error
 }
 
 func (refusal RepairRefusal) Error() string { return refusal.Text }
+
+// InvalidSource refuses sources that do not form a valid configuration; its
+// cause has next steps.
+type InvalidSource struct{ ProspectiveError }
 
 // SourceRepair is one assessed rewrite of a local source, bound to the
 // installed release history it must not touch.
@@ -46,7 +58,6 @@ type SourceRepair struct {
 	Consequence string
 
 	service            *Service
-	label              string
 	runtime            hosts.SourceInspector
 	runtimeRoot        string
 	configDir, tooling string
@@ -66,18 +77,15 @@ func (repair *SourceRepair) Close() {
 }
 
 // PlanSourceRepair assesses a repair without the ordinary load, which the
-// current sources may not pass. Its refusals carry their complete text.
+// current sources may not pass.
 func (service *Service) PlanSourceRepair(ctx context.Context, yard string, request RepairRequest) (_ *SourceRepair, err error) {
-	label := "config repair-alias"
-	if request.Selection {
-		label = "config reduce-selection"
-	}
+	label := request.Command()
 	if !domain.SafeName(yard) {
 		return nil, RepairRefusal{Text: label + " requires a plain local yard name", Usage: true}
 	}
 	values := service.SourceEnvironment()
 	runtime := service.OpenInspector()
-	repair := &SourceRepair{service: service, runtime: runtime, label: label}
+	repair := &SourceRepair{service: service, runtime: runtime}
 	defer func() {
 		if err != nil {
 			repair.Close()
@@ -94,7 +102,7 @@ func (service *Service) PlanSourceRepair(ctx context.Context, yard string, reque
 	}
 	shipped, toolingBinding, err := runtime.InspectSourceTooling(ctx, runtimeRoot, service.RepositoryRoot)
 	if err != nil {
-		return nil, RepairRefusal{Text: label + ": " + err.Error()}
+		return nil, err
 	}
 	if selected := values["SUBYARD_CONFIG_DIR"]; selected != "" && filepath.Clean(selected) != shipped {
 		return nil, RepairRefusal{Text: label + " requires the sealed executing candidate's shipped configuration assets", Usage: true}
@@ -120,7 +128,7 @@ func (service *Service) PlanSourceRepair(ctx context.Context, yard string, reque
 		content, err = service.AliasContent(path, baseline.Content, request)
 	}
 	if err != nil {
-		return nil, RepairRefusal{Text: label + ": " + (ProspectiveError{configHome, err}).Error(), Next: ProspectiveError{configHome, err}}
+		return nil, InvalidSource{ProspectiveError{configHome, err}}
 	}
 	file, err := os.CreateTemp("/tmp", "subyard-alias-repair-*") //nolint:forbidigo // scratch draft, never published
 	if err != nil {
@@ -140,7 +148,7 @@ func (service *Service) PlanSourceRepair(ctx context.Context, yard string, reque
 		loaded, err = config.Load(config.LoadOptions{RepositoryRoot: service.RepositoryRoot, OperatorHome: values["SUBYARD_OPERATOR_HOME"], YardName: yard, Environment: values, FileOverrides: map[string]string{path: draft}})
 	}
 	if err != nil {
-		return nil, RepairRefusal{Text: label + ": " + (ProspectiveError{configHome, err}).Error(), Next: ProspectiveError{configHome, err}}
+		return nil, InvalidSource{ProspectiveError{configHome, err}}
 	}
 	if loaded.Context.AccessKind != domain.AccessLocal {
 		return nil, RepairRefusal{Text: label + " must run on the local source owner", Usage: true}
@@ -155,12 +163,12 @@ func (service *Service) PlanSourceRepair(ctx context.Context, yard string, reque
 	}
 	prospective, err := service.PrepareProspective(loaded, Request{Action: action, Scope: request.Scope, Name: request.Choices[0].Name}, path, config.PersistentFileSnapshot{Exists: true, Content: content})
 	if err != nil {
-		return nil, RepairRefusal{Text: label + ": " + err.Error()}
+		return nil, err
 	}
 	repair.prospective = prospective
 	before, err := service.InspectAdmission(ctx, runtime)
 	if err != nil {
-		return nil, RepairRefusal{Text: label + ": " + err.Error()}
+		return nil, err
 	}
 	if request.Selection && (before.Metadata.Journal == nil || before.Metadata.Journal.Checkpoint != releasetransition.JournalReconciling) {
 		return nil, RepairRefusal{Text: "selection source repair requires an interrupted activation-only transaction"}
@@ -183,14 +191,14 @@ func (service *Service) PlanSourceRepair(ctx context.Context, yard string, reque
 func (repair *SourceRepair) Apply(ctx context.Context) error {
 	releaseOwner, err := repair.owner(ctx)
 	if err != nil {
-		return fmt.Errorf("%s: %w", repair.label, err)
+		return err
 	}
 	defer releaseOwner()
 	home := repair.home
 	store, _ := releasetransition.NewPOSIXV2Store(home)
 	unlock, err := store.Lock()
 	if err != nil {
-		return errors.New(repair.label + ": protected release lock is unavailable")
+		return errors.New("protected release lock is unavailable")
 	}
 	defer unlock()
 	guard := func() error {
@@ -227,10 +235,7 @@ func (repair *SourceRepair) Apply(ctx context.Context) error {
 	if errors.Is(err, config.ErrPersistentTargetStale) {
 		err = domain.ErrPlanStale
 	}
-	if err != nil {
-		return fmt.Errorf("%s: %w", repair.label, err)
-	}
-	return nil
+	return err
 }
 
 // SourceEnvironment is the command environment without settings, so that a load

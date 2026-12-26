@@ -194,15 +194,18 @@ func (cli *CLI) runConfigValidate(yard string, arguments []string) int {
 func (cli *CLI) runConfigSourceRepair(ctx context.Context, yard string, request configSourceRepairRequest, assumeYes bool) int {
 	repair, err := cli.settingsService().PlanSourceRepair(ctx, yard, request.RepairRequest)
 	if err != nil {
-		cli.errorf("%v", err)
 		var refusal settings.RepairRefusal
 		if errors.As(err, &refusal) {
-			if refusal.Next != nil {
-				cli.reportConfigNext(refusal.Next)
-			}
+			cli.errorf("%s", refusal.Text)
 			if refusal.Usage {
 				return 2
 			}
+			return 1
+		}
+		cli.errorf("%s: %v", request.Command(), err)
+		var invalid settings.InvalidSource
+		if errors.As(err, &invalid) {
+			cli.reportConfigNext(invalid.ProspectiveError)
 		}
 		return 1
 	}
@@ -221,7 +224,7 @@ func (cli *CLI) runConfigSourceRepair(ctx context.Context, yard string, request 
 		return 1
 	}
 	if err := repair.Apply(ctx); err != nil {
-		cli.errorf("%v", err)
+		cli.errorf("%s: %v", request.Command(), err)
 		return 1
 	}
 	if request.Selection {

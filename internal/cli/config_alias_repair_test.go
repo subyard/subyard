@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
@@ -90,6 +92,61 @@ func TestQueuedSourceRepairCannotRecreateRetiredConfiguration(t *testing.T) {
 	}
 	if _, err := os.Lstat(configHome); !os.IsNotExist(err) {
 		t.Fatal("queued source repair recreated configuration or migration lock state")
+	}
+}
+
+// refusingSourcePorts supply an inspector that refuses the installed release
+// with an owner-local cause at path.
+type refusingSourcePorts struct {
+	NativePorts
+	path string
+}
+
+func (native refusingSourcePorts) SourceInspector(string, io.Writer) hosts.SourceInspector {
+	return refusingSourceInspector{path: native.path}
+}
+
+type refusingSourceInspector struct {
+	hosts.SourceInspector
+	path string
+}
+
+func (inspector refusingSourceInspector) InspectSourceTooling(context.Context, string, string) (string, string, error) {
+	return "", "", config.OwnerMetadataError(inspector.path, "installation inventory", "invalid record", "", nil)
+}
+
+func (refusingSourceInspector) Close() error { return nil }
+
+// An owner-local refusal prints its local diagnostic after the command label,
+// whether the repair refuses while it plans or after consent.
+func TestSourceRepairLabelsOwnerLocalRefusals(t *testing.T) {
+	for _, stage := range []string{"plan", "consent"} {
+		t.Run(stage, func(t *testing.T) {
+			cliFixture := newFixture(t, withCheckoutConfig(), withWorkingDir(""))
+			home, configHome, environment := cliFixture.Home, cliFixture.ConfigHome, cliFixture.Environment
+			runtimeRoot := aliasRepairRuntimeFixture(t, home)
+			root := sourceAdmissionToolingFixture(t, runtimeRoot)
+			environment = append(environment, "YARD_RUNTIME_ROOT="+runtimeRoot, "SUBYARD_CONFIG_DIR="+filepath.Join(root, "config"))
+			testkit.WriteFile(t, filepath.Join(configHome, "config.env"), []byte("AGENTS=claude\nCODING_TOOL_INTEGRATIONS=codex\n"), 0o600)
+			var stderr bytes.Buffer
+			options := Options{RepositoryRoot: root, Environment: environment, Stderr: &stderr,
+				Arguments: []string{"config", "repair-alias", "CODING_TOOL_INTEGRATIONS", "codex", "--scope", "host", "--local"}}
+			want := "yard: config repair-alias: "
+			if stage == "plan" {
+				options.Native = refusingSourcePorts{defaultNativePorts, configHome}
+			} else {
+				want += "operation plan is stale: "
+				options.Prompt = &callbackPrompt{callback: func() {
+					if err := os.Chmod(configHome, 0o750); err != nil {
+						t.Error(err)
+					}
+				}}
+			}
+			if code := runAliasRepairFixture(t, options); code != 1 || !strings.HasPrefix(stderr.String(), want) ||
+				!strings.Contains(stderr.String(), "source="+config.QuoteMetadataPath(configHome)) {
+				t.Fatalf("refusal = %d %q, want the local diagnostic after %q", code, stderr.String(), want)
+			}
+		})
 	}
 }
 
