@@ -176,6 +176,12 @@
   command that changes something, such as `yard emu revoke`. `yard emu status` and agents inside a yard
   are not affected. Ctrl-C stops the wait.
 
+### Node 24 in the subyard-dev profile
+
+- The `subyard-dev` profile now installs Node.js 24 with npm from nodejs.org instead of the distribution's
+  older Node. Run `yard provision subyard-dev` to get it in an existing yard. The distribution's package stays
+  installed, and a Node 24 or newer in `/usr/local` that another profile installed is kept.
+
 ### Telemetry of emulator and test-VM leases
 
 - On a busy machine, telemetry no longer loses which agent run used an emulator or test-VM lease.
