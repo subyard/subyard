@@ -298,7 +298,7 @@ func TestConfigSyncAnnouncesSharedProfiles(t *testing.T) {
 	peer.run(0, "-Y", "named", "config", "sync", "pull", "--yes")
 	selected(false)
 	text := peer.stdout.String()
-	if !strings.Contains(text, "no longer selected profiles in yard default: sample\n") || !strings.Contains(text, "  yard init: yard init\n") || strings.Contains(text, "-Y named init") {
+	if !strings.Contains(text, "no longer selected profiles in yard default: sample\n") || !strings.Contains(text, "  yard init: yard -Y default init\n") || strings.Contains(text, "yard init: yard -Y named init") {
 		t.Fatalf("pull for another yard does not announce the affected one:\n%s", text)
 	}
 }

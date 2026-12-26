@@ -161,6 +161,17 @@ func (plan Plan) OperationSteps(approved Plan) []domain.OperationStep {
 	return steps
 }
 
+// PresentConfig loads a yard as it is configured now, with the environment and
+// loader of CandidateConfigs, so that the two differ only by this plan.
+func (plan Plan) PresentConfig(yard string) (config.Loaded, error) {
+	catalog, err := config.LoadCatalog(plan.options.RepositoryRoot)
+	if err != nil {
+		return config.Loaded{}, err
+	}
+	return config.Load(config.LoadOptions{Catalog: &catalog, RepositoryRoot: plan.options.RepositoryRoot, OperatorHome: plan.options.OperatorHome,
+		YardName: yard, Environment: candidateEnvironment(plan.options.Environment, plan.options.ConfigHome, catalog)})
+}
+
 // CandidateConfigs reuses the native validation layers so downstream consumers
 // can bind their desired inputs before those settings are published.
 func (plan Plan) CandidateConfigs() ([]config.Loaded, error) {

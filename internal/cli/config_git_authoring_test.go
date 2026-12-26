@@ -118,7 +118,7 @@ func TestConfigGitAuthoringSharedDevSudoWithdrawal(t *testing.T) {
 			peer.run(0, "config", "sync", "pull", "--yes")
 			peer.assertSetting("DEV_SUDO", "prompt") // The withdrawn override falls back to the default.
 			output := peer.stdout.String()
-			if !strings.Contains(output, "\n  yard init: yard init\n") || strings.Contains(output, "\n  config apply:") {
+			if !strings.Contains(output, "\n  yard init: yard -Y default init\n") || strings.Contains(output, "\n  config apply:") {
 				t.Fatalf("peer pull should report yard init as its follow-up:\n%s", output)
 			}
 		})
@@ -154,7 +154,7 @@ func TestConfigSyncSharedDevSudoCacheReplacement(t *testing.T) {
 			}
 			peer.assertSetting("DEV_SUDO", "prompt")
 			output := peer.stdout.String()
-			if !strings.Contains(output, "\n  yard init: yard init\n") ||
+			if !strings.Contains(output, "\n  yard init: yard -Y default init\n") ||
 				!strings.Contains(output, "\n  next command: effective automatically\n") || strings.Contains(output, "\n  config apply:") {
 				t.Fatalf("peer should report scalar follow-ups after %s:\n%s", action, output)
 			}

@@ -1740,7 +1740,16 @@ generation and recovery state. `--offline` uses cached refs. A fetch/auth failur
 available local diagnostics and exits non-zero. Automation is manual.
 
 `sync pull` permits only a clean fast-forward of the exact upstream, validates the candidate before
-one confirmation, then refreshes the Git cache transactionally. `sync push` transports already
+one confirmation, then refreshes the Git cache transactionally. Its plan lists the received commits and
+settings and has one line for each local yard: whether its agent config files are refreshed, which
+newly selected profiles are not installed yet, whether the shared settings renamed it, or that nothing
+changes. When a yard needs `yard init`, the plan names the changed settings; the pull does not run it.
+A setting that a local value overrides needs no init. Without `--apply` the pull does not refresh the
+files in the yards. A stopped yard is not refreshed either, and starting it does not write them: run
+`yard -Y NAME start`, then `yard -Y NAME config apply`. If one yard fails, the others are still
+refreshed and the received settings stay; retry with `yard config apply --all-local`.
+
+`sync push` transports already
 committed checkout changes to the exact upstream without force; it never exports local overrides
 or creates a commit. Its optional `-m`/`--message` argument remains accepted for compatibility.
 Use typed writers with `--git` to create and push a setting change. A commit that Subyard writes ends

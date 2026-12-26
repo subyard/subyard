@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-config-sync-pull-apply",
+  "operationId": "operation-config-sync-pull-apply",
+  "method": "operation.plan",
+  "params": {
+    "command": "config",
+    "arguments": [
+      "sync",
+      "pull",
+      "--apply"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

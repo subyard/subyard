@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
@@ -20,16 +19,15 @@ const (
 	maxReceivedValue = 96
 )
 
-// configReceivedSteps shows the commits that an edit receives first and the
+// configReceivedSteps shows the commits that a pull or an edit receives and the
 // settings that they change on this host, described as host.sync.history does.
-func (cli *CLI) configReceivedSteps(ctx context.Context, loaded config.Loaded, native *settings.PreparedPush, requests []settings.Request) ([]domain.OperationStep, error) {
-	hostID := native.Preview.HostID
-	commits, change, err := ownerapi.Service{Loaded: loaded}.SyncIncoming(ctx, native.Repository.Checkout,
-		configsync.HistoryState{Head: native.ExpectedHead, Upstream: native.ExpectedRemote}, hostID, maxReceivedCommits)
+func (cli *CLI) configReceivedSteps(ctx context.Context, loaded config.Loaded, received settings.Received, requests []settings.Request) ([]domain.OperationStep, error) {
+	commits, change, err := ownerapi.Service{Loaded: loaded}.SyncIncoming(ctx, received.Checkout,
+		configsync.HistoryState{Head: received.Head, Upstream: received.Upstream}, received.HostID, maxReceivedCommits)
 	if err != nil {
 		return nil, fmt.Errorf("read the received commits: %w", err)
 	}
-	if change.SettingsOmitted != 0 {
+	if change.SettingsOmitted != 0 && !received.Partial {
 		return nil, fmt.Errorf("the received settings cannot be listed completely; run %s config sync pull, then save again", cli.options.Program)
 	}
 	var steps []domain.OperationStep
@@ -39,11 +37,12 @@ func (cli *CLI) configReceivedSteps(ctx context.Context, loaded config.Loaded, n
 			text += " of host " + commit.WriterHostID
 		}
 		steps = append(steps, settings.SyncStep(fmt.Sprintf("receive.%d", index), "commit "+commit.ID, "not received", "received",
-			configStepText(text+": "+commit.Subject, domain.MaxOperationStepTextBytes), true))
+			settings.StepText(text+": "+commit.Subject, domain.MaxOperationStepTextBytes), true))
 	}
-	if rest := native.Received - len(commits); rest > 0 {
+	if rest := received.Commits - len(commits); rest > 0 {
 		steps = append(steps, settings.SyncStep("receive.more", "older upstream commits", "not received", "received", fmt.Sprintf("receive %d more commits", rest), true))
 	}
+	service := cli.settingsService()
 	for index, setting := range change.Settings {
 		scope, level := config.SettingScope(setting.Scope), loaded
 		place := setting.Name + " in " + setting.Scope + " settings"
@@ -75,11 +74,15 @@ func (cli *CLI) configReceivedSteps(ctx context.Context, loaded config.Loaded, n
 				desired = "your value"
 			}
 			steps = append(steps, settings.SyncStep(id, target+", received as "+after, before, desired,
-				configStepText(fmt.Sprintf("replace the received change of %s (%s -> %s) with yours: %s", place, before, after, desired), domain.MaxOperationStepTextBytes), !kept))
+				settings.StepText(fmt.Sprintf("replace the received change of %s (%s -> %s) with yours: %s", place, before, after, desired), domain.MaxOperationStepTextBytes), !kept))
 			continue
 		}
-		steps = append(steps, settings.SyncStep(id, target, before, after, cli.settingsService().WithEffect(
-			configStepText(fmt.Sprintf("receive %s: %s -> %s", place, before, after), domain.MaxOperationStepTextBytes), level, []settings.Request{{Name: setting.Name, Scope: scope}}), true))
+		steps = append(steps, settings.SyncStep(id, target, before, after, service.WithEffect(
+			settings.StepText(fmt.Sprintf("receive %s: %s -> %s", place, before, after), domain.MaxOperationStepTextBytes), level, []settings.Request{{Name: setting.Name, Scope: scope}}), true))
+	}
+	if change.SettingsOmitted != 0 {
+		steps = append(steps, settings.SyncStep("received-setting.more", fmt.Sprintf("%d more received settings, not listed", change.SettingsOmitted), "not received", "received",
+			fmt.Sprintf("receive %d more settings that are not listed", change.SettingsOmitted), true))
 	}
 	return steps, nil
 }
@@ -105,14 +108,7 @@ func configReceivedValue(value *string, hidden string) string {
 		return hidden
 	}
 	if len(*value) > maxReceivedValue {
-		return strconv.Quote(configStepText(*value, maxReceivedValue)) + "..."
+		return strconv.Quote(settings.StepText(*value, maxReceivedValue)) + "..."
 	}
 	return strconv.Quote(*value)
-}
-
-func configStepText(text string, limit int) string {
-	if len(text) > limit {
-		text = strings.ToValidUTF8(text[:limit], "")
-	}
-	return strings.TrimSpace(text)
 }

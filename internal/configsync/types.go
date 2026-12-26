@@ -2,6 +2,7 @@ package configsync
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/Subyard/Subyard/internal/config"
 )
@@ -122,4 +123,10 @@ type candidateFile struct {
 	Digest       string
 	Mode         uint32
 	Applications []config.SettingApplication
+}
+
+// PendingRenames are the yards that the source renamed and this host still
+// keeps under their old names, with the rename of this plan.
+func (plan Plan) PendingRenames() []YardSourceRename {
+	return slices.Clone(plan.options.pendingRenames)
 }
