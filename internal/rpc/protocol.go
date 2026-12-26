@@ -283,6 +283,9 @@ var contextCanceled = errors.New("operation cancelled")
 // protected-input stream carries any.
 func (codec *Codec) Read(buffer []byte) (int, error) { return codec.reader.Read(buffer) }
 
+// WriteRaw writes bytes that are no frame, as a protected link.
+func (codec *Codec) WriteRaw(value []byte) error { return writeAll(codec.writer, value) }
+
 // ReadStreamRequest reads the one request the protected-input stream expects
 // next. Its errors never repeat input, which may be a misplaced value.
 func (codec *Codec) ReadStreamRequest(method string) (Request, error) {

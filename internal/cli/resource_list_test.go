@@ -40,7 +40,7 @@ func resourceListFixture(t *testing.T) (*cliFixture, *rpcHandler, *testkit.Incus
 	up := "ACTION=\"up up yard-change reversible\"\n"
 	for name, records := range map[string]string{
 		"machine": up + "PLAN_VERBS=\"up sync down\"\nYARD_KINDS=container\nCLIENT=\"ssh-machine 32\"\nREADINESS=v1\n",
-		"server":  up + proxy("server", "loopback-or-tailscale") + "CLIENT=pairing-link\n",
+		"server":  up + "ACTION=\"link link external-change reversible\"\nPLAN_VERBS=\"down up link\"\n" + proxy("server", "loopback-or-tailscale") + "CLIENT=\"pairing-link link\"\n",
 		"boot":    "ACTION=\"up up bootstrap-change recreatable\"\n" + proxy("boot", "tailscale-only") + "BOOTSTRAP=profile\nCLIENT=pairing-link\n",
 		"plain":   up,
 		"network": up + "YARD_KINDS=vm\n",
@@ -208,7 +208,12 @@ func TestResourceListClientData(t *testing.T) {
 			}
 		}
 	}
-	if _, byName := listedResources(t, handler); byName["plain"].Client != nil {
+	_, byName := listedResources(t, handler)
+	// The link verb is named for the protected stream and never plannable here.
+	if byName["server"].Client.Verb != "link" || slices.Contains(byName["server"].Plannable, "link") || byName["boot"].Client.Verb != "" {
+		t.Errorf("link verb: %+v", byName["server"])
+	}
+	if byName["plain"].Client != nil {
 		t.Error("a resource without a client contract has client data")
 	}
 }
@@ -246,7 +251,7 @@ func TestShippedResourcesFitTheListSchema(t *testing.T) {
 		entry := ownerapi.Resource{Profile: definition.Profile, Name: definition.Name, Command: definition.Command, Title: definition.Title,
 			BringUp: definition.BringUp, Shutdown: definition.Shutdown, Plannable: append([]string{}, definition.PlanVerbs...)}
 		if definition.Client != nil {
-			entry.Client = &ownerapi.ResourceClientData{Kind: definition.Client.Kind, Name: strings.Repeat("n", definition.Client.NameLimit)}
+			entry.Client = &ownerapi.ResourceClientData{Kind: definition.Client.Kind, Name: strings.Repeat("n", definition.Client.NameLimit), Verb: definition.Client.Verb}
 		}
 		list.Resources = append(list.Resources, entry)
 	}

@@ -59,6 +59,8 @@ func (runtime *Runtime) ConsumerCredentialID(ctx context.Context, consumer, zone
 type SetupCredentialOptions struct {
 	Consumer, Zone, Label, Source string
 	Settings                      map[string]any
+	// Input reads a new credential from the runtime's standard input instead of Source.
+	Input bool
 }
 
 func (runtime *Runtime) PrepareSetupCredential(ctx context.Context, options SetupCredentialOptions) (Prepared, error) {
@@ -109,7 +111,12 @@ func (runtime *Runtime) PrepareSetupCredential(ctx context.Context, options Setu
 		expectedRevision = head.RevisionID
 	}
 	var before os.FileInfo
-	if expected == "" {
+	add := addOptions{label: options.Label, kind: "file", zone: options.Zone, consumer: options.Consumer}
+	if options.Input {
+		if expected != "" || source != "" {
+			return Prepared{}, errors.New("standard input carries only a new credential")
+		}
+	} else if expected == "" {
 		if source == "" {
 			return Prepared{}, errors.New("credential file path is required")
 		}
@@ -132,7 +139,13 @@ func (runtime *Runtime) PrepareSetupCredential(ctx context.Context, options Setu
 			"materialize the profile credential on this owner host only",
 		}
 	}
-	return runtime.mutation("keys.import", true, consequences, func(ctx context.Context) error {
+	if options.Input {
+		consequences = []string{
+			"read the credential only after confirmation and store it in the encrypted profile credential ledger",
+			"materialize the profile credential on this owner host only",
+		}
+	}
+	prepared := runtime.mutation("keys.import", true, consequences, func(ctx context.Context) error {
 		if err := runtime.requireInitialized(); err != nil {
 			return err
 		}
@@ -165,7 +178,26 @@ func (runtime *Runtime) PrepareSetupCredential(ctx context.Context, options Setu
 					return fmt.Errorf("%w: profile credential revision changed; rerun init", domain.ErrPlanStale)
 				}
 			}
-			if current == "" {
+			if current == "" && options.Input {
+				payload, err := runtime.capturePayload("")
+				defer func() { clear(payload) }()
+				if err != nil {
+					return err
+				}
+				if err := errors.Join(runtime.validateConsumerPayload(options.Consumer, payload), runtime.rejectProductionPayload(payload)); err != nil {
+					return fmt.Errorf("%w: %w", domain.ErrValueRejected, err)
+				}
+				if options.Settings != nil {
+					defer clear(payload) // A complete connection comes back as the same slice.
+					payload, _, err = runtime.withSetupSettings(options.Consumer, options.Settings, payload)
+					if err != nil {
+						return fmt.Errorf("%w: %w", domain.ErrValueRejected, err)
+					}
+				}
+				if current, err = runtime.add(ctx, add, payload); err != nil {
+					return err
+				}
+			} else if current == "" {
 				// Pin the approved inode before tightening permissions or reading it.
 				fd, err := syscall.Open(source, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 				if err != nil {
@@ -204,7 +236,7 @@ func (runtime *Runtime) PrepareSetupCredential(ctx context.Context, options Setu
 						return err
 					}
 				}
-				current, err = runtime.add(ctx, addOptions{label: options.Label, kind: "file", zone: options.Zone, consumer: options.Consumer}, payload)
+				current, err = runtime.add(ctx, add, payload)
 				if err != nil {
 					return err
 				}
@@ -257,7 +289,18 @@ func (runtime *Runtime) PrepareSetupCredential(ctx context.Context, options Setu
 			}
 			return runtime.materializeCredential(ctx, scope, current, false)
 		})
-	}), nil
+	})
+	if !options.Input {
+		return prepared, nil
+	}
+	scope, spec, err := runtime.addSpec(add)
+	if err != nil {
+		return Prepared{}, err
+	}
+	add.readers = spec.Readers
+	return prepared.withPlan("new credential/consumer/"+options.Consumer+"/zone/"+options.Zone, "captured recipient and consumer metadata; protected value unread",
+		"publish one signed revision and materialize it on this owner host", "validate the materialized consumer connection",
+		[]any{options.Label, options.Settings, spec.Readers}).withReaders(scope, spec), nil
 }
 
 func (runtime *Runtime) withSetupSettings(consumer string, settings map[string]any, payload []byte) ([]byte, bool, error) {

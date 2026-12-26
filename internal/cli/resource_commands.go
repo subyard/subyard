@@ -347,6 +347,7 @@ type resourceApplyRunner struct {
 	exact         *resourceExecution
 	verify        *resourceExecution
 	skipHandler   bool
+	output        *protectedOutput // takes the link of a protected stream
 }
 
 func (runner *resourceApplyRunner) action() resources.Action {
@@ -431,6 +432,11 @@ func (runner *resourceApplyRunner) Run(
 			}
 			defer release()
 			call.OwnerLock = owner
+			if runner.output != nil {
+				if err := runner.output.attach(&call); err != nil {
+					return result, "", err
+				}
+			}
 			runErr = service.Processes.Script(ctx, call)
 		}
 		if runErr != nil {

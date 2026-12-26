@@ -26,8 +26,7 @@ func resourceCommandDefinition(definition resource.Definition) command.Definitio
 }
 
 // Exact resource execution accepts the verbs whose handler prepares a v2 plan.
-// Session, credential lease and external pairing workflows retain their
-// dedicated transports.
+// Session and credential lease workflows retain their dedicated transports.
 func (cli *CLI) resourceExactInvocation(definition resource.Definition, arguments []string) bool {
 	invocation, err := grammar.ParseResource(arguments)
 	return err == nil && !invocation.Help && slices.Contains(definition.PlanVerbs, invocation.Verb)
@@ -77,6 +76,9 @@ func (prepared *preparedCommand) prepareResourceInvocation(ctx context.Context, 
 	}
 	loaded = cli.resourceShutdownContext(ctx, loaded, definition, invocation.Verb)
 	output, err := cli.resourceService().Prepare(ctx, loaded, definition, invocation.Arguments)
+	if prepared.input != nil {
+		err = domain.CollectRefusals(err, linkEndpointRefusal(loaded, definition))
+	}
 	if err != nil {
 		return err
 	}
@@ -103,6 +105,10 @@ func (prepared *preparedCommand) prepareResourceInvocation(ctx context.Context, 
 		localAction: localAction, effect: native.Assessment.Effect, arguments: slices.Clone(invocation.Arguments),
 		bootstrap: bootstrap, ingress: ingress, startupIntent: intent, consequences: slices.Clone(native.Assessment.Consequences)}
 	prepared.Loaded = loaded
+	if prepared.input != nil {
+		runner.output = &protectedOutput{yard: loaded.Context.YardName}
+		prepared.input.output = runner.output
+	}
 	return prepared.attachResourceExecution(runner, baseline, native)
 }
 
@@ -146,7 +152,7 @@ func (prepared *preparedCommand) attachResourceExecution(runner *resourceApplyRu
 	prepared.executeNoOp = true
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
 		// RPC supplies its diagnostic stream here; handler output must never
-		// enter framed protocol stdout. Pairing is excluded before preparation.
+		// enter framed protocol stdout. A link goes to runner.output instead.
 		// Handler stderr stays on stderr, so a redirected stdout keeps its failure.
 		operationCLI := runner.cli.child(childOutput)
 		operationCLI.options.Stdout = diagnostics

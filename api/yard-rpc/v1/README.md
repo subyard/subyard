@@ -303,7 +303,7 @@ operation. Otherwise the value never enters a session: with capability
 owner's pinned SSH connection, without a terminal. One process carries one operation
 on one stream, in this order and without negotiation:
 
-1. The client sends the `operation.plan` request with `command:"keys"`, `arguments`,
+1. The client sends the `operation.plan` request with `command`, `arguments`,
    `exact:true` and `stepSchema:1`. The response is the exact plan with
    `input.maxBytes`. Its consequences name the classification and every host that can
    read the value.
@@ -324,6 +324,28 @@ sent, `plan_stale`, any other error or a lost connection means unknown: show the
 credentials and ask again; never report success and never resend by itself. A new
 stream is a new operation: `keys add` with the same label stores a second credential, so
 the client reads the current state first.
+
+With capability `profile-setup-input-v1` the stream also connects a profile whose
+`profile.list` entry has `setup`: `profile setup ID`, with one `--field NAME=VALUE` for
+every entry of `setup.fields`, and the profile's credential as the value. `title`, `instructions`
+and each field's `label` and `kind` (`numeric-string` or `positive-integer`) are for the
+client's form. `invalid_params` after the bytes means that the credential was refused and
+nothing was stored. When the result is unknown, plan `profile setup ID` without fields in an
+ordinary session: a plan without changes means connected. A connection that exists already is
+refused with its command, usually `keys rotate`, which keeps the fields. Setup does not
+select the profile; `profile enable ID` is an ordinary plan.
+
+With capability `operation-output-v1` the stream also returns a link: plan the `client.verb`
+of a `pairing-link` client from `resource.list`, with its `command`. The response has
+`output.maxBytes` instead of `input.maxBytes`, `operation.execute` has no `inputBytes`, and after
+the operation succeeded the owner sends the event `output.ready` with `outputBytes`, exactly that
+many raw bytes, and the final response. The link gives access: use it only after a successful final
+response, hand it to the application once and never store or log it. Planning is refused when the
+endpoint is not a `tailscale` one or is not assigned; the refusal names the setting. Closing
+the input cancels the operation at any time. After `operation.execute`, `plan_binding_invalid`,
+`invalid_params`, `invalid_request` and `confirmation_required` mean that nothing was changed; any
+other error or a lost connection means unknown: the app may have restarted and no link counts as
+delivered. Read `resource.list`, then plan again for a new link.
 
 The stream admits no other form, and a session refuses these with
 `interactive_or_payload_command`. An error never repeats the value
@@ -381,7 +403,8 @@ from it), `add` or `remove`. The last entry decides, the earlier ones are overri
 `ENVIRONMENT_PROFILES_REMOVE` drops the profile. For settings with `merge:union`,
 `settings.list` reports as `value` the names that all effective levels contribute.
 `hasYardPreset` reports a protected regular non-symlink shipped `yard.env`;
-it exposes no preset content or path. The native loader validates the selected
+it exposes no preset content or path. `setup` is present when a client can
+[connect the profile](#protected-input). The native loader validates the selected
 preset when planning a named yard. Dedicated and
 exclusive roles control eligibility. Convergence uses only the existing
 `profile-check` contract for selected eligible hooks in an already running yard.
@@ -489,7 +512,8 @@ accept it. Prepare its connection with `session.prepare` kind `ssh`, and add the
 only while `state` is `up`. A client must not assume that a machine is missing because its
 name is absent: the user can have added it under another name. `pairing-link` means that the
 application connects with a link from the resource's own pairing. `resource.list` returns
-only the endpoint; the link itself is not available over RPC yet. `endpoint` is the assigned `host`, a name or an IPv4
+only the endpoint; `verb`, when present, issues the link over [protected input](#protected-input)
+and is never in `plannable`. `endpoint` is the assigned `host`, a name or an IPv4
 address, and `port`. `route` says who reaches it: `loopback` only the owner host,
 `tailscale` the owner's tailnet. The owner reads both from its settings and does not
 resolve a name; the resource's bring-up refuses a `tailscale` host that is not the

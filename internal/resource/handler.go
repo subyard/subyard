@@ -19,6 +19,8 @@ type HandlerCall struct {
 	Stdout, Stderr io.Writer
 	// OwnerLock lends the admitted installation barrier to the handler.
 	OwnerLock *os.File
+	// Output is where the handler returns a link instead of its standard output.
+	Output *os.File
 }
 
 // HandlerExit is the failure of a handler that ran. Code is its exit status,

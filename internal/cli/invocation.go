@@ -859,7 +859,8 @@ func (cli *CLI) dispatchStage(inv *invocation) int {
 		releaseProject()
 	}()
 	if route == domain.TargetRemoteOwner {
-		if inv.profileResource && cli.resourceExactInvocation(inv.resource, inv.args) {
+		// The owner prints a link itself: an ordinary session returns none.
+		if inv.profileResource && cli.resourceExactInvocation(inv.resource, inv.args) && !cli.resourceLinkInvocation(inv.resource, inv.args) {
 			definition := resourceCommandDefinition(inv.resource)
 			prepared, err := cli.prepareCommand(ctx, prepareCommandRequest{Loaded: loaded, Definition: definition, Arguments: inv.args, ExplicitYard: inv.explicit, ReadOnly: true})
 			if err != nil {

@@ -333,3 +333,15 @@ func (set *initProfileSet) applyWith(ctx context.Context, output io.Writer, init
 	}
 	return nil
 }
+
+// prepareInputKey plans the credential that follows on protected input.
+func (setup *initProfileSetup) prepareInputKey(ctx context.Context) error {
+	schema := setup.definition.Setup
+	options := credentialruntime.SetupCredentialOptions{Consumer: schema.Consumer, Zone: schema.Zone, Label: schema.Label, Input: true}
+	if schema.SyncFields {
+		options.Settings = setup.values
+	}
+	key, err := setup.runtime.PrepareSetupCredential(ctx, options)
+	setup.key = &key
+	return err
+}

@@ -27,6 +27,10 @@ func handlerCommand(command *exec.Cmd, call resource.HandlerCall) *exec.Cmd {
 		command.Env = append(slices.Clip(command.Env), "SUBYARD_OWNER_LOCK_FD=3")
 		command.ExtraFiles = []*os.File{call.OwnerLock}
 	}
+	if call.Output != nil {
+		command.Env = append(slices.Clip(command.Env), fmt.Sprintf("SUBYARD_RESOURCE_OUTPUT_FD=%d", 3+len(command.ExtraFiles)))
+		command.ExtraFiles = append(command.ExtraFiles, call.Output)
+	}
 	return command
 }
 

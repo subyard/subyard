@@ -591,6 +591,8 @@ type Profile struct {
 	// Scope is the settings level that enable and disable edit.
 	Scope string
 	Git   bool
+	// Fields are the NAME=VALUE setup fields of a protected-input setup.
+	Fields []string
 }
 
 func ParseProfile(arguments []string) (Profile, error) {
@@ -606,6 +608,11 @@ func ParseProfile(arguments []string) (Profile, error) {
 				return request, errors.New("--scope accepts one of shared, host or yard")
 			}
 			request.Scope = arguments[index]
+		case "--field":
+			if index++; index == len(arguments) || !strings.Contains(arguments[index], "=") {
+				return request, errors.New("--field accepts NAME=VALUE")
+			}
+			request.Fields = append(request.Fields, arguments[index])
 		case "--local":
 			local = true
 		case "--git":
@@ -630,8 +637,17 @@ func ParseProfile(arguments []string) (Profile, error) {
 	if len(positional) != 2 || !slices.Contains([]string{"enable", "disable", "setup", "status"}, positional[0]) || !domain.SafeName(positional[1]) || request.JSON && positional[0] != "status" {
 		return request, errors.New("usage: profile list | enable|disable <id> [--scope shared|host|yard] [--local|--git] | setup|status <id> [--yes] [--json]")
 	}
+	if request.Fields != nil && positional[0] != "setup" {
+		return request, errors.New("--field applies only to profile setup")
+	}
 	request.Verb, request.ID = positional[0], positional[1]
 	return request, nil
+}
+
+// ProfileInput is a profile setup that reads its credential from protected
+// input: its fields are arguments, so nothing asks for them.
+func ProfileInput(definition command.Definition, arguments []string) bool {
+	return definition.Family == command.FamilyProfile && slices.Contains(arguments, "setup") && slices.Contains(arguments, "--field")
 }
 
 // ProfileScope reports a settings level that profile changes can edit.
