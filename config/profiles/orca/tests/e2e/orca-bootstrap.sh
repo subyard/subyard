@@ -355,16 +355,19 @@ await_predecessor_repo() {
   return 1
 }
 
+ORCA_UNIT_CONSEQUENCE='Orca service restarts to apply its updated unit; Orca clients reconnect; agents or terminals running inside the service end'
 orca_main_pid() { guest_root systemctl show -p MainPID --value subyard-orca.service; }
 orca_unit_hash() { guest_root sha256sum /etc/systemd/system/subyard-orca.service; }
 
-# An approved update restarts a running Orca only to apply a changed unit.
-assert_update_restarted_orca_only_for_its_unit() {
+# An approved update restarts a running Orca only to apply a changed unit, and says so.
+assert_update_restarted_orca_only_for_its_unit() { # old PID, old unit, update output...
   local old_pid="$1" old_unit="$2"
+  shift 2
   if [ "$(orca_unit_hash)" = "$old_unit" ]; then
     [ "$(orca_main_pid)" = "$old_pid" ] || die 'the update restarted active Orca without a changed unit'
   else
     [ "$(orca_main_pid)" != "$old_pid" ] || die 'the update left Orca running its old unit'
+    grep -Fq "$ORCA_UNIT_CONSEQUENCE" "$@" || die 'the update did not disclose the Orca restart'
   fi
 }
 
@@ -491,7 +494,8 @@ EOF_SECONDARY_HANDLER
     || die 'candidate activation did not enable periodic discovery'
   guest_root systemctl is-active --quiet subyard-orca-discovery.timer \
     || die 'candidate activation did not schedule periodic discovery'
-  assert_update_restarted_orca_only_for_its_unit "$primary_pid" "$primary_unit"
+  assert_update_restarted_orca_only_for_its_unit "$primary_pid" "$primary_unit" \
+    "$STATE/handler-candidate-update.out" "$STATE/handler-candidate-update.err"
   PROJECT="$primary_project-secondary"
   INSTANCE="$primary_instance-secondary"
   secondary_helper_after="$(orca_registration_hash)"
@@ -681,7 +685,6 @@ assert_package_rollback() {
 # plan, and the approved migration rewrites the unit and restarts the service.
 assert_main_unit_migration() {
   local unit=/etc/systemd/system/subyard-orca.service report="$STATE/orca-unit-migrate"
-  local consequence='Orca service restarts to apply its updated unit; Orca clients reconnect; agents or terminals running inside the service end'
   local rendered before after
   stage 'applying an outdated Orca main unit through yard migrate'
   rendered="$(guest_root cat "$unit")" || die 'Orca main unit is unreadable'
@@ -692,7 +695,7 @@ assert_main_unit_migration() {
   grep -Fq 'service runs an outdated unit' "$report-status.out" "$report-status.err" \
     || die 'Orca status did not warn about the outdated main unit'
   yard migrate --check >"$report-check.out" 2>&1 || :
-  grep -Fq "$consequence" "$report-check.out" \
+  grep -Fq "$ORCA_UNIT_CONSEQUENCE" "$report-check.out" \
     || { sed -n '1,60p' "$report-check.out" >&2; die 'migrate plan did not disclose the Orca restart'; }
   yard migrate --yes >"$report-apply.out" 2>&1 \
     || { tail -n 40 "$report-apply.out" >&2; die 'approved migration did not apply the Orca main unit'; }
@@ -1556,7 +1559,8 @@ PY_UPGRADE_ERROR
   release_ready upgraded || { print_release_state upgraded; die 'upgraded release is not ready'; }
   [ "$(guest_root loginctl show-user dev --property=Linger --value)" = yes ] \
     || die 'lingering is not enabled on the running yard after the upgrade'
-  assert_update_restarted_orca_only_for_its_unit "$upgrade_orca_pid" "$upgrade_orca_unit"
+  assert_update_restarted_orca_only_for_its_unit "$upgrade_orca_pid" "$upgrade_orca_unit" \
+    "$STATE/upgrade.out" "$STATE/upgrade.err"
   yard config status --all-local >"$STATE/upgrade-config.out" 2>"$STATE/upgrade-config.err" \
     || die 'upgrade left materialized config drift in a local yard'
   rg -Fxq 'yard secondary materialized-config: converged' "$STATE/upgrade-config.out" \

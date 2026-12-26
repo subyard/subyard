@@ -1300,11 +1300,12 @@ snapshot, and reads settings drift before repairing it, including the drift from
 native chat, and drives Git prompts with a synthetic loopback model in stock Orca native Claude chat and in a
 paired Orca terminal running `claude --dangerously-skip-permissions`. Its saved-chat stage saves Claude chats
 under the stock Full access flag, removes the reset state to look like an installation from before the reset,
-and requires `yard orca sync` to reset both chats, record the running Orca as dirty and warn until a restart. It
-then drops the reset record, as a lost response, failed state write or crash would, and requires status to keep
-warning, `yard orca up` to restart Orca once with a new runtime id, the reset to complete with mode 0600, and the
-reopened chat's next message to ask for Git approval. It counts skip-flag processes in the Orca service and Orca's
-daemon scopes: the saved chats must add one, and none of theirs may remain after that next message. It needs the upstream Claude and
+and requires `yard orca sync` and `yard orca up` to change nothing, to warn that a person has to switch them and not
+to restart Orca. A paired test client then switches a chat to Ask, whose next message must ask for Git approval. The
+stage also writes the pending restart that a reset by an older Orca leaves, and requires status to warn and
+`yard orca up` to restart Orca once with a new runtime id. After the client switches the last chat, `yard orca sync`
+must complete the reset with mode 0600. It counts skip-flag processes in the Orca service and Orca's
+daemon scopes: the saved chats must add some, and none of theirs may remain after their next messages. It needs the upstream Claude and
 Codex downloads; it uses no agent account.
 
 For a focused recheck of stock native-chat approval/reconnect, the managed relay and

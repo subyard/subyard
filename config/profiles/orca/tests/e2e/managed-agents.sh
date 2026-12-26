@@ -641,6 +641,11 @@ yard -Y default status --refresh >"$STATE/saved-chat-yard-status.out" 2>&1 || di
 ! grep -Eq '^ +orca +chat-reset +drift ' "$STATE/saved-chat-yard-status.out" || die 'detailed yard status kept the chat reset drift'
 as_dev python3 -B "$helper" saved-chat verify "$workspace" kept \
   || die 'a saved Claude chat kept through the restart did not leave Full access with its next message'
+flagged="$(flagged_claude_processes)" || die 'cannot inspect the Orca unit processes'
+printf 'managed-agents-status: stock-flag Claude processes before the saved chats and after their repair: %s %s\n' \
+  "$flagged_before" "$flagged"
+[ "$flagged" = "$flagged_before" ] \
+  || die 'a saved Claude chat process still runs with Full access after its next message'
 [ "$(guest_root jq -er .runtimeId "$runtime_metadata")" = "$runtime_before" ] \
   || die 'Orca restarted while its user finished the saved-chat repair'
 guest_root rm -f /tmp/subyard-managed-command
