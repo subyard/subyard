@@ -88,14 +88,6 @@ func (cli *CLI) pendingIntegrationConfigurationGate(outcome *releasetransition.O
 	if err != nil || !available {
 		return false
 	}
-	store, err := releasetransition.NewPOSIXV2Store(options.ConfigHome)
-	if err != nil {
-		return false
-	}
-	snapshot, err := store.ReadCurrentJournal()
-	if err != nil || !snapshot.Exists {
-		return false
-	}
-	journal, err := releasetransition.ParseJournal(snapshot.Payload)
-	return err == nil && configApplyRepairJournalMatches(journal, *outcome) && (outcome.Transaction == nil || *outcome.Transaction == journal.Transaction)
+	journal, err := releasetransition.CurrentJournal(options.ConfigHome)
+	return err == nil && journal != nil && configApplyRepairJournalMatches(*journal, *outcome) && (outcome.Transaction == nil || *outcome.Transaction == journal.Transaction)
 }

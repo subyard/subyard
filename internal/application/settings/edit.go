@@ -294,24 +294,14 @@ func (service *Service) newScalarPlan(ctx context.Context, loaded config.Loaded,
 			return nil, readErr
 		}
 		if available {
-			store, readErr := releasetransition.NewPOSIXV2Store(configHome)
+			journal, readErr := releasetransition.CurrentJournal(configHome)
 			if readErr != nil {
 				return nil, readErr
 			}
-			snapshot, readErr := store.ReadCurrentJournal()
-			if readErr != nil {
-				return nil, readErr
-			}
-			if snapshot.Exists {
-				journal, readErr := releasetransition.ParseJournal(snapshot.Payload)
-				if readErr != nil {
-					return nil, readErr
-				}
-				if journal.Checkpoint == releasetransition.JournalComplete {
-					captures, err = service.PrepareCaptures(ctx, loaded, prospective, requests...)
-					if err != nil {
-						return nil, err
-					}
+			if journal != nil && journal.Checkpoint == releasetransition.JournalComplete {
+				captures, err = service.PrepareCaptures(ctx, loaded, prospective, requests...)
+				if err != nil {
+					return nil, err
 				}
 			}
 		}

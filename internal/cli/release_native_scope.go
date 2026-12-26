@@ -64,20 +64,9 @@ func coldInstallation(configHome, runtimeRoot string) bool {
 	if _, err := os.Lstat(filepath.Join(runtimeRoot, "previous")); !errors.Is(err, os.ErrNotExist) {
 		return false
 	}
-	store, err := releasetransition.NewPOSIXV2Store(configHome)
-	if err != nil {
-		return false
-	}
-	snapshot, err := store.ReadCurrentJournal()
-	if err != nil {
-		return false
-	}
-	if !snapshot.Exists {
-		return true
-	}
-	journal, err := releasetransition.ParseJournal(snapshot.Payload)
-	if err != nil {
-		return false
+	journal, err := releasetransition.CurrentJournal(configHome)
+	if err != nil || journal == nil {
+		return err == nil
 	}
 	// Only a first install activates its own release with no predecessor.
 	releases := journal.Releases

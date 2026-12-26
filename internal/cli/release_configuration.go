@@ -35,16 +35,8 @@ func activeReleaseRepairCheckpoint(request releasetransition.ProcessRequest) rel
 	if err != nil || active.Active == "" || active.Active != request.Target {
 		return ""
 	}
-	store, err := releasetransition.NewPOSIXV2Store(request.ConfigHome)
-	if err != nil {
-		return ""
-	}
-	snapshot, err := store.ReadCurrentJournal()
-	if err != nil || !snapshot.Exists {
-		return ""
-	}
-	journal, err := releasetransition.ParseJournal(snapshot.Payload)
-	if err == nil && journal.Goal.Target == active.Active &&
+	journal, err := releasetransition.CurrentJournal(request.ConfigHome)
+	if err == nil && journal != nil && journal.Goal.Target == active.Active &&
 		(journal.Checkpoint == releasetransition.JournalComplete ||
 			journal.Releases.From == journal.Goal.Target && journal.ArtifactDigest == request.ArtifactDigest && journal.RegistryDigest == request.RegistryDigest) {
 		return journal.Checkpoint
@@ -85,18 +77,11 @@ func (source *releaseConfiguration) materializedScope(cli *CLI, releases release
 	if err != nil {
 		return false, err
 	}
-	snapshot, err := store.ReadCurrentJournal()
+	journal, err := store.CurrentJournal()
 	if err != nil {
 		return false, err
 	}
-	var journal releasetransition.JournalRecord
-	if snapshot.Exists {
-		journal, err = releasetransition.ParseJournal(snapshot.Payload)
-		if err != nil {
-			return false, err
-		}
-	}
-	matches := snapshot.Exists && journal.Goal == goal && journal.ArtifactDigest == artifact &&
+	matches := journal != nil && journal.Goal == goal && journal.ArtifactDigest == artifact &&
 		(registry == "" || journal.RegistryDigest == registry)
 	if matches && journal.Checkpoint == releasetransition.JournalComplete &&
 		(journal.Releases.From != journal.Releases.Target || journal.SourceIngress != nil) {
@@ -114,7 +99,7 @@ func (source *releaseConfiguration) materializedScope(cli *CLI, releases release
 		}
 		return releaseSourceMigrationsComplete(cli.options.RepositoryRoot, store)
 	}
-	return !snapshot.Exists || matches && (journal.Checkpoint == releasetransition.JournalComplete ||
+	return journal == nil || matches && (journal.Checkpoint == releasetransition.JournalComplete ||
 		journal.Releases.From == journal.Releases.Target), nil
 }
 

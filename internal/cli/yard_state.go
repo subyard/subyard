@@ -37,7 +37,7 @@ func (cli *CLI) readiness() readiness.Service {
 		Facts:          func(loaded config.Loaded) ports.StatusFactsReader { return cli.statusFacts(loaded, "") },
 		WorkerProgram:  cli.options.YardStateWorker, StartWorker: worker.Start, StartRefresh: cli.yardStateRefresh,
 		UserManager: userManager, RepositoryRoot: cli.options.RepositoryRoot, Environment: cli.env,
-		Requested: &cli.yardStateRequested, Bumped: &cli.yardStateBumped,
+		Call: &cli.yardState,
 	}
 }
 
@@ -58,7 +58,7 @@ func (cli *CLI) printYardStateSummary(ctx context.Context, yard domain.Context) 
 		return
 	}
 	refresh := "refresh unavailable"
-	if cli.yardStateRequested {
+	if cli.yardState.Requested {
 		refresh = "refresh started"
 	}
 	cli.printYardReadinessRow(state, refresh, cli.options.Program+" -Y "+yard.YardName+" status")
