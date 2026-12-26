@@ -14,12 +14,17 @@
 - Containers that you did not remove restart with the yard, and no Subyard command manages them. In
   `yard -Y NAME shell --root`, list them with `docker ps -a --filter label=subyard.staging=1` and
   `docker ps -a --filter label=subyard.qa-broker=1`, then remove each with `docker rm -f CONTAINER`.
-- Data in `/srv/staging`, `/srv/qa-pool` and `/srv/env-secrets`, the installed Node, pnpm and Python
-  tools, caches, images and an optional rootless Docker service stay in the yard. Stop that service with
+- `/srv/env-secrets/staging-ZONE/staging.env`, and `secrets.env` and `pool.jsonl` in
+  `/srv/env-secrets/qa-pool`, hold secrets in plaintext and stay after `docker rm -f`. Delete them in the
+  same shell when you no longer need them; other files in `/srv/env-secrets` belong to your projects.
+- Data in `/srv/staging` and `/srv/qa-pool`, the installed Node, pnpm and Python tools, caches, images
+  and an optional rootless Docker service stay in the yard. Stop that service with
   `yard -Y NAME shell -- dockerd-rootless-setuptool.sh uninstall`.
 - Credentials for `staging-env`, `qa-secrets` and `qa-pool` stay encrypted in the ledger and keep
   syncing, but their files are no longer written. `yard keys delete ID` deletes a credential with its
-  file. Your own files in `~/.config/subyard/overrides/host/staging` and `qa-pool` are not used any more.
+  file. `yard keys move` refuses an exclusive one: add the value again with `--consumer none`, then
+  delete the old one. Your own files in `~/.config/subyard/overrides/host/staging` and `qa-pool` are not
+  used any more.
 - A project added with `--target openclaw` keeps its files. `yard down` and `yard remove` work; `yard up`
   is refused.
 - After a rollback to 0.42.1 the profile and its commands work again.

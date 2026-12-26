@@ -26,7 +26,8 @@ type RetiredComponent struct {
 	// the removed component left in its namespace: "assess" exits 10 while work remains.
 	GuestCleanup string `json:"guest_cleanup,omitempty"`
 	// Notice tells the operator of a yard that still selects the removed profile
-	// what stays in the yard, with the commands; {yard} is the yard's name.
+	// what stays in the yard, with the commands. A release transition takes at
+	// most 512 characters with the line that names the yard and the profile.
 	Notice string `json:"notice,omitempty"`
 	// Consumers keep stored credentials of the removed component manageable:
 	// their files are never written again and go with the credential.

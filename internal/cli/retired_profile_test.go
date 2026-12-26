@@ -49,7 +49,7 @@ func TestCommandsWithAShippedRemovedProfileSelected(t *testing.T) {
 			t.Fatalf("init code=%d want %q:\n%s", code, want, output)
 		}
 	}
-	for _, arguments := range [][]string{{"profile", "list"}, {"config", "validate"}, {"config", "show", "ENVIRONMENT_PROFILES"}, {"provision", "--yes"}} {
+	for _, arguments := range [][]string{{"profile", "list"}, {"config", "validate"}, {"config", "apply", "--all-local", "--yes"}, {"config", "status", "--all-local"}, {"config", "show", "ENVIRONMENT_PROFILES"}, {"provision", "--yes"}} {
 		if code, output := run(Options{Incus: lifecycleIncus()}, arguments...); code != 0 {
 			t.Fatalf("%v code=%d:\n%s", arguments, code, output)
 		}

@@ -546,12 +546,21 @@ seed_openclaw_selection() {
     || { cat "$STATE_ROOT/openclaw-select.log" >&2; die 'the published release does not select its openclaw profile'; }
 }
 
-verify_openclaw_selection_removable() { # <update log>
+verify_openclaw_notice() { # <update log>
   grep -Fq 'the openclaw profile no longer exists; run yard -Y default profile disable openclaw.' "$1" \
     || die 'the update did not say that the openclaw profile was removed'
-  operator_yard config validate >/dev/null && operator_yard -Y default profile disable openclaw --yes >"$STATE_ROOT/openclaw-disable.log" 2>&1 \
-    || die 'the selection of the removed openclaw profile cannot be disabled'
-  ok 'the update named the removed openclaw profile and its selection is disabled'
+  operator_yard config validate >/dev/null || die 'the selection of the removed openclaw profile is not valid'
+  ok 'the update named the removed openclaw profile'
+}
+
+# The selection stays through the rollback and the update after it.
+openclaw_selected() { operator_env grep -Eq '^ENVIRONMENT_PROFILES=.*openclaw' "$SETTINGS/yards/default/config.env"; }
+verify_openclaw_selection_removable() {
+  openclaw_selected || die 'the selection of the removed openclaw profile was lost'
+  operator_yard -Y default profile disable openclaw --yes >"$STATE_ROOT/openclaw-disable.log" 2>&1 \
+    && ! openclaw_selected || die 'the selection of the removed openclaw profile cannot be disabled'
+  assert_ready
+  ok 'the selection of the removed openclaw profile is disabled'
 }
 
 yard_id() { operator_env jq -er '.id | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' "$SETTINGS/yards/$1/identity.json"; }
@@ -1063,7 +1072,7 @@ CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runti
 write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
 assert_ready
 [ "$OPENLIT_CHECKS" = 0 ] || verify_openlit_leftovers_removed
-[ "$OPENCLAW_CHECKS" = 0 ] || verify_openclaw_selection_removable "$STATE_ROOT/candidate-update.log"
+[ "$OPENCLAW_CHECKS" = 0 ] || verify_openclaw_notice "$STATE_ROOT/candidate-update.log"
 # Check the first candidate credential write before reprovisioning can create an identity.
 verify_pq_credentials_on_candidate
 migrate_retained_git_settings
@@ -1166,6 +1175,7 @@ else
   }
   ok 'update after rollback reached Ready again'
 fi
+[ "$OPENCLAW_CHECKS" = 0 ] || verify_openclaw_selection_removable
 if [ "$HOP_LANE" = 1 ] && [ "$CODEX_LANE" = 1 ]; then
   verify_combined_codex_policy_migration
   assert_ready

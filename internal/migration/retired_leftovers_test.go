@@ -90,30 +90,27 @@ func TestRetiredLeftoversRemoveTheRouteOnStoppedYards(t *testing.T) {
 }
 
 // An update of a yard that still selects a removed profile says so each time,
-// from the selection alone.
+// from the selection alone, and the shipped text fits one transition warning
+// for the longest yard name.
 func TestUpdateNamesASelectedRemovedProfile(t *testing.T) {
 	catalog, err := config.LoadCatalog("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, test := range []struct {
-		yard     string
-		selected []string
-		want     string
-	}{
-		{"default", []string{"android", "openclaw"}, "yard default: the openclaw profile no longer exists; run yard -Y default profile disable openclaw. Its staging gateway and QA broker containers are no longer managed and restart with the yard. In yard -Y default shell --root, list them with docker ps -a --filter label=subyard.staging=1 and docker ps -a --filter label=subyard.qa-broker=1, then remove each with docker rm -f NAME. Its data stays in /srv/staging and /srv/qa-pool."},
-		{strings.Repeat("y", 63), []string{"openclaw"}, "yard " + strings.Repeat("y", 63) + ": the openclaw profile no longer exists; run yard -Y " + strings.Repeat("y", 63) + " profile disable openclaw."},
-		{"default", []string{"android", "openlit"}, ""},
-	} {
+	for _, yard := range []string{"default", strings.Repeat("y", 63)} {
 		incus := &testkit.Incus{}
 		owner := &RetiredLeftovers{RepositoryRoot: "../..", LoadTargets: func(context.Context) ([]RegisteredYardTarget, error) {
-			return []RegisteredYardTarget{{Loaded: config.Loaded{Catalog: catalog, Context: domain.Context{YardName: test.yard}, EnvironmentProfiles: config.EnvironmentProfileSelection{Requested: test.selected}},
+			return []RegisteredYardTarget{{Loaded: config.Loaded{Catalog: catalog, Context: domain.Context{YardName: yard}, EnvironmentProfiles: config.EnvironmentProfileSelection{Requested: []string{"android", "openclaw", "openlit"}}},
 				Runtime: reconcileruntime.Runtime{Incus: incus, Executor: incus}}}, nil
 		}}
+		want := "yard " + yard + ": the openclaw profile no longer exists; run yard -Y " + yard + " profile disable openclaw. Its containers restart with the yard."
 		for range 2 {
 			observed, err := observe(owner)
-			if err != nil || !observed.Converged || strings.Join(observed.Warnings, "\n") != test.want || len(incus.RetiredGuestCalls) != 0 {
-				t.Fatalf("%v: %+v %v", test.selected, observed, err)
+			if err != nil || !observed.Converged || len(observed.Warnings) != 1 || !strings.HasPrefix(observed.Warnings[0], want) || len(incus.RetiredGuestCalls) != 0 {
+				t.Fatalf("%s: %+v %v", yard, observed, err)
+			}
+			if length := len(observed.Warnings[0]); length > 512 {
+				t.Fatalf("the notice has %d characters: %s", length, observed.Warnings[0])
 			}
 		}
 	}

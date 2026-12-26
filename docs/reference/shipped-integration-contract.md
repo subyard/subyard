@@ -87,8 +87,9 @@ baseline otherwise remain eligible for yard adoption. Confirmations,
 foreign-device guards and the release migration epoch floor are unchanged.
 A removed profile with a `notice` gets no guest cleanup: each release update and `yard init` of a yard
 that still selects it print how to remove the selection and what stays, without looking into the guest.
+With the longest yard name this is at most 512 characters, the limit of one transition warning.
 Retired `consumers` keep the stored credentials of a removed profile manageable: they map to a file
-only to delete it with a revoked or deleted credential, and new credentials cannot name them. Existing retirement
+only to delete it with a revoked, deleted or elsewhere assigned credential, and new credentials cannot name them. Existing retirement
 proof keys remain accepted as inert historical metadata. Removed profile status reports unavailable
 runtime without probing or claiming cleanup; disable can remove its authored selection, including
 through release selection repair, without invoking a removed owner.

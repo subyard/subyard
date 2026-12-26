@@ -256,9 +256,6 @@ func (settings Catalog) RetiredProfile(name string) bool {
 	})
 }
 
-// maxProfileNotice is the length of one warning in a release transition.
-const maxProfileNotice = 512
-
 // RemovedProfileNotices tell the operator of a yard that still selects a
 // removed profile how to remove the selection and what the profile left.
 func (loaded Loaded) RemovedProfileNotices() []string {
@@ -268,11 +265,7 @@ func (loaded Loaded) RemovedProfileNotices() []string {
 		if component.Notice == "" || !slices.Contains(loaded.EnvironmentProfiles.Requested, component.ID) {
 			continue
 		}
-		notice := fmt.Sprintf("yard %s: the %s profile no longer exists; run yard -Y %s profile disable %s.", yard, component.ID, yard, component.ID)
-		if full := notice + " " + strings.ReplaceAll(component.Notice, "{yard}", yard); len(full) <= maxProfileNotice {
-			notice = full
-		}
-		notices = append(notices, notice)
+		notices = append(notices, fmt.Sprintf("yard %s: the %s profile no longer exists; run yard -Y %s profile disable %s. %s", yard, component.ID, yard, component.ID, component.Notice))
 	}
 	return notices
 }
