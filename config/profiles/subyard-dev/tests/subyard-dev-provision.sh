@@ -91,13 +91,13 @@ case "$*" in
   *) exit 94 ;;
 esac
 RUSTUP
-for tool in jq rg readelf pipx node; do
+for tool in jq rg readelf pipx; do
   printf '#!/bin/sh\nexit 0\n' > "$tmp/fake-bin/$tool"
 done
+printf '#!/bin/sh\necho v20.19.2\n' > "$tmp/fake-bin/node" # The distribution's Node.
 cat > "$tmp/fake-bin/curl" <<'CURL'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' download >> "$SUBYARD_DEV_CURL_LOG"
 speed='' seconds='' resume='' total=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -109,7 +109,19 @@ while [ "$#" -gt 0 ]; do
     *) shift ;;
   esac
 done
+case "$output" in */node*) log="$SUBYARD_DEV_NODE_LOG" ;; *) log="$SUBYARD_DEV_CURL_LOG" ;; esac
+printf '%s\n' download >> "$log"
 case "$output" in
+  */node-v*.tar.gz)
+    [ "$speed:$seconds:$resume:$total" = '1024:120:-:0' ] || exit 98
+    name="$(basename "$output" .tar.gz)"; root="$(mktemp -d)"
+    mkdir -p "$root/$name/bin" "$root/$name/include" "$root/$name/lib/node_modules/npm" "$root/$name/share"
+    printf '#!/bin/sh\necho %s\n' "$(cut -d- -f2 <<< "$name")" > "$root/$name/bin/node"
+    chmod 0755 "$root/$name/bin/node"
+    tar -czf "$output" -C "$root" "$name"; rm -rf -- "$root" ;;
+  */node.sha256)
+    cd "$(dirname "$output")"; sha256sum node-v*.tar.gz > node.sha256
+    [ "${SUBYARD_DEV_TEST_BAD_CHECKSUM:-0}" != 1 ] || sed -i 's/^[^ ]*/'"$(printf '%064d' 0)"'/' node.sha256 ;;
   *.sha256)
     if [ "${SUBYARD_DEV_TEST_BAD_CHECKSUM:-0}" = 1 ]; then
       printf '%064d  rustup-init\n' 0 > "$output"
@@ -139,6 +151,7 @@ export SUBYARD_DEV_APT_LOG="$tmp/apt.log"
 export SUBYARD_DEV_GO_LOG="$tmp/go.log"
 export SUBYARD_DEV_RUSTUP_LOG="$tmp/rustup.log"
 export SUBYARD_DEV_CURL_LOG="$tmp/curl.log"
+export SUBYARD_DEV_NODE_LOG="$tmp/node.log"
 export SUBYARD_DEV_INIT_LOG="$tmp/init.log"
 export SUBYARD_DEV_RUSTUP_FIXTURE="$tmp/fake-bin/rustup"
 test_cache="$tmp/cache/go-build"
@@ -181,7 +194,7 @@ env -i PATH="$PATH" XDG_CONFIG_HOME="$tmp/agent-config" bash --noprofile --norc 
   || fail "fresh isolated agent shell did not inherit absolute cache paths"
 
 grep -Fxq 'update -qq' "$SUBYARD_DEV_APT_LOG" || fail "apt metadata was not refreshed"
-grep -Fxq 'install --no-remove -y -qq golang-go shellcheck jq ripgrep binutils curl ca-certificates pipx nodejs' "$SUBYARD_DEV_APT_LOG" \
+grep -Fxq 'install --no-remove -y -qq golang-go shellcheck jq ripgrep binutils curl ca-certificates pipx' "$SUBYARD_DEV_APT_LOG" \
   || fail "bootstrap dependencies were not installed"
 grep -Fxq "GOCACHE=$test_cache GOMODCACHE=$test_mod_cache GOTOOLCHAIN=auto" \
   "$SUBYARD_DEV_GO_LOG" || fail "persistent Go environment was not configured"
@@ -194,6 +207,28 @@ grep -Fxq "GOCACHE=$test_cache GOMODCACHE=$test_mod_cache GOTOOLCHAIN=auto" \
 run_hook
 [ "$(wc -l < "$SUBYARD_DEV_GO_LOG")" -eq 2 ] \
   || fail "Go environment was not re-applied exactly once per provision"
+
+# The pinned Node replaces the distribution's older one, and only once.
+node="$tmp/system/usr/local/bin/node"
+node_pin="v$(sed -n 's/^NODE_VERSION=//p' "$HOOK")"
+[ "$("$node")" = "$node_pin" ] || fail "pinned Node was not installed"
+[ "$(wc -l < "$SUBYARD_DEV_NODE_LOG")" -eq 2 ] || fail "Node was downloaded again"
+expect_node() { # INSTALLED CHECK_STATUS MESSAGE
+  printf '#!/bin/sh\necho %s\n' "$1" > "$node"
+  status=0
+  env "${common_env[@]}" bash "$HOOK" --check || status=$?
+  [ "$status" -eq "$2" ] || fail "$3"
+}
+expect_node v24.1.0 0 "another profile's Node 24 was not accepted"
+expect_node v25.0.0 0 "a newer Node was not accepted"
+printf 'v24.1.0\n' > "$tmp/system/usr/local/lib/subyard-dev/node-version"
+expect_node v24.1.0 10 "an outdated Node of this profile did not report drift"
+if env "${common_env[@]}" SUBYARD_DEV_TEST_BAD_CHECKSUM=1 bash "$HOOK" >/dev/null 2>&1; then
+  fail "unverified Node archive was accepted"
+fi
+[ "$("$node")" = v24.1.0 ] || fail "unverified Node archive replaced the installed one"
+env "${common_env[@]}" bash "$HOOK" >/dev/null
+[ "$("$node")" = "$node_pin" ] || fail "an outdated Node of this profile was not updated"
 
 # Missing or changed units/helper must be reported as drift.
 for artifact in etc/systemd/system/subyard-dev-gocache-trim.service etc/systemd/system/subyard-dev-gocache-trim.timer usr/local/lib/subyard-dev/trim-gocache.py \

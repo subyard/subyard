@@ -154,6 +154,12 @@
   command that changes something, such as `yard emu revoke`. `yard emu status` and agents inside a yard
   are not affected. Ctrl-C stops the wait.
 
+### Node 24 in the subyard-dev profile
+
+- The `subyard-dev` profile now installs Node.js 24 with npm from nodejs.org instead of the distribution's
+  older Node. Run `yard provision subyard-dev` to get it in an existing yard. The distribution's package stays
+  installed, and a Node 24 or newer in `/usr/local` that another profile installed is kept.
+
 ### Herdr, Orca and Android commands for a remote yard
 
 - `yard -Y YARD emu down` and `emu revoke` for a yard on another host now work. Before, they stopped
