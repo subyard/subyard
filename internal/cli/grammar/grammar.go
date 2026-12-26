@@ -117,7 +117,7 @@ type Request struct {
 	Attempt domain.Verb
 }
 
-// verbReads is the reader class the registry Spec declares for a family's verb.
+// verbReads is the reader class the command table declares for a family's verb.
 func verbReads(family command.Family, verb string) bool {
 	return command.VerbReads(strings.TrimPrefix(family.String(), "@"), verb)
 }
@@ -360,15 +360,8 @@ func ConfigReadOnly(arguments []string) bool {
 	if len(arguments) == 0 {
 		return true
 	}
-	switch arguments[0] {
-	case "fields", "show", "paths", "status":
-		return true
-	case "sync":
-		if len(arguments) > 1 {
-			return arguments[1] == "path" || arguments[1] == "help"
-		}
-	}
-	return false
+	return verbReads(command.FamilyConfig, arguments[0]) ||
+		arguments[0] == "sync" && len(arguments) > 1 && (arguments[1] == "path" || arguments[1] == "help")
 }
 
 // ConfigEarly is the config action dispatched before the gate and its

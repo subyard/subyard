@@ -203,11 +203,6 @@ type hardCleanupCase struct {
 func newHardCleanupCase(t *testing.T) hardCleanupCase {
 	t.Helper()
 	fixture := newFixture(t, withEnv("SRV_POOL=default", "SRV_VOLUME=yard-srv"))
-	shipped, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "commands.registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixture.Write("config/commands.registry", string(shipped))
 	fixture.Write("scripts/lib/yard-cleanup-hard.py", "# fixture\n")
 	if err := os.Mkdir(fixture.DataHome, 0o700); err != nil {
 		t.Fatal(err)

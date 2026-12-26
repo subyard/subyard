@@ -27,7 +27,7 @@ import (
 // named-yard preset exists, the sample profile has a configuration and one owner host can be added.
 func rpcPlanRequestSession(t *testing.T) *rpcHandler {
 	t.Helper()
-	fixture := blockedGateAdmissionFixture(t, "keys|", "host|", "access|")
+	fixture := newConfigApplyRepairFixture(t, false)
 	writeCLIFile(t, fixture.readyMarker, "ready\n", 0o600)
 	root := fixture.cli.options.RepositoryRoot
 	script, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config/projects-changed.sh"))
@@ -83,8 +83,6 @@ var rpcPlanRequestSessions = map[string]func(*testing.T) *rpcHandler{
 // rpcFixtureSession is an RPC session of the fixture's default yard with the shipped commands.
 func rpcFixtureSession(t *testing.T, fixture *cliFixture, options Options) *rpcHandler {
 	t.Helper()
-	fixture.Write(filepath.Join(fixture.Root, "config/commands.registry"),
-		string(mustReadCLIFile(t, filepath.Join(repositoryRoot(t), "config/commands.registry"))))
 	return operationSession(t, configApplyRepairFixture{cli: fixture.New(options)})
 }
 

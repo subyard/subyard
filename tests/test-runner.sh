@@ -121,7 +121,7 @@ awk '!/-count=1/ { exit 1 }
   END { if (count != 3 || masks["0002"] != 1 || masks["0022"] != 1 || masks["0077"] != 1) exit 1 }
 ' "$tmp/success.go" || fail 'full/focused Go race runs did not preserve uncached umask coverage'
 ! recorded success | grep -v ' passed 0$' || fail 'successful run recorded a failure'
-for check in syntax gofmt go-vet build build-layout go-race go-long-tmpdir go-fuzz observation-fuzz manifests \
+for check in syntax gofmt go-vet build build-layout go-race go-long-tmpdir observation-fuzz manifests \
   tests/{preflight,unit,contract,after-input,integration}.sh checkout-unchanged run; do
   [ "$(recorded success | grep -c "^$check ")" = 1 ] || fail "successful run did not record $check once"
 done

@@ -347,7 +347,7 @@ full-uninstall route. Exact unfinished transitions retain their original owner a
 Choose local checks with the [dev-flow](https://github.com/Dmitry-Borodin/dev-flow) check kinds and the Subyard parameters in
 [Subyard dev-flow](../.agents/skills/subyard-dev-flow/SKILL.md#choose-checks-by-risk).
 `./tests/run.sh` is the full unprivileged suite. It runs formatting, vet, race-enabled Go tests, a
-short parser fuzz smoke, the static binary build, and all Bash unit/contract/integration tests. It
+short fuzz smoke, the static binary build, and all Bash unit/contract/integration tests. It
 requires the `systemd-analyze` binary for unprivileged unit parsing, but does not require root, a
 running systemd manager/PID 1, the host Incus socket, real credentials, SSH peers, or external
 services.

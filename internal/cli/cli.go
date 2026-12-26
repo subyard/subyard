@@ -447,21 +447,7 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 	if options.Native == nil && defaultNativePorts == nil {
 		return nil, errors.New("native ports are required")
 	}
-	manifestFile, err := os.Open(filepath.Join(root, "config", "commands.registry"))
-	if err != nil {
-		return nil, fmt.Errorf("open command manifest: %w", err)
-	}
-	manifest, parseErr := command.Parse(manifestFile)
-	closeErr := manifestFile.Close()
-	if parseErr != nil {
-		return nil, parseErr
-	}
-	if closeErr != nil {
-		return nil, closeErr
-	}
-	if err := validateFamilyBindings(); err != nil {
-		return nil, err
-	}
+	manifest := command.Shipped()
 	// The settings catalog and the resource registry read one walk of the
 	// shipped packages; it is dropped here, so later operations walk again.
 	packages, err := profile.Packages(root)

@@ -1,7 +1,7 @@
 package command
 
-// Family is the typed handler family of a command. The registry's handler
-// column names it; dispatch reads the family and its Traits, never the column.
+// Family is the typed handler family of a command; dispatch reads it and its
+// Traits.
 type Family uint8
 
 const (
@@ -50,26 +50,26 @@ const (
 	FamilyYardRename
 	FamilyYards
 	// FamilyResourceVerb is one profile resource invocation as a prepared
-	// command. No registry row names it; svc resolves to it.
+	// command. No command names it; svc resolves to it.
 	FamilyResourceVerb
 	familyCount
 )
 
-// familyTokens are the registry handler tokens, the whole handler grammar.
-var familyTokens = map[string]Family{
-	"@access": FamilyAccess, "@authorize": FamilyAuthorize, "@check": FamilyCheck, "@cleanup": FamilyCleanup,
-	"@client-projects": FamilyClientProjects, "@config": FamilyConfig,
-	"@current-migration": FamilyCurrentMigration, "@help": FamilyHelp, "@host": FamilyHost,
-	"@info": FamilyInfo, "@init": FamilyInit, "@integration": FamilyIntegration, "@keys": FamilyKeys,
-	"@lifecycle": FamilyLifecycle, "@list": FamilyList, "@logs": FamilyLogs, "@migrate": FamilyMigrate,
-	"@network": FamilyNetwork, "@profile": FamilyProfile, "@project": FamilyProject,
-	"@project-env": FamilyProjectEnv, "@project-state": FamilyProjectState, "@provision": FamilyProvision,
-	"@release-transition": FamilyReleaseTransition, "@remote": FamilyRemote, "@resource": FamilyResource,
-	"@rpc": FamilyRPC, "@security": FamilySecurity, "@service": FamilyService, "@shell": FamilyShell,
-	"@space": FamilySpace, "@ssh-agent": FamilySSHAgent, "@state": FamilyState, "@status": FamilyStatus,
-	"@teardown": FamilyTeardown, "@test-vms": FamilyTestVMs, "@update": FamilyUpdate, "@usage": FamilyUsage,
-	"@version": FamilyVersion, "@vm-start-policy": FamilyVMStartPolicy, "@yard-rename": FamilyYardRename,
-	"@yards": FamilyYards,
+// familyTokens name each family in the registry and in diagnostics.
+var familyTokens = [familyCount]string{
+	FamilyAccess: "@access", FamilyAuthorize: "@authorize", FamilyCheck: "@check", FamilyCleanup: "@cleanup",
+	FamilyClientProjects: "@client-projects", FamilyConfig: "@config",
+	FamilyCurrentMigration: "@current-migration", FamilyHelp: "@help", FamilyHost: "@host",
+	FamilyInfo: "@info", FamilyInit: "@init", FamilyIntegration: "@integration", FamilyKeys: "@keys",
+	FamilyLifecycle: "@lifecycle", FamilyList: "@list", FamilyLogs: "@logs", FamilyMigrate: "@migrate",
+	FamilyNetwork: "@network", FamilyProfile: "@profile", FamilyProject: "@project",
+	FamilyProjectEnv: "@project-env", FamilyProjectState: "@project-state", FamilyProvision: "@provision",
+	FamilyReleaseTransition: "@release-transition", FamilyRemote: "@remote", FamilyResource: "@resource",
+	FamilyRPC: "@rpc", FamilySecurity: "@security", FamilyService: "@service", FamilyShell: "@shell",
+	FamilySpace: "@space", FamilySSHAgent: "@ssh-agent", FamilyState: "@state", FamilyStatus: "@status",
+	FamilyTeardown: "@teardown", FamilyTestVMs: "@test-vms", FamilyUpdate: "@update", FamilyUsage: "@usage",
+	FamilyVersion: "@version", FamilyVMStartPolicy: "@vm-start-policy", FamilyYardRename: "@yard-rename",
+	FamilyYards: "@yards", FamilyResourceVerb: "@resource",
 }
 
 // Families lists every core family in declaration order.

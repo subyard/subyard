@@ -242,7 +242,7 @@ func newFixture(t *testing.T, options ...fixtureOption) *cliFixture {
 }
 
 // syntheticFixtureRoot builds the default flavour: a private root with a
-// minimal command registry, empty shipped config and homes below it.
+// placeholder command registry, empty shipped config and homes below it.
 func syntheticFixtureRoot(t *testing.T) (string, []string) {
 	t.Helper()
 	root := testkit.TempDir(t)
@@ -251,33 +251,7 @@ func syntheticFixtureRoot(t *testing.T) (string, []string) {
 			t.Fatal(err)
 		}
 	}
-	manifest := strings.Join([]string{
-		"init||@init||forward|mutate|dynamic|public|lifecycle|simple|init|init|--configs --reset --profile --yes --help|",
-		"start||@lifecycle||forward|mutate|never|public|lifecycle|simple|start|start|--yes --help|",
-		"stop||@lifecycle||forward|mutate|dynamic|public|lifecycle|simple|stop|stop|--force --yes --help|",
-		"provision||@provision||forward|mutate|dynamic|public|lifecycle|profiles|provision [profile]|provision|-l --list --yes --help|",
-		"test-vms||@test-vms||forward|mutate|dynamic|public|lifecycle|simple|test-vms <command>|test-vms|--slot -n -f --yes --help|logs status revoke recover",
-		"teardown||@teardown||forward|mutate|dynamic|public|lifecycle|teardown|teardown|teardown|--keep-data --yes --help|",
-		"status||@status||forward|read|never|public|lifecycle|status|status|status|--all --help|",
-		"space||@space||local|read|never|public|lifecycle|simple|space|space|--refresh --help|",
-		"logs||@logs||forward|read|never|public|lifecycle|simple|logs|logs|-f -n --updates --audit --rpc --yes --help|",
-		"usage||@usage||forward|read|never|public|lifecycle|simple|usage|usage|--help|",
-		"ssh-agent||@ssh-agent||deny|mutate|dynamic|public|lifecycle|ssh-agent|ssh-agent <command>|manage temporary SSH access|--key --ttl --json --yes --help|unlock status lock",
-		"shell||@shell||forward|mutate|never|public|lifecycle|project-shell|shell|shell|--root --yes --help|",
-		"clone||@project||local|mutate|dynamic|public|projects|clone|clone <url>|clone|--target --yes --help|",
-		"code||@project||local|mutate|never|public|projects|project|code [project]|code|--yes --help|",
-		"remove||@project||local|mutate|dynamic|public|projects|remove|remove [project]|remove|--soft --yes --help|",
-		"yards||@yards||local|read|never|public|lifecycle|simple|yards|yards|--help|",
-		"remote||@remote||local|mutate|dynamic|public|remote|remote|remote|remote|--yard --yes --help|add repair-key remove list",
-		"update||@update||local|mutate|dynamic|public|lifecycle|simple|update|update|--check --version --offline --rollback --force --yes --help|",
-		"migrate||@current-migration||deny|mutate|dynamic|public|lifecycle|simple|migrate|inspect or finish migrations for the installed release|--check --json --yes --help|",
-		"list||@list||local|read|never|public|projects|simple|list|list|--live --help|",
-		"_info||@info||local|read|never|hidden|internal|none|_info|info||",
-		"_authorize||@authorize||forward|mutate|dynamic|hidden|internal|none|_authorize|authorize||",
-		"rpc||@rpc||local|mutate|dynamic|hidden|internal|none|rpc --stdio|rpc|--stdio|",
-		"_state||@state||local|mutate|dynamic|hidden|internal|none|_state|state||",
-	}, "\n") + "\n"
-	writeCLIFile(t, filepath.Join(root, "config", "commands.registry"), manifest, 0o600)
+	writeCLIFile(t, filepath.Join(root, "config", "commands.registry"), "# generated\n", 0o600)
 	for _, name := range []string{"incus.project.env", "subyard.env", "host.env", "agents.env", "ports.env"} {
 		content := ""
 		// Required context has persistent shipped defaults; command values may

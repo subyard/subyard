@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -100,12 +99,6 @@ func ownerProjectExportFixture(t *testing.T) (*CLI, *preparedCommand, *exportOwn
 	t.Helper()
 	cliFixture := newFixture(t)
 	root, environment := cliFixture.Root, cliFixture.Environment
-	manifestPath := filepath.Join(root, "config", "commands.registry")
-	manifest, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testkit.WriteFile(t, manifestPath, append(manifest, []byte("export||@project||local|mutate|dynamic|public|projects|path|export [path]|export|--yes --help|\n")...), 0o600)
 	facts := &exportOwnerFacts{guest: "yard change", baseline: "controller source"}
 	probe := projectActionObservationProbe{execute: func(request ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
 		if len(request.Command) >= 3 {

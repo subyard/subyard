@@ -37,7 +37,5 @@ jobs:
         run: make build VERSION=0.42.0-test
       - name: Shuffled repeated race tests
         run: umask 0022 && go test -race -shuffle=on -count=2 -timeout=60m ./...
-      - name: Parser fuzzing
-        run: go test ./internal/command -run '^$' -fuzz '^FuzzParseDoesNotPanic$' -fuzztime=60s
       - name: Observation fuzzing
         run: go test ./internal/observation -run '^$' -fuzz '^FuzzValidateJSON$' -fuzztime=60s

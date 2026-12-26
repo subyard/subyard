@@ -32,24 +32,6 @@ const blockedGateTextRefusal = "yard: release gate: release migration-required (
 
 const sealedSourceRefusal = "release source admission: sealed original assets are unavailable or inconsistent; restore the exact original release without changing protected history\n"
 
-// blockedGateAdmissionFixture is a blocked release gate with the shipped config,
-// integration, profile and extra commands added to the fixture manifest.
-func blockedGateAdmissionFixture(t *testing.T, extra ...string) configApplyRepairFixture {
-	t.Helper()
-	fixture := newConfigApplyRepairFixture(t, false)
-	path := filepath.Join(fixture.cli.options.RepositoryRoot, "config", "commands.registry")
-	commands := mustReadConfigFixture(t, path)
-	for _, line := range strings.Split(string(mustReadConfigFixture(t, filepath.Join(repositoryRoot(t), "config", "commands.registry"))), "\n") {
-		for _, name := range append([]string{"config|", "integration|", "profile|"}, extra...) {
-			if strings.HasPrefix(line, name) {
-				commands = append(commands, []byte(line+"\n")...)
-			}
-		}
-	}
-	testkit.WriteFile(t, path, commands, 0o600)
-	return fixture
-}
-
 // operationSession is an RPC session of the default yard of fixture.
 func operationSession(t *testing.T, fixture configApplyRepairFixture) *rpcHandler {
 	t.Helper()
@@ -106,7 +88,7 @@ func TestRunAdmissionBlockedGateRecovery(t *testing.T) {
 			name = "child_" + name
 		}
 		t.Run(name, func(t *testing.T) {
-			fixture := blockedGateAdmissionFixture(t)
+			fixture := newConfigApplyRepairFixture(t, false)
 			options := fixture.cli.options
 			var stdout, stderr bytes.Buffer
 			options.Arguments, options.Stdout, options.Stderr = test.arguments, &stdout, &stderr
@@ -135,14 +117,14 @@ func TestRPCOperationGatePolicy(t *testing.T) {
 	}
 	for _, command := range []string{"start", "init", "teardown"} {
 		t.Run("plan_"+command, func(t *testing.T) {
-			handler := operationSession(t, blockedGateAdmissionFixture(t))
+			handler := operationSession(t, newConfigApplyRepairFixture(t, false))
 			_, err := handler.Handle(context.Background(), rpc.Call{Method: "operation.plan", OperationID: "gate-" + command,
 				Params: json.RawMessage(`{"command":"` + command + `","arguments":[]}`)}, nil)
 			refused(t, err)
 		})
 	}
 	t.Run("plan_migrate", func(t *testing.T) {
-		handler := operationSession(t, blockedGateAdmissionFixture(t))
+		handler := operationSession(t, newConfigApplyRepairFixture(t, false))
 		_, err := handler.Handle(context.Background(), rpc.Call{Method: "operation.plan", OperationID: "gate-migrate",
 			Params: json.RawMessage(`{"command":"migrate","arguments":[]}`)}, nil)
 		// migrate plans its own recovery past the gate.
@@ -151,7 +133,7 @@ func TestRPCOperationGatePolicy(t *testing.T) {
 		}
 	})
 	t.Run("execute_reinspects", func(t *testing.T) {
-		fixture := blockedGateAdmissionFixture(t)
+		fixture := newConfigApplyRepairFixture(t, false)
 		writeCLIFile(t, fixture.readyMarker, "ready\n", 0o600)
 		handler := operationSession(t, fixture)
 		if _, err := handler.Handle(context.Background(), rpc.Call{Method: "operation.plan", OperationID: "gate-execute",
@@ -219,7 +201,7 @@ func TestRPCOperationGateRecoverySkip(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run("plan_"+test.name, func(t *testing.T) {
-			handler := operationSession(t, blockedGateAdmissionFixture(t, "cleanup|"))
+			handler := operationSession(t, newConfigApplyRepairFixture(t, false))
 			if test.setup == "identity" {
 				pendingIdentity(t, handler)
 			}
@@ -233,7 +215,7 @@ func TestRPCOperationGateRecoverySkip(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run("execute_"+test.name, func(t *testing.T) {
-			fixture := blockedGateAdmissionFixture(t, "cleanup|")
+			fixture := newConfigApplyRepairFixture(t, false)
 			writeCLIFile(t, fixture.readyMarker, "ready\n", 0o600)
 			handler := operationSession(t, fixture)
 			id := "recovery-execute-" + test.name
@@ -270,11 +252,6 @@ func TestRPCOperationGateRecoverySkip(t *testing.T) {
 func TestRunAdmissionTeardownFull(t *testing.T) {
 	fixture, _ := newResourceCommandFixture(t)
 	root, environment := fixture.Root, fixture.Environment
-	shipped, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "commands.registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeCLIFile(t, filepath.Join(root, "config", "commands.registry"), string(shipped), 0o600)
 	environment = append(environment,
 		"YARD_RUNTIME_ROOT=relative-admission-probe",
 		"SUBYARD_YARD=admission-missing",
@@ -461,11 +438,6 @@ func TestRunAdmissionSelectorPaths(t *testing.T) {
 			t.Run(strings.Join(test.arguments, "_"), func(t *testing.T) {
 				cliFixture, _ := newResourceCommandFixture(t)
 				root, environment := cliFixture.Root, cliFixture.Environment
-				shipped, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "commands.registry"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				writeCLIFile(t, filepath.Join(root, "config", "commands.registry"), string(shipped), 0o600)
 				environment = append(environment,
 					"YARD_RUNTIME_ROOT=relative-admission-probe",
 					"SUBYARD_YARD=admission-missing",

@@ -39,12 +39,6 @@ func TestFullUninstallDoesNotRequireMigration(t *testing.T) {
 			t.Run(state+"/"+invocation.name, func(t *testing.T) {
 				fixture := newFixture(t)
 				root, environment := fixture.Root, fixture.Environment
-				registryPath := filepath.Join(root, "config", "commands.registry")
-				registry, err := os.ReadFile(registryPath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				fixture.Write(registryPath, string(bytes.Replace(registry, []byte("teardown||"), []byte("teardown|uninstall|"), 1)))
 				runtimeRoot := filepath.Join(root, "runtime")
 				capture := filepath.Join(root, "v2-candidate-inspections")
 				environment = append(environment, "YARD_RUNTIME_ROOT="+runtimeRoot, "V2_GATE_CAPTURE="+capture)

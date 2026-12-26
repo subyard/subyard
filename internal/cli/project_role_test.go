@@ -51,12 +51,6 @@ func TestCanonicalProjectRoleDenialPreservesStaleControllerState(t *testing.T) {
 			t.Run(name+"/"+test.name, func(t *testing.T) {
 				fixture := newFixture(t, withCommands("ssh", "code"))
 				root, environment, stateDirectory := fixture.Root, fixture.Environment, filepath.Join(fixture.ConfigHome, "projects")
-				manifest := filepath.Join(root, "config", "commands.registry")
-				current, err := os.ReadFile(manifest)
-				if err != nil {
-					t.Fatal(err)
-				}
-				writeCLIFile(t, manifest, string(current)+"sync||@project||local|mutate|dynamic|public|projects|project-target|sync [path]|sync|--name --target --yes --help|\n", 0o600)
 				writeDisabledProjectRole(t, root)
 				if err := os.Mkdir(stateDirectory, 0o700); err != nil {
 					t.Fatal(err)
@@ -316,12 +310,6 @@ func TestProjectRoleDirectInternalEndpointRejectsAdmission(t *testing.T) {
 	fixture := newFixture(t, withWorkingDir(""))
 	root, stateDirectory := fixture.Root, filepath.Join(fixture.ConfigHome, "projects")
 	writeDisabledProjectRole(t, root)
-	manifest := filepath.Join(root, "config", "commands.registry")
-	current, err := os.ReadFile(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeCLIFile(t, manifest, string(current)+"_project-state||@project-state||local|mutate|dynamic|hidden|internal|none|_project-state|owner project state||\n", 0o600)
 	for _, arguments := range [][]string{
 		{"_project-state", "preview", "/synthetic/source", "sync", "sample", "0"},
 		{"_state", "upsert-yard", "sample-id", "sample", "sync", "yard", "yard"},
@@ -474,12 +462,6 @@ func TestOwnerProjectAssessmentDoesNotWriteState(t *testing.T) {
 			t.Run(test.name+map[bool]string{false: "/absent", true: "/legacy"}[legacy], func(t *testing.T) {
 				fixture := newFixture(t, withWorkingDir(""))
 				root, environment, stateDirectory := fixture.Root, fixture.Environment, filepath.Join(fixture.ConfigHome, "projects")
-				manifest := filepath.Join(root, "config", "commands.registry")
-				current, err := os.ReadFile(manifest)
-				if err != nil {
-					t.Fatal(err)
-				}
-				writeCLIFile(t, manifest, string(current)+"_project-state||@project-state||local|mutate|dynamic|hidden|internal|none|_project-state|owner project state||\n", 0o600)
 				if legacy {
 					store, err := state.NewFileStore(stateDirectory)
 					if err != nil {

@@ -24,7 +24,6 @@ func clientProjectsFixture(t *testing.T, options ...fixtureOption) *cliFixture {
 	t.Helper()
 	// These constructors leave WorkingDir empty, as before the fixture.
 	fixture := newFixture(t, append([]fixtureOption{withWorkingDir(""), withYards("named", "remote"), withEnv("SUBYARD_HOST_ID=local-owner")}, options...)...)
-	fixture.Write("config/commands.registry", fixture.Read("config/commands.registry")+"desktop||@client-projects|synthetic|local|mutate|never|public|projects|integration|desktop <command>|export projects|--check --config --help|export open\n")
 	return fixture
 }
 
@@ -37,7 +36,7 @@ func TestClientProjectsSelectsExactlyOneLocalYard(t *testing.T) {
 			incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{
 				"subyard/yard": {Status: "RUNNING"}, "subyard-named/yard-named": {Status: "RUNNING"},
 			}}
-			program := fixture.New(Options{Arguments: []string{"-Y", selector, "desktop", "export", "--check"}, Incus: incus})
+			program := fixture.New(Options{Arguments: []string{"-Y", selector, "codex", "export", "--check"}, Incus: incus})
 			base, err := program.loadContext("default")
 			if err != nil {
 				t.Fatal(err)
@@ -71,7 +70,7 @@ func TestClientProjectsSelectsExactlyOneLocalYard(t *testing.T) {
 				return nil
 			}
 			program.options.ClientProjects = func(_ context.Context, tool string, export clientprojects.Export, override string) (clientprojects.Plan, error) {
-				if tool != "synthetic" || override != "" {
+				if tool != "codex" || override != "" {
 					t.Fatal("client dispatch lost arguments")
 				}
 				received = export
@@ -103,7 +102,7 @@ func TestClientProjectsOpenAndRetryAfterUnchangedExport(t *testing.T) {
 		instance.Status = "RUNNING"
 		incus.Instances["subyard/yard"] = instance
 		program := fixture.New(Options{
-			Arguments: []string{"desktop", "open"}, Incus: incus, Stdout: &stdout, Stderr: &stderr,
+			Arguments: []string{"codex", "open"}, Incus: incus, Stdout: &stdout, Stderr: &stderr,
 			ClientYardProbe: func(context.Context, domain.Context, domain.OwnerYard) error { return nil },
 			ClientProjects: func(context.Context, string, clientprojects.Export, string) (clientprojects.Plan, error) {
 				return clientprojects.Plan{Target: "/synthetic/config", Changed: changed,
@@ -186,7 +185,7 @@ func TestClientProjectsRemoteFreshAndFailClosed(t *testing.T) {
 			incus.Instances["subyard/yard"] = instance
 			incus.Instances["subyard-named/yard-named"] = ports.InstanceInfo{Status: "RUNNING"}
 			program := fixture.New(Options{
-				Arguments: []string{"-Y", selector, "desktop", "export"}, Incus: incus, Stdout: &stdout, Stderr: &stderr,
+				Arguments: []string{"-Y", selector, "codex", "export"}, Incus: incus, Stdout: &stdout, Stderr: &stderr,
 				ClientYardProbe: func(_ context.Context, route domain.Context, yard domain.OwnerYard) error {
 					if scenario == "probe" {
 						return errors.New("L1 unavailable")
@@ -286,7 +285,7 @@ func TestClientProjectsRPCRefusedBeforePreparation(t *testing.T) {
 	defer handler.closePlans()
 	for _, arguments := range [][]string{{"export", "--check"}, {"export"}, {"open"}} {
 		for _, exact := range []bool{false, true} {
-			params, err := json.Marshal(map[string]any{"command": "desktop", "arguments": arguments, "exact": exact})
+			params, err := json.Marshal(map[string]any{"command": "codex", "arguments": arguments, "exact": exact})
 			if err != nil {
 				t.Fatal(err)
 			}

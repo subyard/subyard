@@ -54,13 +54,6 @@ func newOwnerProjectCopyFixture(t *testing.T) (*cliFixture, *CLI, *preparedComma
 	t.Helper()
 	cliFixture := newFixture(t)
 	root, environment := cliFixture.Root, cliFixture.Environment
-	manifestPath := filepath.Join(root, "config", "commands.registry")
-	manifest, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest = append(manifest, []byte("sync||@project||local|mutate|dynamic|public|projects|project-target|sync [path]|sync|--name --target --yes --help|\n")...)
-	testkit.WriteFile(t, manifestPath, manifest, 0o600)
 	testkit.WriteFile(t, filepath.Join(root, "config/projects-changed.sh"), []byte("#!/bin/sh\n"), 0o644)
 	contentChanged := false
 	var prepared *preparedCommand

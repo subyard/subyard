@@ -32,19 +32,6 @@ func TestPreparedCommandFailureStillAuditsInvocation(t *testing.T) {
 	}
 }
 
-func TestUnknownCoreHandlerFailsStartup(t *testing.T) {
-	_, root, environment, _ := newPreparationParityFixture(t)
-	path := filepath.Join(root, "config", "commands.registry")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeCLIFile(t, path, strings.Replace(string(data), "start||@lifecycle|", "start||@unregistered|", 1), 0o600)
-	if _, err := New(Options{RepositoryRoot: root, Environment: environment}); err == nil || !strings.Contains(err.Error(), "@unregistered") {
-		t.Fatalf("unknown handler startup error = %v", err)
-	}
-}
-
 func TestRPCPlanLimitAndDuplicatePreserveOwnedPlans(t *testing.T) {
 	cliFixture, root, environment, _ := newPreparationParityFixture(t)
 	program := cliFixture.New(Options{RepositoryRoot: root, Environment: environment, WorkingDir: root, Incus: lifecycleIncus()})

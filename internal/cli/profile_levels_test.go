@@ -175,22 +175,6 @@ func TestScopedProfileGitEditIsPushedAndApplied(t *testing.T) {
 		cli.baseEnv[name] = value
 	}
 	source := configGitAuthoringFixture{t: t, fixture: fixture, environment: append(fixture.Environment, identity...)}
-	manifest := filepath.Join(fixture.Root, "config", "commands.registry")
-	registry, err := os.ReadFile(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(registry), "\nconfig|") {
-		shipped, err := os.ReadFile(filepath.Join("..", "..", "config", "commands.registry"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, line := range strings.Split(string(shipped), "\n") {
-			if strings.HasPrefix(line, "config|") {
-				writeCLIFile(t, manifest, string(registry)+line+"\n", 0600)
-			}
-		}
-	}
 	source.run(0, "config", "sync", "connect", remote, "--host-id", "owner-a", "--checkout", filepath.Join(testkit.TempDir(t), "checkout"), "--yes")
 	before := profileLevelFiles(t, path)
 	for _, step := range []struct{ verb, want string }{

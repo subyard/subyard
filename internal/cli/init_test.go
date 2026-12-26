@@ -640,11 +640,6 @@ func TestProfileOnlySettingsAreIgnoredAndReported(t *testing.T) {
 	}
 
 	// No operation refuses because of them, including operations that apply yard settings.
-	shipped, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "commands.registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeCLIFile(t, filepath.Join(root, "config", "commands.registry"), string(shipped), 0o600)
 	if code, stdout, stderr := run([]string{"config", "show"}, Options{}); code != 0 || !reports(stdout) {
 		t.Fatalf("config show hid ignored assignments: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}

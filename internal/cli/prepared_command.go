@@ -35,7 +35,7 @@ import (
 )
 
 // coreCommandBehavior binds a family's Traits to its preparation and physical
-// leaves. User-facing metadata continues to come from the command manifest.
+// leaves. User-facing metadata comes from the command table.
 type coreCommandBehavior struct {
 	prepare        func(*preparedCommand, context.Context, *setup.Draft) error
 	shellActions   func(string) map[string]map[string]ports.AdapterAction
@@ -144,16 +144,6 @@ func familyShellActions(family command.Family) func(string) map[string]map[strin
 
 func unsupportedFamily(family command.Family) error {
 	return fmt.Errorf("unsupported core handler %q", family)
-}
-
-// validateFamilyBindings refuses a family whose Traits and preparation disagree.
-func validateFamilyBindings() error {
-	for _, family := range command.Families() {
-		if prepared := familyPreparation(family) != nil; prepared != family.Traits().Prepared {
-			return unsupportedFamily(family)
-		}
-	}
-	return nil
 }
 
 func lifecycleShellActions(root string) map[string]map[string]ports.AdapterAction {

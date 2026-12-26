@@ -36,10 +36,6 @@ const (
 // command manifest and a synthetic profile resource. Release-gate inspection fails with a
 // distinctive configuration error, so consulting it is observable without side effects.
 func TestRunAdmissionStages(t *testing.T) {
-	shipped, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "commands.registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	cases := []struct {
 		arguments []string
 		want      runStage
@@ -140,7 +136,6 @@ func TestRunAdmissionStages(t *testing.T) {
 		t.Run(strings.Join(test.arguments, "_"), func(t *testing.T) {
 			cliFixture, _ := newResourceCommandFixture(t)
 			root, environment := cliFixture.Root, cliFixture.Environment
-			writeCLIFile(t, filepath.Join(root, "config", "commands.registry"), string(shipped), 0o600)
 			environment = append(environment,
 				"YARD_RUNTIME_ROOT=relative-admission-probe",
 				"SUBYARD_YARD=admission-missing",
@@ -175,15 +170,10 @@ func TestRunAdmissionStages(t *testing.T) {
 }
 
 func TestHardCleanupFencesEarlyMutationPaths(t *testing.T) {
-	shipped, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "commands.registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, arguments := range [][]string{{"update", "--yes"}, {"migrate", "--yes"}, {"host", "rename", "other"}, {"config", "apply", "--all-local", "--yes"}, {"teardown", "--full", "--yes"}} {
 		t.Run(strings.Join(arguments, "_"), func(t *testing.T) {
 			cliFixture, _ := newResourceCommandFixture(t)
 			root, environment := cliFixture.Root, cliFixture.Environment
-			writeCLIFile(t, filepath.Join(root, "config", "commands.registry"), string(shipped), 0600)
 			home := filepath.Join(root, "recovery-owner")
 			directory := filepath.Join(home, "cleanup", "pending")
 			if err := os.MkdirAll(directory, 0700); err != nil {
@@ -204,10 +194,6 @@ func TestHardCleanupFencesEarlyMutationPaths(t *testing.T) {
 // context loading. Each case requires the exit code and a diagnostic or output owned by the
 // expected path, so an unrelated early exit cannot satisfy it.
 func TestRunAdmissionEarlyPaths(t *testing.T) {
-	shipped, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "commands.registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	cases := []struct {
 		arguments []string
 		stdin     string
@@ -239,7 +225,6 @@ func TestRunAdmissionEarlyPaths(t *testing.T) {
 		t.Run(strings.Join(test.arguments, "_"), func(t *testing.T) {
 			cliFixture, _ := newResourceCommandFixture(t)
 			root, environment := cliFixture.Root, cliFixture.Environment
-			writeCLIFile(t, filepath.Join(root, "config", "commands.registry"), string(shipped), 0o600)
 			environment = append(environment,
 				"YARD_RUNTIME_ROOT=relative-admission-probe",
 				"SUBYARD_YARD=admission-missing",
@@ -276,11 +261,6 @@ func TestRunAdmissionEarlyPaths(t *testing.T) {
 func TestAdmissionPolicy(t *testing.T) {
 	cliFixture, _ := newResourceCommandFixture(t)
 	root, environment := cliFixture.Root, cliFixture.Environment
-	shipped, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "commands.registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeCLIFile(t, filepath.Join(root, "config", "commands.registry"), string(shipped), 0o600)
 	program := cliFixture.New(Options{RepositoryRoot: root, Program: "yard", Environment: environment, WorkingDir: root})
 	type want struct {
 		readOnly      bool

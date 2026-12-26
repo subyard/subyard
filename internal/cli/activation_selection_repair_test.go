@@ -421,14 +421,6 @@ func completedSourceAuthoringFixture(t *testing.T, migrateLedger bool, extraAsse
 	oldRoot := f.cli.options.RepositoryRoot
 	runtimeRoot := f.cli.env["YARD_RUNTIME_ROOT"]
 	root := filepath.Join(runtimeRoot, "releases", "1.2.3-aaaaaaaaaaaa")
-	commandsPath := filepath.Join(oldRoot, "config/commands.registry")
-	commands := mustReadConfigFixture(t, commandsPath)
-	for _, line := range strings.Split(string(mustReadConfigFixture(t, filepath.Join(repositoryRoot(t), "config/commands.registry"))), "\n") {
-		if strings.HasPrefix(line, "integration|") || strings.HasPrefix(line, "profile|") || strings.HasPrefix(line, "config|") {
-			commands = append(commands, []byte(line+"\n")...)
-		}
-	}
-	testkit.WriteFile(t, commandsPath, commands, 0o600)
 	agentsPath := filepath.Join(oldRoot, "config/agents.env")
 	agents := append(mustReadConfigFixture(t, agentsPath), []byte("AGENT_claude_COMMAND=synthetic-cli\nAGENT_claude_PROVISION=${SUBYARD_CONFIG_DIR}/synthetic-integration-provision.sh\n")...)
 	testkit.WriteFile(t, agentsPath, agents, 0o600)

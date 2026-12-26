@@ -108,7 +108,7 @@ func TestRepairIsOnlyAChangeTheSessionPlans(t *testing.T) {
 }
 
 func TestGateRefusalOffersItsRecoveryAsRepair(t *testing.T) {
-	handler := operationSession(t, blockedGateAdmissionFixture(t))
+	handler := operationSession(t, newConfigApplyRepairFixture(t, false))
 	_, fault := rpcCall(handler, rpc.MethodOperationPlan, "blocked", map[string]any{"command": "start", "arguments": []string{}, "exact": true})
 	data, ok := rpc.DecodeErrorData(fault)
 	if !ok || data.Gate == nil || len(data.Refusals) != 1 || data.Refusals[0].Action == nil {
@@ -283,7 +283,6 @@ func (runner lifecycleGuardRunner) Run(ctx context.Context, request domain.Adapt
 
 func TestStopWithAnOpenSSHConnectionOffersTheKeyLock(t *testing.T) {
 	fixture := newFixture(t)
-	fixture.Write("config/commands.registry", string(mustReadConfigFixture(t, filepath.Join(repositoryRoot(t), "config", "commands.registry"))), 0o600)
 	incus := lifecycleIncus()
 	instance := incus.Instances["subyard/yard"]
 	instance.Status = "Running"
@@ -347,7 +346,7 @@ func TestStopWithAnOpenSSHConnectionOffersTheKeyLock(t *testing.T) {
 
 // Revoking a key stays plannable while the release gate refuses other changes.
 func TestSSHAgentLockPlansDuringReleaseRecovery(t *testing.T) {
-	handler := operationSession(t, blockedGateAdmissionFixture(t))
+	handler := operationSession(t, newConfigApplyRepairFixture(t, false))
 	if _, fault := planRepair(handler, "lock", &rpc.Repair{Command: "ssh-agent", Arguments: []string{"lock"}}); fault != nil {
 		t.Fatal(fault)
 	}

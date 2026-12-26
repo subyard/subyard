@@ -366,25 +366,6 @@ func secureTempDirectory(t *testing.T) string {
 	return directory
 }
 
-func TestPreparedCommandManifestCompletenessRejectsUnownedMutation(t *testing.T) {
-	if _, err := command.Parse(strings.NewReader(
-		"future||@future||local|mutate|dynamic|public|lifecycle|simple|future|future command||\n",
-	)); err == nil || !strings.Contains(err.Error(), "@future") {
-		t.Fatalf("unowned mutating handler passed validation: %v", err)
-	}
-}
-
-func TestRepositoryPreparedCommandManifestIsComplete(t *testing.T) {
-	fixture := newFixture(t, withCheckoutConfig(), withWorkingDir(""))
-	program := fixture.New(Options{})
-	if err := validateFamilyBindings(); err != nil {
-		t.Fatal(err)
-	}
-	if err := program.manifest.Specs(true); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestPreparedPlanUsesOneStepsSnapshot(t *testing.T) {
 	for _, assessed := range []bool{false, true} {
 		t.Run(strconv.FormatBool(assessed), func(t *testing.T) {
