@@ -39,6 +39,15 @@ type Profile struct {
 	Resources         []string `json:"resources"`
 	// Provenance lists each settings level's decision; the last one is effective.
 	Provenance []ProfileDecision `json:"provenance,omitempty"`
+	Setup      *ProfileSetup     `json:"setup,omitempty"`
+}
+
+// ProfileSetup is what a client asks for to connect a profile. The profile's
+// credential is not a field: it goes over protected input.
+type ProfileSetup struct {
+	Title        string          `json:"title"`
+	Instructions []string        `json:"instructions"`
+	Fields       []profile.Field `json:"fields"`
 }
 
 // ProfileDecision is one level's decision about a profile, without its path.
@@ -96,6 +105,9 @@ func (service Service) ProfileList(ctx context.Context) (ProfileList, error) {
 			if declaration.Name == name {
 				version := declaration.SchemaVersion
 				entry.DescriptorVersion = &version
+				if declaration.Setup != nil && declaration.OwnerService != "" {
+					entry.Setup = &ProfileSetup{declaration.Setup.Title, declaration.Setup.Instructions, declaration.Setup.Fields}
+				}
 			}
 		}
 		entry.Eligible, entry.Eligibility, err = config.EnvironmentProfileEligibility(loaded.Context.Paths.ConfigDir, loaded.Context.YardName, loaded.Environment, loaded.Catalog, name)

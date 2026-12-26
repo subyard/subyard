@@ -300,6 +300,19 @@
         "maxBytes"
       ],
       "additionalProperties": false
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "maxBytes"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [

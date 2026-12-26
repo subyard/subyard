@@ -51,6 +51,8 @@ yard -Y default profile setup github
 Setup does not select the profile or change the yard runtime. The connection is shared by enabled
 yards on this owner; a second yard reuses it. Ordinary interactive init also offers this setup for
 selected profiles. Profile commands run on the owner host, where the protected download is available.
+A desktop client can connect the App without a terminal, also on a connected host; see
+[Setup from a desktop client](#setup-from-a-desktop-client).
 
 1. Create a GitHub App, choose its repository permissions, install it on the intended repositories,
    and download its RSA private key. Follow [GitHub’s App setup](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app).
@@ -77,13 +79,13 @@ material can be restored without duplicating a ledger entry. Existing malformed 
 unsafe key files are reported and preserved for explicit repair. Connection rotation remains a
 `yard keys rotate` operation.
 
-`--yes`, `ASSUME_YES=1`, non-interactive runs, RPC planning, `init --configs` and `init --reset`
+`--yes`, `ASSUME_YES=1`, non-interactive runs, ordinary RPC sessions, `init --configs` and `init --reset`
 do not collect setup input. A synchronized connection can be restored non-interactively, and
 ordinary init can migrate a valid legacy key plus protected local settings under its existing
 confirmation. When required inputs are missing, non-interactive init reports how to finish setup
 on the owner host. Non-interactive profile enable/setup require a complete connection or a ledger
-entry that can be restored without input. Remote controllers do not receive the App key or prompt
-for a local download.
+entry that can be restored without input. A terminal command for a remote yard does not ask for a
+local download.
 For a fresh Hermes yard, its preset already selects `hermes github`; after creating the yard,
 plain `yard -Y hermes init` also resumes any postponed setup.
 
@@ -93,6 +95,19 @@ contents are rejected before publishing a connection; source permissions may alr
 have been tightened. Setup validates the local key and config, but does not contact GitHub or mint
 a token. Verify actual installation permissions afterward with a wrapped command against an
 intended repository, as shown below.
+
+### Setup from a desktop client
+
+A client gives both identifiers as arguments of the plan and shows that plan, which names every host
+that can read the key. Only after your confirmation does it send the key, over the
+[protected-input stream](../api/yard-rpc/v1/README.md#protected-input). The key goes from the
+computer of the client to the owner host you connect, over that host's pinned SSH connection when it is remote. The
+owner stores it as terminal setup does; the client keeps nothing and the key never enters a yard,
+an argument or a log. The client then enables the profile with an ordinary plan.
+
+The host needs its credential ledger, which `yard init` creates. An existing connection is not
+replaced: rotate its key with `yard keys rotate`. Local settings or a key-only file of an older
+setup need the terminal command above.
 
 ## Manual setup and automation
 

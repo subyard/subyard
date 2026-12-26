@@ -100,7 +100,7 @@ invalid_params: keys trust needs @peer
 invalid_params: keys untrust needs @peer
 
 === keys add
-interactive_or_payload_command: this form reads a value: rpc --protected-input accepts keys add, keys rotate and keys resolve --rotate without --file
+interactive_or_payload_command: this form reads a value: rpc --protected-input accepts keys add, keys rotate and keys resolve --rotate without --file, profile setup with --field, and the verb of an app that returns a link
 
 === keys import
 invalid_params: keys import needs a source file
@@ -124,7 +124,7 @@ interactive_or_payload_command: credentials require dedicated owner-local transp
 plan_failed: host credential ledger is not initialized — run: yard init
 
 === keys rotate
-interactive_or_payload_command: this form reads a value: rpc --protected-input accepts keys add, keys rotate and keys resolve --rotate without --file
+interactive_or_payload_command: this form reads a value: rpc --protected-input accepts keys add, keys rotate and keys resolve --rotate without --file, profile setup with --field, and the verb of an app that returns a link
 
 === keys rollback
 invalid_params: keys rollback needs a credential ID and revision ID
@@ -151,7 +151,7 @@ invalid_params: keys trust needs @peer
 invalid_params: keys untrust needs @peer
 
 === {"exact":true} keys add
-interactive_or_payload_command: this form reads a value: rpc --protected-input accepts keys add, keys rotate and keys resolve --rotate without --file
+interactive_or_payload_command: this form reads a value: rpc --protected-input accepts keys add, keys rotate and keys resolve --rotate without --file, profile setup with --field, and the verb of an app that returns a link
 
 === {"exact":true} keys import
 invalid_params: keys import needs a source file
@@ -175,7 +175,7 @@ interactive_or_payload_command: credentials require dedicated owner-local transp
 plan_failed: host credential ledger is not initialized — run: yard init
 
 === {"exact":true} keys rotate
-interactive_or_payload_command: this form reads a value: rpc --protected-input accepts keys add, keys rotate and keys resolve --rotate without --file
+interactive_or_payload_command: this form reads a value: rpc --protected-input accepts keys add, keys rotate and keys resolve --rotate without --file, profile setup with --field, and the verb of an app that returns a link
 
 === {"exact":true} keys rollback
 invalid_params: keys rollback needs a credential ID and revision ID

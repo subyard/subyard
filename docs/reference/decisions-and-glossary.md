@@ -389,7 +389,7 @@ prepared-command pipeline owns canonical args/context/typed state/plan/execute/c
 RPC share prepare/execute; direct boundary owns preview/prompt/audit, RPC bounded single-use
 storage and wire errors. New public mutating commands enter this pipeline or have an explicit
 dedicated non-RPC reason. Sessions and generic profile resources retain their own workflows; a
-credential value uses the protected-input stream. No plugin framework/reflection/generic DAG/second command allowlist
+credential value and a pairing link use the protected-input stream. No plugin framework/reflection/generic DAG/second command allowlist
 is needed.
 
 Policy follows actual effect, blast radius, and recovery: exactly never, prompt-default-yes, or
@@ -436,11 +436,15 @@ durable release/config authorization survives outer plan expiry/disconnect.
 Protected input never enters an RPC frame, argument, environment, audit, log or error. `yard rpc
 --protected-input` carries one operation on one stream: the owner shows the exact plan, takes its
 digest as the confirmation, only then asks for the announced number of raw bytes, and executes once.
-It admits only the operations that read such a value, through the admission of the RPC session, and
+It admits only the operations that read such a value (credential values and the credential of a new
+profile connection, whose nonsecret fields are ordinary plan arguments), through the admission of the RPC session, and
 the owner issues every deadline. Until the operation reads the value under its lock, a lost client, a
 signal or a deadline stores nothing; from then on nothing cuts the write. A client that lost the
 result must treat it as unknown and read the current state first: a new stream is a new operation and
-can store the value again. A remote client uses the owner's pinned SSH connection, and the value is
+can store the value again. The link of an app goes the other way on the same stream: only after the
+operation and its verification succeeded, once, as raw bytes, and only for a Tailscale address; a
+failure after the app began to restart is unknown, never success. The verb that issues the link is
+the only `external-change` action that `PLAN_VERBS` admits. A remote client uses the owner's pinned SSH connection, and the value is
 stored on that owner. SSH key passphrases keep their own workflow.
 
 A v1 operation step fact has a 512-byte limit. Init keeps readable paths when they fit and
@@ -738,7 +742,7 @@ consumer file prevents mixing IDs and keys across revisions; local paths and tra
 are excluded. Existing PEM-only entries migrate through ordinary init, preserving local-only scope.
 
 Long-lived App private keys/PATs/refresh tokens stay on owner in protected encrypted-ledger
-consumer. Short-lived installation token may enter L1 command environment without Git/gh
+consumer; a desktop client may deliver a new App key to it once over protected input and keeps nothing. Short-lived installation token may enter L1 command environment without Git/gh
 auth-store persistence, remaining valid until GitHub expiry (up to an hour), not revoked at
 command completion. Installed App permissions/repositories define scope. Per-call approval/typed
 operation allowlists/hard push boundary are outside current credential contract; agent
@@ -789,7 +793,8 @@ catalogs rather than polling worktree.list; periodic discovery does not run sett
 convergence.
 
 Project-action per-repo errors yield warnings without aborting unrelated work; explicit sync
-fails on incomplete registration, status explains cause. Restart never emits pairing capability
+fails on incomplete registration, status explains cause. Restart never emits pairing capability;
+`pair` gives it to the terminal or once to a client over the protected stream;
 but stock startup may recreate protected unused offer; existing grants/state/projects survive,
 unused copied offer may expire. Stock shutdown can kill PTY/agent process trees, so preserved
 layouts/grants do not promise running-process preservation. Restart/update follows completed

@@ -49,6 +49,7 @@ type ResourceClientData struct {
 	Kind     string            `json:"kind"`
 	Name     string            `json:"name,omitempty"`
 	Endpoint *ResourceEndpoint `json:"endpoint,omitempty"`
+	Verb     string            `json:"verb,omitempty"`
 }
 
 type ResourceEndpoint struct {
@@ -119,15 +120,15 @@ func (service Service) resourceClient(definition resource.Definition) *ResourceC
 			}
 		}
 	case resource.ClientPairingLink:
-		client.Endpoint = resourceEndpoint(service.Loaded.Environment, *definition.Proxy)
+		client.Endpoint, client.Verb = PrivateEndpoint(service.Loaded.Environment, *definition.Proxy), definition.Client.Verb
 	}
 	return client
 }
 
-// resourceEndpoint is the assigned private endpoint of a resource proxy, or nil
+// PrivateEndpoint is the assigned private endpoint of a resource proxy, or nil
 // when its settings are not assigned or its address policy refuses them. A name
 // is not resolved: bring-up refuses one that is not the owner's tailnet address.
-func resourceEndpoint(environment map[string]string, proxy resource.ProxyContract) *ResourceEndpoint {
+func PrivateEndpoint(environment map[string]string, proxy resource.ProxyContract) *ResourceEndpoint {
 	host, text := environment[proxy.AdvertiseHostSetting], environment[proxy.HostPortSetting]
 	port, err := strconv.Atoi(text)
 	if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != text {

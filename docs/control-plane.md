@@ -358,7 +358,8 @@ something:
 - A command that was cancelled before it got the owner lock, or while it waited for it, changes
   nothing.
 - `yard rpc --protected-input` finishes a write that has taken its value; until then a signal or the
-  end of the input drops it. Before it asks for the value, its process leaves the client's process
+  end of the input drops it. An operation that returns a link has no such point: closing the input cancels
+  it at any time. Before it asks for the value, its process leaves the client's process
   group and gives up its terminal, so Ctrl+C there does not reach the tools of that write, and a tool
   that would ask there, as for the passphrase of a signing key, fails instead of waiting.
 - Read-only probes are killed at once. Interactive resource sessions keep their own
@@ -418,7 +419,9 @@ The switched surface exposes `command.list`, `context.get`, `operation.route`, `
 public mutating core command whose handler family supports preparation. Interactive terminal and
 credential values keep their dedicated transport rather than treating human
 stdin/stdout as a typed result: a value from a file of the owner is an ordinary exact plan, and any
-other value uses `yard rpc --protected-input` (capability `operation-input-v1`). Its server-side plan is bounded and single-use; execution requires an
+other value uses `yard rpc --protected-input` (capability `operation-input-v1`), as does the credential of
+a profile setup, whose fields are plan arguments (`profile-setup-input-v1`). The same stream returns the pairing link
+of an app (`operation-output-v1`). Its server-side plan is bounded and single-use; execution requires an
 explicit `confirmed=true`. The `operation-exact-plan-v1` capability adds `exact:true` to
 `operation.plan`. Its response contains `schema`, the owner `plan`, its `digest` and `expiresAt`.
 An unavailable Incus backend during command preparation yields `plan_failed`. Invalid
@@ -2955,7 +2958,7 @@ CONTEXT_ENV="SAMPLE_RUN_CONTEXT"   # optional inherited nonsecret metadata for r
 READINESS=v1                      # optional silent readiness verb for detailed status
 PLAN_VERBS="up sync down"         # optional verbs with a v2 plan, or none
 YARD_KINDS=container              # optional yard kinds the resource runs in
-CLIENT="ssh-machine 32"           # optional client on another computer, or pairing-link
+CLIENT="ssh-machine 32"           # optional client on another computer, or "pairing-link VERB"
 ```
 
 `ACTION` is repeatable and is the source of the public verb list. Its assessment and recovery classes
@@ -3016,13 +3019,18 @@ settings are valid.
 `PLAN_VERBS` lists the verbs whose handler prepares a v2 plan. Only they run as an exact plan, in the
 terminal, over Yard RPC and for a remote yard; the owner of a remote yard runs every other verb as its
 own command. A listed verb must be declared and may only write, so a `bounded-write` verb becomes
-plannable here; read, session and `external-change` actions are refused. Without the record the verbs
+plannable here; read, session and `external-change` actions are refused. The one exception is the link verb
+that `CLIENT` names: it may be an `external-change`. Without the record the verbs
 that only mutate or destroy without external-system impact count as planned; a handler that still
 returns v1 for them must declare `PLAN_VERBS=none`. An owner IPv4 ingress must list its bring-up and
 shutdown. `YARD_KINDS` lists `container`, `vm` or both; without it the resource runs in every kind.
 `CLIENT` says how an application on another computer connects, as data without a command or template:
 `ssh-machine LIMIT` adds the yard as a named SSH machine with at most `LIMIT` (1 to 64) characters, and
-`pairing-link` opens a link that the resource's own pairing prints and requires a private `PROXY`.
+`pairing-link [VERB]` opens a link that the resource's own pairing prints and requires a private `PROXY`.
+`VERB` is the listed verb that issues the link. An ordinary RPC session refuses it and a remote yard's
+owner runs it as its own command; only `yard rpc --protected-input` (capability `operation-output-v1`) returns
+its link, and only for a Tailscale address. The handler then writes the link as one line to the
+descriptor in `SUBYARD_RESOURCE_OUTPUT_FD`, and otherwise as the last line of standard output.
 
 `READINESS=v1` declares a silent `readiness` verb that reports what the operator should repair in
 a working resource. Detailed status and the [yard state](#yard-state-snapshots) refresh run it, with the environment of `is-up`, after `is-up` answers
@@ -3479,6 +3487,8 @@ Unknown fields, unsupported versions, unsafe relative paths and duplicate consum
 - `setup` declares nonsecret fields, prompts, config filename and an owned credential consumer.
   Interactive init and scoped profile enable/setup prepare these inputs before their single confirmation. They check
   descriptor/config/source drift before applying; automation never answers profile prompts.
+  A profile with `owner_service` publishes the fields in `profile.list`, and an RPC client can set it
+  up over the protected-input stream without any code of the profile.
   `sync_fields` includes declared fields with the key in the encrypted consumer; local key override
   paths remain excluded. Existing protected settings and key-only entries can migrate under normal
   init consent; synchronized settings restore without interactive input. Validation is generic;

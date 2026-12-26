@@ -38,7 +38,7 @@ type Definition struct {
 	Readiness          string   `json:",omitempty"` // ReadinessV1: the handler answers the silent readiness verb.
 	// PlanVerbs are the verbs whose handler prepares a v2 plan. Without a
 	// PLAN_VERBS record they are the verbs that only mutate or destroy without
-	// external-system impact.
+	// external-system impact; a record may add the link verb of the client.
 	PlanVerbs []string `json:",omitempty"`
 	// Kinds are the yard kinds the resource runs in; empty means every kind.
 	Kinds   []domain.YardKind `json:",omitempty"`
@@ -60,6 +60,8 @@ type ClientContract struct {
 	Kind string
 	// NameLimit is the longest machine name of an SSH machine client.
 	NameLimit int `json:",omitempty"`
+	// Verb issues the link of a pairing link client over a protected stream.
+	Verb string `json:",omitempty"`
 }
 
 const (
@@ -555,7 +557,15 @@ func parseResource(profile, name string, reader io.Reader, path string) (Resourc
 	if _, declared := values.singletons["READINESS"]; declared && readiness != ReadinessV1 {
 		return ResourceSpec{}, fmt.Errorf("invalid READINESS record %q in %s", readiness, path)
 	}
-	planVerbs, err := parsePlanVerbs(values.singletons, actionDefinitions, declarations, verbs, path)
+	client, err := parseClientContract(values.singletons, proxy, path)
+	if err != nil {
+		return ResourceSpec{}, err
+	}
+	linkVerb := ""
+	if client != nil {
+		linkVerb = client.Verb
+	}
+	planVerbs, err := parsePlanVerbs(values.singletons, actionDefinitions, declarations, verbs, linkVerb, path)
 	if err != nil {
 		return ResourceSpec{}, err
 	}
@@ -566,9 +576,8 @@ func parseResource(profile, name string, reader io.Reader, path string) (Resourc
 	if err != nil {
 		return ResourceSpec{}, err
 	}
-	client, err := parseClientContract(values.singletons, proxy, path)
-	if err != nil {
-		return ResourceSpec{}, err
+	if linkVerb != "" && !slices.Contains(planVerbs, linkVerb) {
+		return ResourceSpec{}, fmt.Errorf("the link verb %q of CLIENT requires a v2 plan in PLAN_VERBS in %s", linkVerb, path)
 	}
 	profileRoot := filepath.Join("/", "profiles", profile)
 	handlerPath := filepath.Clean(filepath.Join(profileRoot, handler))
@@ -585,8 +594,9 @@ func parseResource(profile, name string, reader io.Reader, path string) (Resourc
 }
 
 // parsePlanVerbs returns the verbs with a v2 plan. A record may add bounded
-// writes and leave out verbs whose handler has no v2 plan.
-func parsePlanVerbs(singletons map[string]string, actions []domain.ActionDefinition, declarations []actionDeclaration, verbs []string, path string) ([]string, error) {
+// writes and leave out verbs whose handler has no v2 plan. Only linkVerb may
+// have external-system impact, and only in a record.
+func parsePlanVerbs(singletons map[string]string, actions []domain.ActionDefinition, declarations []actionDeclaration, verbs []string, linkVerb, path string) ([]string, error) {
 	record, declared := singletons["PLAN_VERBS"]
 	allowed := make([]string, 0, len(verbs))
 	for _, verb := range verbs {
@@ -597,7 +607,7 @@ func parsePlanVerbs(singletons map[string]string, actions []domain.ActionDefinit
 			}
 			effect := actions[index].Effect
 			if effect != domain.ActionMutation && effect != domain.ActionDestruction && (!declared || effect != domain.ActionBoundedWrite) ||
-				slices.Contains(actions[index].Impacts, domain.ImpactExternalSystem) {
+				slices.Contains(actions[index].Impacts, domain.ImpactExternalSystem) && (!declared || verb != linkVerb) {
 				fits = false
 			}
 		}
@@ -617,7 +627,7 @@ func parsePlanVerbs(singletons map[string]string, actions []domain.ActionDefinit
 	}
 	for index, verb := range names {
 		if !slices.Contains(allowed, verb) || slices.Contains(names[:index], verb) {
-			return nil, fmt.Errorf("invalid PLAN_VERBS verb %q in %s: it must be a declared verb that only writes, without external-system impact", verb, path)
+			return nil, fmt.Errorf("invalid PLAN_VERBS verb %q in %s: it must be a declared verb that only writes, without external-system impact unless CLIENT names it", verb, path)
 		}
 	}
 	return names, nil
@@ -654,11 +664,11 @@ func parseClientContract(singletons map[string]string, proxy *ProxyContract, pat
 		if err == nil && limit >= 1 && limit <= 64 && strconv.Itoa(limit) == fields[1] {
 			return &ClientContract{Kind: ClientSSHMachine, NameLimit: limit}, nil
 		}
-	case len(fields) == 1 && fields[0] == ClientPairingLink:
+	case len(fields) != 0 && len(fields) <= 2 && fields[0] == ClientPairingLink:
 		if proxy == nil || proxy.IsOwnerIPv4Ingress() {
 			return nil, fmt.Errorf("a %s client requires a private PROXY in %s", ClientPairingLink, path)
 		}
-		return &ClientContract{Kind: ClientPairingLink}, nil
+		return &ClientContract{Kind: ClientPairingLink, Verb: strings.Join(fields[1:], "")}, nil
 	}
 	return nil, fmt.Errorf("invalid CLIENT record %q in %s", record, path)
 }

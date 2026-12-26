@@ -136,6 +136,10 @@
                   "route"
                 ],
                 "additionalProperties": false
+              },
+              "verb": {
+                "type": "string",
+                "maxLength": 128
               }
             },
             "required": [

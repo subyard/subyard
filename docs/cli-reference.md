@@ -392,7 +392,7 @@ They record the change in ENVIRONMENT_PROFILES_ADD or ENVIRONMENT_PROFILES_REMOV
 --scope host or shared records it at that level instead; both reach only the yard default. --git saves it in the registered settings repository, so that shared additions and removals reach your other machines. The profile's service changes only in this yard.
 List shows which settings level selects or removes each profile, and what it overrides.
 Enable offers missing setup interactively. Setup prepares the owner connection separately, even while the yard is stopped.
-Run setup on the owner host. --yes and non-interactive commands require an existing protected connection.
+Run setup on the owner host. --yes and non-interactive commands require an existing protected connection. Programs give the setup fields with --field NAME=VALUE over yard rpc --protected-input.
 Disable preserves shared credentials. Status reports selection, connection and observed runtime; --json applies only to list and status.
 ```
 
