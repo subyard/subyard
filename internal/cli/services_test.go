@@ -357,7 +357,7 @@ func TestInfrastructureServiceExactOwnerRPCRejectsStaleTargets(t *testing.T) {
 				var fault *rpc.Error
 				code := domain.PlanStaleCode
 				if kind == "ownership" {
-					code = "internal"
+					code = "operation_failed"
 				}
 				if !errors.As(err, &fault) || fault.Code != rpc.ErrorCode(code) || len(runner.Requests) != 0 {
 					t.Fatalf("stale owner target applied: %v calls=%d", err, len(runner.Requests))

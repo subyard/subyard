@@ -1023,7 +1023,7 @@ func TestProtectedInputNeverLeaksTheValue(t *testing.T) {
 	run("stored", send(marker), "")
 	run("extra", send(marker+marker), rpc.CodeInvalidParams)
 	testkit.WriteFile(t, owner.broken, nil, 0o600)
-	run("broken", send(marker), rpc.CodeInternal)
+	run("broken", send(marker), rpc.CodeOperationFailed)
 	seen.Write(mustReadCLIFile(t, owner.calls))
 	history, err := exec.Command("git", "-C", filepath.Join(owner.keys, "shared"), "log", "--format=%B%an%ae").Output()
 	if err != nil {

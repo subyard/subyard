@@ -3,7 +3,7 @@
   "$id": "vocabulary.schema.json",
   "description": "Yard RPC vocabulary. Additional sections and metadata are allowed.",
   "type": "object",
-  "required": ["revision", "rpcVersion", "capabilities", "methods", "errorCodes", "events"],
+  "required": ["revision", "rpcVersion", "capabilities", "methods", "errorCodes", "events", "refusalCodes"],
   "properties": {
     "revision": {"type": "integer", "minimum": 1},
     "rpcVersion": {"type": "integer", "minimum": 1},
@@ -27,7 +27,18 @@
       }
     },
     "errorCodes": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/entry"}},
-    "events": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/entry"}}
+    "events": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/entry"}},
+    "refusalCodes": {
+      "type": "object", "minProperties": 1,
+      "additionalProperties": {
+        "allOf": [{"$ref": "#/$defs/entry"}],
+        "required": ["since", "source", "codes"],
+        "properties": {
+          "source": {"enum": ["config", "host"]},
+          "codes": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9_-]{1,128}$"}}
+        }
+      }
+    }
   },
   "$defs": {
     "ident": {"type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$"},

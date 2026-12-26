@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -13,7 +15,7 @@ import (
 func TestRefusalErrorBoundsAndSanitizesData(t *testing.T) {
 	refusals := make([]Refusal, MaxErrorRefusals+3)
 	for index := range refusals {
-		refusals[index] = Refusal{Source: RefusalSourceConfig, Code: "c", Text: "t"}
+		refusals[index] = Refusal{Source: RefusalSourceConfig, Code: "setting-numeric", Text: "t"}
 	}
 	refusals[0] = Refusal{Source: RefusalSourceGate, Code: strings.Repeat("c", MaxRefusalName),
 		Resource: strings.Repeat("r", 300), Text: strings.Repeat("é", MaxRefusalText), Next: "line\nbreak\x1b[31m",
@@ -57,7 +59,7 @@ func TestRefusalErrorKeepsOnlyRefusalsEveryClientAccepts(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			data, ok := DecodeErrorData(RefusalError(CodeInternal, "m", ErrorData{Refusals: []Refusal{refusal, valid}}))
-			if !ok || len(data.Refusals) != 1 || data.Refusals[0] != valid || !data.Incomplete {
+			if !ok || len(data.Refusals) != 1 || !reflect.DeepEqual(data.Refusals[0], valid) || !data.Incomplete {
 				t.Fatalf("data = %+v", data)
 			}
 			if fault := RefusalError(CodeInternal, "m", ErrorData{Refusals: []Refusal{refusal}}); fault.Data != nil {
@@ -89,6 +91,28 @@ func TestRefusalErrorKeepsOnlyRefusalsEveryClientAccepts(t *testing.T) {
 	if data.Refusals[0].Action == nil || *data.Refusals[0].Action != action || data.Refusals[0].Next != "" {
 		t.Fatalf("valid action changed: %+v", data.Refusals[0])
 	}
+}
+
+func TestRefusalNamesAreAllValidOrAbsent(t *testing.T) {
+	for _, test := range []struct{ names, want []string }{
+		{[]string{"SSH_PORT", "route-client"}, []string{"SSH_PORT", "route-client"}},
+		{[]string{"SSH_PORT", "/home/x"}, nil},
+		{slices.Repeat([]string{"SSH_PORT"}, MaxRefusalNames+1), nil},
+	} {
+		data := ErrorData{Refusals: []Refusal{{Source: RefusalSourceConfig, Code: "c", Text: "t", Names: test.names}}}.Bounded()
+		if !slices.Equal(data.Refusals[0].Names, test.want) || data.Incomplete {
+			t.Errorf("%v: %+v", test.names, data)
+		}
+	}
+}
+
+func TestRefusalErrorRefusesAnUndeclaredCode(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("an undeclared host code was sent")
+		}
+	}()
+	RefusalError(CodeInternal, "m", ErrorData{Refusals: []Refusal{{Source: RefusalSourceHost, Code: "undeclared", Text: "t"}}})
 }
 
 func TestRefusalErrorBoundsTheGateAndDecodeAppliesTheSameBounds(t *testing.T) {
@@ -139,7 +163,8 @@ func TestBoundTextReplacesControlAndFormatCharacters(t *testing.T) {
 // A repair belongs to the host that offered it, so a session that relays an
 // owner's error sends the refusal without it.
 func TestRelayedErrorsLoseTheirRepairs(t *testing.T) {
-	own := RefusalError(CodePlanFailed, "refused", ErrorData{Refusals: []Refusal{{Source: RefusalSourceGate, Code: "c", Text: "t",
+	// The code is one that only a newer owner knows.
+	own := refusalError(CodePlanFailed, "refused", ErrorData{SchemaVersion: 1, Refusals: []Refusal{{Source: RefusalSourceHost, Code: "future-code", Text: "t",
 		Action: &RefusalAction{Verb: "migrate", Command: "yard migrate"}, Repair: &Repair{Command: "migrate", Arguments: []string{}}}}})
 	if data, _ := DecodeErrorData(FaultOf(context.Background(), own)); data.Refusals[0].Repair == nil {
 		t.Fatal("an own refusal lost its repair")
@@ -154,7 +179,7 @@ func TestRelayedErrorsLoseTheirRepairs(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, ok := DecodeErrorData(FaultOf(context.Background(), fmt.Errorf("owner: %w", response.Error)))
-	if !ok || len(data.Refusals) != 1 || data.Refusals[0].Repair != nil || data.Refusals[0].Action == nil {
+	if !ok || len(data.Refusals) != 1 || data.Refusals[0].Repair != nil || data.Refusals[0].Action == nil || data.Refusals[0].Code != "future-code" {
 		t.Fatalf("data=%+v", data)
 	}
 }

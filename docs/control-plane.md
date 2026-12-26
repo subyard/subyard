@@ -637,7 +637,13 @@ fixed diagnostics. An integration is named only when the shipped catalog contain
 RPC errors carry the typed refusals `config.Diagnose` collects, with each code's stable name
 from `ConfigRefusalCode.Name`, and every release-gate blocker with its typed action, in the
 error's `data` ([Yard RPC errors](../api/yard-rpc/v1/README.md#error-refusals)); other causes
-only mark that data incomplete.
+only mark that data incomplete. A `config.SourceError` enters as `source-invalid` without its
+path and line, so its reason must hold no value, path or line; protected owner metadata stays untyped.
+
+A refusal that a client must tell apart gets a code in `refusalCodes` of
+[`vocabulary.json`](../api/yard-rpc/v1/vocabulary.json) and enters the error's `data`: a
+configuration refusal as a `ConfigRefusalCode`, a host refusal through `hostRefusals`. Tests refuse
+an unlisted code. Every other refusal stays text; add its code with the client feature that needs it.
 Independent load stages merge their causes into one stable collection.
 
 Configuration diagnostics guarantee that no setting value, secret or absolute path is printed,

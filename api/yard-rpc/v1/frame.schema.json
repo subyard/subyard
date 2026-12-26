@@ -340,6 +340,16 @@
         },
         "repair": {
           "$ref": "#/$defs/repair"
+        },
+        "names": {
+          "description": "The validated names the refusal refers to, such as its settings.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "maxItems": 16
         }
       },
       "required": [

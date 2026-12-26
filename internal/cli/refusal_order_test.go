@@ -118,7 +118,7 @@ func TestProvisionRefusalOrderAfterThePlan(t *testing.T) {
 	for _, test := range []struct{ drift, want string }{
 		{"settings ingress address", "plan_stale: operation plan is stale: owner configuration inputs changed"},
 		{"ingress address", "plan_stale: operation plan is stale"},
-		{"ingress", "stop resource relay before configuring its owner endpoint"},
+		{"ingress", "operation_failed: stop resource relay before configuring its owner endpoint"},
 		{"stopped", "plan_stale: operation plan is stale: operation step \"provision.power\" requires new work"},
 	} {
 		t.Run(test.drift, func(t *testing.T) {

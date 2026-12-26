@@ -55,7 +55,7 @@ type rpcContractState struct {
 	Published string
 }
 
-var rpcVocabularySections = []string{"capabilities", "methods", "errorCodes", "events"}
+var rpcVocabularySections = []string{"capabilities", "methods", "errorCodes", "events", "refusalCodes"}
 
 // Contracts before revision 3, which Subyard 0.34.0 ships first, are not supported: revisions
 // start at 3, and every published release since 0.34.0 must be frozen.
@@ -488,6 +488,9 @@ func readRPCSnapshot(t *testing.T, directory string) rpcContractSnapshot {
 		}
 	}
 	for _, section := range rpcVocabularySections {
+		if section == "refusalCodes" && document[section] == nil {
+			continue // Revision 7 adds the section.
+		}
 		var entries map[string]map[string]any
 		if err := json.Unmarshal(document[section], &entries); err != nil {
 			t.Fatalf("%s: %s: %v", directory, section, err)

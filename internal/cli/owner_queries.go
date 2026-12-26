@@ -100,7 +100,7 @@ func (handler *rpcHandler) ownerQueries() ownerapi.Service {
 			data := configRefusalData(err).Bounded()
 			refusals := make([]ownerapi.SettingsRefusal, 0, len(data.Refusals))
 			for _, refusal := range data.Refusals {
-				refusals = append(refusals, ownerapi.SettingsRefusal{Code: refusal.Code, Text: refusal.Text, Next: refusal.Next})
+				refusals = append(refusals, ownerapi.SettingsRefusal{Code: refusal.Code, Text: refusal.Text, Next: refusal.Next, Names: refusal.Names})
 			}
 			return refusals, data.Incomplete || data.Omitted != 0
 		},

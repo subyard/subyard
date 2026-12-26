@@ -22,6 +22,15 @@
         "notesOmitted": 0
       },
       {
+        "yard": "lab",
+        "valid": false,
+        "incomplete": true,
+        "refusals": [],
+        "next": "run yard -Y lab config validate on the owner to see the full reason",
+        "notes": [],
+        "notesOmitted": 0
+      },
+      {
         "yard": "research",
         "valid": false,
         "incomplete": false,
@@ -38,9 +47,17 @@
       {
         "yard": "work",
         "valid": false,
-        "incomplete": true,
-        "refusals": [],
-        "next": "check the setting SSH_PORT; run yard -Y work config validate on the owner to see the full reason",
+        "incomplete": false,
+        "refusals": [
+          {
+            "code": "source-invalid",
+            "text": "SSH_PORT: invalid port value; must be in range 1..65535",
+            "next": "run config validate on the owner to find the source, then correct it",
+            "names": [
+              "SSH_PORT"
+            ]
+          }
+        ],
         "notes": [],
         "notesOmitted": 0
       }
