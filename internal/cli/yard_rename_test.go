@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -170,7 +171,7 @@ func TestYardRenamePendingJournalGatesAndRecovers(t *testing.T) {
 	refuseRootPassword(t, bin)
 	var calls []string
 	options := Options{Incus: incus, Executor: incus, Arguments: []string{"-Y", "vpn", "rename", "work", "--yes"},
-		ProfileRuntime: func(config.Loaded) ProfileServiceRuntime {
+		ProfileRuntime: func(config.Loaded) profiles.Runtime {
 			return renameProfileRuntime{calls: &calls, applyRoot: "publish a route"}
 		}}
 	if code := asRootless(fixture.New(options), true).Run(context.Background()); code == 0 || len(calls) != 0 {
@@ -259,7 +260,7 @@ func TestYardRenameMovesProfileOwnerServices(t *testing.T) {
 	fixture, incus, _ := yardRenameFixture(t)
 	fixture.Write(filepath.Join(fixture.DataHome, "github-broker", "vpn.json"), "{}\n")
 	var calls, yards []string
-	options := Options{Incus: incus, Executor: incus, ProfileRuntime: func(loaded config.Loaded) ProfileServiceRuntime {
+	options := Options{Incus: incus, Executor: incus, ProfileRuntime: func(loaded config.Loaded) profiles.Runtime {
 		yards = append(yards, loaded.Context.YardName)
 		return renameProfileRuntime{calls: &calls}
 	}}
@@ -292,7 +293,7 @@ func TestYardRenameWithoutTheRootPasswordKeepsProfileOwnerServices(t *testing.T)
 		refuseRootPassword(t, testkit.TempDir(t))
 		var calls []string
 		program := fixture.New(Options{Incus: incus, Executor: incus, Arguments: []string{"-Y", "vpn", "rename", "work", "--yes"},
-			ProfileRuntime: func(config.Loaded) ProfileServiceRuntime { return renameProfileRuntime{calls: &calls, root: test.root} }})
+			ProfileRuntime: func(config.Loaded) profiles.Runtime { return renameProfileRuntime{calls: &calls, root: test.root} }})
 		code := asRootless(program, test.terminal).Run(context.Background())
 		if test.renamed != (code == 0) || test.renamed != (len(calls) == 2) {
 			t.Fatalf("%s: rename = %d, calls %v", test.name, code, calls)

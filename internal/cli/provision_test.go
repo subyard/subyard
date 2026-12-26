@@ -38,16 +38,16 @@ func TestProvisionSelectionDoesNotExpandActiveProfilesFromProjects(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(execution.profiles, []string{"sample-o", "sample-a"}) {
-		t.Fatalf("profiles=%v", execution.profiles)
+	if !slices.Equal(execution.Profiles, []string{"sample-o", "sample-a"}) {
+		t.Fatalf("profiles=%v", execution.Profiles)
 	}
 	loaded.Environment["ENVIRONMENT_PROFILES"] = "sample-h"
 	execution, err = program.prepareProvisionExecution(loaded, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(execution.profiles, []string{"sample-h"}) {
-		t.Fatalf("SampleService no-argument profiles=%v", execution.profiles)
+	if !slices.Equal(execution.Profiles, []string{"sample-h"}) {
+		t.Fatalf("SampleService no-argument profiles=%v", execution.Profiles)
 	}
 }
 
@@ -65,7 +65,7 @@ func TestDedicatedProvisionRequiresOptIn(t *testing.T) {
 	for _, selection := range []string{"", "sample-a", "service"} {
 		loaded.Environment["ENVIRONMENT_PROFILES"] = selection
 		execution, err := program.prepareProvisionExecution(loaded, nil, nil)
-		if err != nil || slices.Contains(execution.profiles, "service") {
+		if err != nil || slices.Contains(execution.Profiles, "service") {
 			t.Fatalf("ordinary yard selected dedicated service: %v, %v", execution, err)
 		}
 	}
@@ -75,7 +75,7 @@ func TestDedicatedProvisionRequiresOptIn(t *testing.T) {
 	loaded.Environment["EXCLUSIVE_ENVIRONMENT_PROFILE"] = "service"
 	loaded.Environment["ENVIRONMENT_PROFILES"] = "service"
 	execution, err := program.prepareProvisionExecution(loaded, nil, nil)
-	if err != nil || !slices.Equal(execution.profiles, []string{"service"}) {
+	if err != nil || !slices.Equal(execution.Profiles, []string{"service"}) {
 		t.Fatalf("dedicated service selection failed: %v, %v", execution, err)
 	}
 }
@@ -122,8 +122,8 @@ func TestDeclaredProvisionSelectionRequiresExplicitLegacyProfiles(t *testing.T) 
 			t.Fatal(err)
 		}
 		legacy := scenario.selection != nil && strings.Contains(*scenario.selection, "legacy")
-		if slices.Contains(execution.profiles, "selected") != scenario.selected || slices.Contains(execution.profiles, "legacy") != legacy {
-			t.Fatalf("unexpected profile selection for %s: %v", scenario.yard, execution.profiles)
+		if slices.Contains(execution.Profiles, "selected") != scenario.selected || slices.Contains(execution.Profiles, "legacy") != legacy {
+			t.Fatalf("unexpected profile selection for %s: %v", scenario.yard, execution.Profiles)
 		}
 	}
 }
@@ -176,14 +176,14 @@ func TestProvisionAssessmentChecksRunningProfilesReadOnly(t *testing.T) {
 	if !ok {
 		t.Fatal("provision definition is missing")
 	}
-	if err := program.observeProvisionExecution(context.Background(), loaded, definition, execution); err != nil {
+	if err := program.profileService().ObserveProvision(context.Background(), loaded, definition, execution); err != nil {
 		t.Fatal(err)
 	}
-	action, delta, err := execution.actionPlan(definition, loaded.Context)
+	action, delta, err := execution.ActionPlan(definition, loaded.Context)
 	if err != nil || action != "yard.provision" || !delta.Changed ||
-		!slices.Equal(execution.changedProfiles, []string{"sample-o"}) {
+		!slices.Equal(execution.ChangedProfiles, []string{"sample-o"}) {
 		t.Fatalf("action=%q delta=%#v changed=%v err=%v",
-			action, delta, execution.changedProfiles, err)
+			action, delta, execution.ChangedProfiles, err)
 	}
 	if len(runner.Requests) != 2 || runner.Requests[0].Action != "profile-check" ||
 		!slices.Equal(runner.Requests[0].Arguments, []string{"--check", "sample-a"}) {
@@ -315,7 +315,7 @@ func TestProvisionCPUAuthorizationPrecedesTemporaryStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition, _ := program.manifest.Lookup("provision")
-	if err := program.observeProvisionExecution(context.Background(), loaded, definition, execution); err != nil {
+	if err := program.profileService().ObserveProvision(context.Background(), loaded, definition, execution); err != nil {
 		t.Fatal(err)
 	}
 	if privilege := program.planPrivilege(context.Background(), program.provisionPlanRootSteps(context.Background(), loaded, execution)); privilege.Root != "required" ||
@@ -411,23 +411,4 @@ func convergedProvisionInit(t *testing.T, root string) *initPlatformFixture {
 		platform.converged[stage] = true
 	}
 	return platform
-}
-
-func TestProvisionApprovalRetainsFirstObservedProfileDecisions(t *testing.T) {
-	execution := &provisionExecution{profiles: []string{"sample-a", "sample-b"}, changedProfiles: []string{"sample-b"}}
-	execution.captureApproved(false)
-	execution.changedProfiles = []string{"sample-a"}
-	execution.requiresPowerCycle = true
-	execution.captureApproved(true)
-	if len(execution.approvedProfiles) != 2 || !execution.approvedProfiles[0].Converged || execution.approvedProfiles[1].Converged || execution.approvedProfiles[0].Conditional || execution.approvedPowerCycle {
-		t.Fatalf("live observation broadened approval: profiles=%+v power=%t", execution.approvedProfiles, execution.approvedPowerCycle)
-	}
-}
-
-func TestProvisionPendingPrerequisiteCapturesConditionalProfiles(t *testing.T) {
-	execution := &provisionExecution{profiles: []string{"sample-a"}}
-	execution.captureApproved(true)
-	if !execution.approvedProfiles[0].Conditional || execution.approvedProfiles[0].Converged || !execution.approvedPowerCycle {
-		t.Fatalf("conditional approval=%+v power=%t", execution.approvedProfiles, execution.approvedPowerCycle)
-	}
 }

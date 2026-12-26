@@ -111,7 +111,7 @@ func (cli *CLI) bindServiceRegistrationActivation(request releasetransition.Proc
 						}
 						candidate := ownerservice.ActivationCandidate{Registration: ownerservice.Registration{Public: ownerservice.Public{Owner: installation, Yard: name, Project: loaded.Context.IncusProject, Instance: loaded.Context.YardInstanceName}}}
 						if err == nil {
-							candidate.UUID, candidate.Ownership, err = cli.serviceRuntime(ctx, loaded, definition)
+							candidate.UUID, candidate.Ownership, err = cli.profileService().ServiceRuntime(ctx, loaded, definition)
 						}
 						candidate.Err = err
 						candidates = append(candidates, candidate)

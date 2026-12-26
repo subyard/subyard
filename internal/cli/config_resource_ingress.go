@@ -41,7 +41,7 @@ func (cli *CLI) checkResourceConfigChange(ctx context.Context, loaded config.Loa
 		if !affected {
 			continue
 		}
-		output, err := cli.prepareResource(ctx, cli.resourceShutdownContext(ctx, loaded, definition, definition.Shutdown), definition, []string{definition.Shutdown})
+		output, err := cli.resourceService().Prepare(ctx, cli.resourceService().ShutdownContext(ctx, loaded, definition, definition.Shutdown), definition, []string{definition.Shutdown})
 		if err != nil {
 			return resourceRefusal(domain.ConfigResourceShutdownUnverified, request.name, definition.Command, definition.Shutdown)
 		}

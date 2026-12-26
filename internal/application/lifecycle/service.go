@@ -68,18 +68,16 @@ type Run struct {
 	Reporter     Reporter
 }
 
-// Startup activates the resource that starts with the yard. The zero value
-// belongs to a stop.
-type Startup struct {
-	// Scope identifies the selected startup resources, and Approved is the
-	// scope the plan captured. Scope is nil for a stop.
-	Scope    func(context.Context) (string, error)
-	Approved string
-	// Lock and Refresh, nil without a startup resource, hold the yard's
-	// integrations and recheck the captured activation.
-	Lock    func(context.Context) (func(), error)
-	Refresh func(context.Context) error
-	Apply   func(ctx context.Context, operationID string) error
+// Startup activates the resource that starts with the yard; nil for a stop.
+type Startup interface {
+	// CheckScope refuses startup resources other than those the plan captured.
+	CheckScope(context.Context) error
+	// Pending says that a resource waits for this start. Lock then holds the
+	// yard's integrations, and Refresh rechecks the captured activation.
+	Pending() bool
+	Lock(context.Context) (func(), error)
+	Refresh(context.Context) error
+	Apply(ctx context.Context, operationID string) error
 }
 
 // Execute carries out the confirmed change and what follows a start.
@@ -87,16 +85,13 @@ func (service Service) Execute(ctx context.Context, execution *Execution, startu
 	if err := service.Observe(ctx, execution); err != nil {
 		return domain.AdapterResult{}, err
 	}
-	if startup.Scope != nil {
-		current, err := startup.Scope(ctx)
-		if err != nil {
+	if startup != nil {
+		if err := startup.CheckScope(ctx); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		if current != startup.Approved {
-			return domain.AdapterResult{}, fmt.Errorf("%w: startup resource scope changed", domain.ErrPlanStale)
-		}
 	}
-	if startup.Refresh != nil {
+	pending := startup != nil && startup.Pending()
+	if pending {
 		unlock, err := startup.Lock(ctx)
 		if err != nil {
 			return domain.AdapterResult{}, err
@@ -118,7 +113,7 @@ func (service Service) Execute(ctx context.Context, execution *Execution, startu
 	if err := service.finishDiskTmp(ctx, execution, run.Reporter); err != nil {
 		return result, err
 	}
-	if startup.Apply != nil {
+	if pending {
 		if err := startup.Apply(ctx, run.Plan.OperationID); err != nil {
 			return result, fmt.Errorf("yard started but resource activation is pending: %w", err)
 		}

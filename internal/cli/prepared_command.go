@@ -7,6 +7,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/lifecycle"
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/application/readiness"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
@@ -370,11 +371,11 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 		return nil, fmt.Errorf("command has no prepared execution: %s", behavior.nonRPCReason)
 	}
 	if request.Definition.Family == command.FamilyService && request.Loaded.Context.AccessKind == domain.AccessLocal {
-		yard, _, resolveErr := cli.selectServiceInvocation(ctx, request.Definition, request.Arguments)
+		target, resolveErr := cli.selectServiceInvocation(ctx, request.Definition, request.Arguments)
 		if resolveErr != nil {
 			return nil, resolveErr
 		}
-		request.Loaded, request.Bootstrap, err = cli.loadServiceContext(yard, request.Arguments)
+		request.Loaded, request.Bootstrap, err = cli.loadServiceContext(target.yard, request.Arguments)
 		if err != nil {
 			return nil, err
 		}
@@ -384,7 +385,7 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 		if resolveErr != nil {
 			return nil, resolveErr
 		}
-		request.Loaded, err = cli.loadServiceYard(selection.record.Yard)
+		request.Loaded, err = cli.loadServiceYard(selection.Record.Yard)
 		if err != nil {
 			return nil, err
 		}
@@ -897,21 +898,18 @@ func (prepared *preparedCommand) prepareLifecycle(ctx context.Context, _ *initBo
 	if err := prepared.CLI.yardLifecycle(prepared.Loaded).BindOwner(ctx, execution); err != nil {
 		return err
 	}
-	var startup *resourceStartup
-	var startupScope string
+	var startup *resources.Startup
+	startupScope := ""
 	if execution.Action == "start" {
-		startupScope, err = prepared.CLI.startupScopeBinding(ctx, prepared.Loaded)
+		startup, err = resources.PrepareStartup(ctx, func() *resources.Service { return prepared.CLI.resourceService() }, prepared.Loaded)
 		if err != nil {
 			return err
 		}
-		startup, err = prepared.CLI.prepareResourceStartup(ctx, prepared.Loaded)
-		if err != nil {
-			return err
-		}
-		if startup != nil {
-			prepared.policy.Consequences = append(prepared.policy.Consequences, startup.consequences...)
+		startupScope = startup.Scope
+		if startup.Pending() {
+			prepared.policy.Consequences = append(prepared.policy.Consequences, startup.Consequences...)
 			prepared.assess = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
-				if err := startup.refresh(ctx, prepared.CLI); err != nil {
+				if err := startup.Refresh(ctx); err != nil {
 					return "", domain.ActionDelta{}, err
 				}
 				return "yard.start", domain.ActionDelta{Changed: true, Consequences: slices.Clone(prepared.policy.Consequences)}, nil
@@ -931,26 +929,16 @@ func (prepared *preparedCommand) prepareLifecycle(ctx context.Context, _ *initBo
 		}
 		prepared.refresh = prepared.assess
 	}
-	prepared.exactState = appoperation.StateDigest(struct{ Lifecycle, Startup, Scope string }{execution.Binding(), startup.binding(), startupScope})
-	prepared.stepsComplete = startup.stepsComplete()
+	prepared.exactState = appoperation.StateDigest(struct{ Lifecycle, Startup, Scope string }{execution.Binding(), startup.Binding(), startupScope})
+	prepared.stepsComplete = startup.StepsComplete()
 	prepared.steps = func() []domain.OperationStep {
-		return append(execution.Steps(prepared.Loaded.Context), startup.steps()...)
+		return append(execution.Steps(prepared.Loaded.Context), startup.Steps()...)
 	}
 	prepared.executeNoOp = true
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
-		var activation lifecycle.Startup
-		if execution.Action == "start" {
-			activation.Approved = startupScope
-			activation.Scope = func(ctx context.Context) (string, error) {
-				return prepared.CLI.startupScopeBinding(ctx, prepared.Loaded)
-			}
-		}
+		var activation lifecycle.Startup // stays nil for a stop
 		if startup != nil {
-			activation.Lock = func(ctx context.Context) (func(), error) { return lockIntegrationYard(ctx, prepared.Loaded) }
-			activation.Refresh = func(ctx context.Context) error { return startup.refresh(ctx, prepared.CLI) }
-			activation.Apply = func(ctx context.Context, operationID string) error {
-				return startup.apply(ctx, prepared.CLI, operationID)
-			}
+			activation = startup
 		}
 		return prepared.CLI.yardLifecycle(prepared.Loaded).Execute(ctx, execution, activation,
 			prepared.CLI.lifecycleRun(execution.Action, orchestrator, prepared.Plan, diagnostics))
@@ -964,13 +952,13 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 	if err != nil {
 		return err
 	}
-	if execution.list {
-		prepared.displayOnly = func() { execution.printList(prepared.CLI.options.Stdout) }
+	if execution.List {
+		prepared.displayOnly = func() { printProvisionable(prepared.CLI.options.Stdout, execution.Profiles) }
 		return nil
 	}
 	var bootstrap *profileBootstrap
-	if execution.explicitProfile != "" {
-		bootstrap, err = prepared.CLI.prepareProfileBootstrap(ctx, prepared.Loaded, execution.explicitProfile, prepared.Definition.Name, nil, execution.scope)
+	if execution.ExplicitProfile != "" {
+		bootstrap, err = prepared.CLI.prepareProfileBootstrap(ctx, prepared.Loaded, execution.ExplicitProfile, prepared.Definition.Name, nil, execution.Scope)
 		if err != nil {
 			return err
 		}
@@ -989,14 +977,14 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 	if readAddresses == nil {
 		readAddresses = hostruntime.OwnerIPv4Addresses
 	}
-	execution.endpoint, notes, err = prepared.CLI.prepareProvisionEndpoint(prepared.Loaded, execution.profiles, readAddresses)
+	execution.Endpoint, notes, err = prepared.CLI.profileService().PrepareProvisionEndpoint(prepared.Loaded, execution.Profiles, readAddresses, nil)
 	if err != nil {
 		return err
 	}
 	for _, note := range notes {
 		fmt.Fprintln(prepared.CLI.options.Stderr, note)
 	}
-	prepared.policy = execution.policy(prepared.Definition, prepared.Loaded.Context)
+	prepared.policy = execution.Policy(prepared.Definition, prepared.Loaded.Context)
 	prepared.assess = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		if err := bootstrap.refresh(ctx, prepared.CLI); err != nil {
 			return "", domain.ActionDelta{}, err
@@ -1007,21 +995,21 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 			observation.profileProvision = execution
 			err = prepared.CLI.observeInitProfileProvision(ctx, &observation)
 		} else {
-			err = prepared.CLI.observeProvisionExecution(ctx, prepared.Loaded, prepared.Definition, execution)
+			err = prepared.CLI.profileService().ObserveProvision(ctx, prepared.Loaded, prepared.Definition, execution)
 		}
 		if err != nil {
 			return "", domain.ActionDelta{}, err
 		}
-		action, delta, err := execution.actionPlan(prepared.Definition, prepared.Loaded.Context)
+		action, delta, err := execution.ActionPlan(prepared.Definition, prepared.Loaded.Context)
 		assessment := bootstrap.augment(domain.ActionAssessment{Changed: delta.Changed, Consequences: delta.Consequences})
 		delta.Changed, delta.Consequences = assessment.Changed, assessment.Consequences
 		if prepared.exactState == "" {
-			prepared.exactState = appoperation.StateDigest(struct{ Inputs, Provision, Bootstrap string }{inputs.binding(), execution.stateBinding(), bootstrap.stateBinding()})
+			prepared.exactState = appoperation.StateDigest(struct{ Inputs, Provision, Bootstrap string }{inputs.binding(), execution.StateBinding(), bootstrap.stateBinding()})
 		}
 		return action, delta, err
 	}
 	prepared.steps = func() []domain.OperationStep {
-		return append(bootstrap.operationSteps(), execution.operationSteps(prepared.Loaded)...)
+		return append(bootstrap.operationSteps(), execution.OperationSteps(prepared.Loaded)...)
 	}
 	prepared.rootSteps = func(ctx context.Context) []rootStep {
 		return append(bootstrap.rootSteps(ctx, prepared.CLI), prepared.CLI.provisionPlanRootSteps(ctx, prepared.Loaded, execution)...)
@@ -1040,7 +1028,7 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 			if err := bootstrap.apply(ctx, prepared.CLI); err != nil {
 				return domain.AdapterResult{}, err
 			}
-			if err := execution.endpoint.acceptProfileBootstrap(prepared.CLI, bootstrap); err != nil {
+			if err := prepared.CLI.acceptProfileBootstrap(execution.Endpoint, bootstrap); err != nil {
 				return domain.AdapterResult{}, err
 			}
 		}
@@ -1074,7 +1062,7 @@ func (prepared *preparedCommand) prepareTestVMs(ctx context.Context, _ *initBoot
 		return err
 	}
 	if selection != nil {
-		if err := prepared.CLI.checkServiceSelection(ctx, prepared.Loaded, selection); err != nil {
+		if err := prepared.CLI.profileService().CheckServiceSelection(ctx, prepared.Loaded, selection); err != nil {
 			return err
 		}
 	}

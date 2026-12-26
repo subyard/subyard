@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"slices"
 	"time"
 
@@ -20,13 +19,8 @@ import (
 	"github.com/Subyard/Subyard/internal/rpc"
 )
 
-const (
-	// protectedOutputLimit is the longest link a resource may return.
-	protectedOutputLimit = 8 << 10
-	// resourceOutputVariable names the descriptor on which a handler returns the
-	// link instead of its standard output.
-	resourceOutputVariable = "SUBYARD_RESOURCE_OUTPUT_FD"
-)
+// protectedOutputLimit is the longest link a resource may return.
+const protectedOutputLimit = 8 << 10
 
 // protectedOutput carries the link of one confirmed resource operation from its
 // handler to the client of rpc --protected-input. The link stays in a pipe
@@ -57,14 +51,13 @@ func linkEndpointRefusal(loaded config.Loaded, definition resource.Definition) e
 }
 
 // attach gives the handler the write end of a new pipe.
-func (output *protectedOutput) attach(command *exec.Cmd) (err error) {
+func (output *protectedOutput) attach(call *resource.HandlerCall) (err error) {
 	if output.read, output.write, err = os.Pipe(); err != nil {
 		return err
 	}
-	command.Env = append(command.Env, fmt.Sprintf("%s=%d", resourceOutputVariable, 3+len(command.ExtraFiles)))
-	command.ExtraFiles = append(command.ExtraFiles, output.write)
+	call.Output = output.write
 	// A handler that ignores the descriptor must not show the link either.
-	command.Stdout = io.Discard
+	call.Stdout = io.Discard
 	output.began = true
 	return nil
 }

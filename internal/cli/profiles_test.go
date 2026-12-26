@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -24,6 +25,7 @@ type profileRuntimeFixture struct {
 	applied    []string
 	recorded   []string
 	root       string // what its services need root for
+	binding    string // identifies what a plan would apply
 }
 type profileRuntimeSelection struct {
 	fixture  *profileRuntimeFixture
@@ -32,6 +34,9 @@ type profileRuntimeSelection struct {
 
 func (runtime profileRuntimeSelection) ProfileServiceConverged(context.Context, string) (bool, error) {
 	return runtime.fixture.installed == runtime.selected, nil
+}
+func (runtime profileRuntimeSelection) ProfileServiceBinding(context.Context, string) (string, error) {
+	return runtime.fixture.binding, nil
 }
 func (runtime profileRuntimeSelection) ApplyProfileService(_ context.Context, name string, _ []ports.TeardownArtifact) error {
 	runtime.fixture.applied = append(runtime.fixture.applied, name)
@@ -76,7 +81,7 @@ func TestScopedProfileStatusDiagnosticIsHumanOnly(t *testing.T) {
 		t.Run(reason, func(t *testing.T) {
 			_, cli, _, fixture, _, output := newScopedProfileFixture(t, "ENVIRONMENT_PROFILES=fixture\n")
 			runtime := &profileDiagnosticRuntime{profileRuntimeSelection: profileRuntimeSelection{fixture, true}, observation: ports.ReconcileStageObservation{Owner: "fixture", NativeExit: 1, Reason: reason}}
-			cli.options.ProfileRuntime = func(config.Loaded) ProfileServiceRuntime { return runtime }
+			cli.options.ProfileRuntime = func(config.Loaded) profiles.Runtime { return runtime }
 			for _, asJSON := range []bool{false, true} {
 				output.Reset()
 				arguments := []string{"status", "fixture"}
@@ -114,7 +119,7 @@ func TestScopedProfileStatusShowsDeclaredAdvisoryOfConvergedProfile(t *testing.T
 	_, cli, _, fixture, _, output := newScopedProfileFixture(t, "ENVIRONMENT_PROFILES=fixture\n")
 	runtime := &profileDiagnosticRuntime{profileRuntimeSelection: profileRuntimeSelection{fixture, true}, observation: ports.ReconcileStageObservation{Converged: true,
 		Advisories: []ports.ProfileAdvisory{{Owner: "fixture", Code: "storage-capacity"}, {Owner: "other", Code: "storage-capacity"}, {Owner: "fixture", Code: "private-canary"}}}}
-	cli.options.ProfileRuntime = func(config.Loaded) ProfileServiceRuntime { return runtime }
+	cli.options.ProfileRuntime = func(config.Loaded) profiles.Runtime { return runtime }
 	for _, asJSON := range []bool{false, true} {
 		output.Reset()
 		arguments := []string{"status", "fixture"}
@@ -158,7 +163,7 @@ func newScopedProfileFixture(t *testing.T, selection string) (*cliFixture, *CLI,
 	runtime := &profileRuntimeFixture{}
 	platform := newInitPlatformFixture()
 	var output bytes.Buffer
-	cli := cliFixture.New(Options{RepositoryRoot: root, Environment: environment, Incus: incus, InitPlatform: platform, Stdin: strings.NewReader(""), Stdout: &output, Stderr: &output, ProfileRuntime: func(loaded config.Loaded) ProfileServiceRuntime {
+	cli := cliFixture.New(Options{RepositoryRoot: root, Environment: environment, Incus: incus, InitPlatform: platform, Stdin: strings.NewReader(""), Stdout: &output, Stderr: &output, ProfileRuntime: func(loaded config.Loaded) profiles.Runtime {
 		selected := strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"])
 		_, explicit := loaded.Environment["ENVIRONMENT_PROFILES"]
 		return profileRuntimeSelection{runtime, !explicit || slices.Contains(selected, "fixture")}
@@ -326,7 +331,7 @@ func (runtime profilePostApplyRuntime) ProfileServicePostApplyConverged(ctx cont
 
 func TestScopedProfileEnableUsesPostApplyCheck(t *testing.T) {
 	_, cli, _, fixture, _, output := newScopedProfileFixture(t, "ENVIRONMENT_PROFILES=neighbor\n")
-	cli.options.ProfileRuntime = func(config.Loaded) ProfileServiceRuntime {
+	cli.options.ProfileRuntime = func(config.Loaded) profiles.Runtime {
 		return profilePostApplyRuntime{profileRuntimeSelection{fixture, true}}
 	}
 	prepared, err := prepareScopedProfile(t, cli, "enable", "fixture")
@@ -411,9 +416,22 @@ func TestScopedProfileFailureRetainsSelectionAndRetryRepairs(t *testing.T) {
 }
 
 func TestScopedProfileStaleAndDeclinePreserveSelection(t *testing.T) {
-	for _, condition := range []string{"stale", "decline", "stopped-after-prepare", "replaced-after-prepare"} {
+	refusals := map[string]string{
+		"runtime-after-prepare":    "operation plan is stale: profile runtime assessment changed",
+		"connection-after-prepare": "operation plan is stale: profile connection changed",
+	}
+	for _, condition := range []string{"stale", "decline", "stopped-after-prepare", "replaced-after-prepare", "runtime-after-prepare", "connection-after-prepare"} {
 		t.Run(condition, func(t *testing.T) {
-			_, cli, incus, runtime, path, _ := newScopedProfileFixture(t, "ENVIRONMENT_PROFILES=neighbor\n")
+			_, cli, incus, runtime, path, output := newScopedProfileFixture(t, "ENVIRONMENT_PROFILES=neighbor\n")
+			key := ""
+			if condition == "connection-after-prepare" {
+				cli, incus, path, output = scopedProfileSetupFixture(t)
+				runtime = cli.options.ProfileRuntime(config.Loaded{}).(profileRuntimeSelection).fixture
+				home := filepath.Dir(filepath.Dir(filepath.Dir(path)))
+				key = filepath.Join(home, "generated", "fixture", "key.pem")
+				writeProfileSetupPEM(t, key)
+				writeCLIFile(t, filepath.Join(home, "fixture.json"), `{"account_id":"42","installation_id":987}`, 0600)
+			}
 			cli.options.Prompt = &testkit.Prompt{Answers: []bool{false}}
 			prepared, err := prepareScopedProfile(t, cli, "enable", "fixture")
 			if err != nil {
@@ -433,9 +451,18 @@ func TestScopedProfileStaleAndDeclinePreserveSelection(t *testing.T) {
 				instance.Config["volatile.uuid"] = "replacement"
 				incus.Instances["subyard/yard"] = instance
 			}
+			if condition == "runtime-after-prepare" {
+				runtime.binding = "changed"
+			}
+			if condition == "connection-after-prepare" {
+				writeProfileSetupPEM(t, key) // The rotated credential is valid too.
+			}
 			before, _ := os.ReadFile(path)
 			if code := cli.runPreparedCommand(context.Background(), prepared, condition != "decline"); code == 0 {
 				t.Fatal("unapproved or stale apply succeeded")
+			}
+			if !strings.Contains(output.String(), refusals[condition]) {
+				t.Fatalf("refusal is not %q: %s", refusals[condition], output)
 			}
 			after, _ := os.ReadFile(path)
 			if !bytes.Equal(before, after) || len(runtime.applied) != 0 {
@@ -686,7 +713,7 @@ func TestRemovedProfileStatusDisableAndStaleConsent(t *testing.T) {
 					t.Fatal("removed setting forwarded as an unrelated process input")
 				}
 			}
-			cli.options.ProfileRuntime = func(config.Loaded) ProfileServiceRuntime { t.Fatal("removed owner was inspected"); return nil }
+			cli.options.ProfileRuntime = func(config.Loaded) profiles.Runtime { t.Fatal("removed owner was inspected"); return nil }
 			for _, structured := range []bool{false, true} {
 				output.Reset()
 				args := []string{"status", "removed-profile"}
@@ -753,7 +780,7 @@ func TestRemovedProfileEnableRefusesBeforeEffects(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cli.options.ProfileRuntime = func(config.Loaded) ProfileServiceRuntime {
+			cli.options.ProfileRuntime = func(config.Loaded) profiles.Runtime {
 				t.Fatal("refused enable called the profile runtime")
 				return nil
 			}

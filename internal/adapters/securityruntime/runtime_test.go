@@ -788,17 +788,13 @@ func testRuntime(t *testing.T) Runtime {
 	if err := os.MkdirAll(profiles, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return Runtime{
-		RepositoryRoot: root,
-		Environment:    map[string]string{"SUBYARD_SECURITY_SKIP_LIVE": "1"},
-		Yard: domain.Context{
-			IncusProject: "subyard", YardInstanceName: "yard",
-			Paths: domain.RuntimePaths{
-				ConfigHome: filepath.Join(operator, "config-home"),
-				HostBase:   filepath.Join(operator, "host"),
-			},
+	return Runtime{SecurityContract: resource.SecurityContract{RepositoryRoot: root, Environment: map[string]string{"SUBYARD_SECURITY_SKIP_LIVE": "1"}, Yard: domain.Context{
+		IncusProject: "subyard", YardInstanceName: "yard",
+		Paths: domain.RuntimePaths{
+			ConfigHome: filepath.Join(operator, "config-home"),
+			HostBase:   filepath.Join(operator, "host"),
 		},
-	}
+	}}}
 }
 
 func safeState() ports.ReconcileState {
@@ -985,7 +981,7 @@ func TestRemovedDashboardRetainsExactRouteGuard(t *testing.T) {
 			t.Fatal(err)
 		}
 		testkit.WriteFile(t, filepath.Join(root, "config/retired-components.json"), []byte(`{"schema_version":1,"components":[{"kind":"integration","id":"old-tool","route":{"marker_key":"user.subyard.old_proxy","device_name":"old-dashboard","guest_port":8080,"`+policy+`":true}}]}`), 0644)
-		runtime := Runtime{RepositoryRoot: root}
+		runtime := Runtime{SecurityContract: resource.SecurityContract{RepositoryRoot: root}}
 		definition := runtime.integrationProxy("old-dashboard")
 		if definition == nil {
 			t.Fatal("retired cleanup ownership missing")
@@ -1005,7 +1001,7 @@ func TestRemovedDashboardRetainsExactRouteGuard(t *testing.T) {
 func TestResourceProxyMissingOwnerMetadataIsVerdict(t *testing.T) {
 	contract := resource.ProxyContract{Profile: "sample", Resource: "relay", Device: "sample-relay", AdvertiseHostSetting: "SAMPLE_HOST", HostPortSetting: "SAMPLE_PORT", Connect: "tcp:127.0.0.1:9119", AddressPolicy: resource.ProxyAddressLoopbackOrTailscale, OwnershipMetadata: true, Withdraw: "relay down"}
 	device := map[string]string{"type": "proxy", "bind": "host", "listen": "tcp:127.0.0.1:3111", "connect": contract.Connect}
-	runtime := Runtime{Yard: domain.Context{YardName: "fixture"}, Environment: map[string]string{"SAMPLE_HOST": "127.0.0.1", "SAMPLE_PORT": "3111"}}
+	runtime := Runtime{SecurityContract: resource.SecurityContract{Yard: domain.Context{YardName: "fixture"}, Environment: map[string]string{"SAMPLE_HOST": "127.0.0.1", "SAMPLE_PORT": "3111"}}}
 	err := runtime.CheckResourceProxy(context.Background(), contract, ports.InstanceInfo{Config: map[string]string{}, Devices: map[string]map[string]string{contract.Device: device}, LocalDevices: map[string]map[string]string{contract.Device: device}})
 	var refusal interface {
 		MigrationRefusal() bool

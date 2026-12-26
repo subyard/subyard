@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/profile"
 )
@@ -50,7 +51,7 @@ func (prepared *preparedCommand) inspectNewConnection(ctx context.Context, setup
 	}
 	setup.runtime = runtime
 	setup.path = filepath.Join(setup.configHome, schema.ConfigFile)
-	if setup.before, err = readInitSelectionSnapshot(setup.configHome, setup.path); err != nil {
+	if setup.before, err = config.ReadOptionalFileSnapshot(setup.configHome, setup.path); err != nil {
 		return err
 	}
 	if setup.keyPath, err = runtime.ConsumerPath(schema.Consumer, schema.Zone); err != nil {

@@ -1,4 +1,4 @@
-package cli
+package hostruntime
 
 import (
 	"context"
@@ -10,12 +10,11 @@ import (
 
 func TestTailscaleEndpointFallsBackWhenLocalDNSIsUnavailable(t *testing.T) {
 	bin := testkit.TempDir(t)
-	writeCLIFile(t, filepath.Join(bin, "tailscale"), `#!/bin/sh
+	testkit.WriteFile(t, filepath.Join(bin, "tailscale"), []byte(`#!/bin/sh
 printf '%s\n' '{"BackendState":"Running","Self":{"DNSName":"owner.example.ts.net.","TailscaleIPs":["100.64.1.2"]}}'
-`, 0755)
-	writeCLIFile(t, filepath.Join(bin, "getent"), "#!/bin/sh\nexit 2\n", 0755)
-	cli := &CLI{baseEnv: map[string]string{"PATH": bin + ":/usr/bin:/bin"}}
-	host, err := cli.resourceEndpointManager().Discover(context.Background())
+`), 0755)
+	testkit.WriteFile(t, filepath.Join(bin, "getent"), []byte("#!/bin/sh\nexit 2\n"), 0755)
+	host, err := Processes{}.Endpoints(bin + ":/usr/bin:/bin").Discover(context.Background())
 	if err != nil || host != "100.64.1.2" {
 		t.Fatalf("host=%q error=%v", host, err)
 	}

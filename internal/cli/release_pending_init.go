@@ -13,6 +13,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -458,7 +459,7 @@ func (cli *CLI) pendingInitIntegrationRefusal(ctx context.Context, installed con
 		return nil
 	}
 	desired := targets[0]
-	if integrationConfigurationFingerprint(desired.Loaded) == integrationConfigurationFingerprint(installed.Loaded) {
+	if profiles.IntegrationFingerprint(desired.Loaded) == profiles.IntegrationFingerprint(installed.Loaded) {
 		return nil
 	}
 	platform := desiredView.initPlatform(desired.Loaded, nil)

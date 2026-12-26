@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
@@ -703,7 +704,7 @@ func (reconciler *profileRuntimeActivationReconciler) declaredYardScope() (profi
 // Profiles that init provisions keep their selection with init.
 func (reconciler *profileRuntimeActivationReconciler) recordAppliedProfile(ctx context.Context, platform ports.InitPlatform, target configTarget) error {
 	definition, owner := reconciler.ownerServiceProfile()
-	recorder, ok := platform.(profileSelectionRecorder)
+	recorder, ok := platform.(profiles.SelectionRecorder)
 	if !owner || !ok {
 		return nil
 	}

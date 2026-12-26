@@ -99,7 +99,7 @@ func TestProfileListCLIIncludesImplicitEmptyAndForbiddenCatalogEntries(t *testin
 						t.Fatal(err)
 					}
 					execution, err := fresh.prepareProvisionExecution(loaded, nil, nil)
-					if err != nil || len(execution.profiles) != 0 {
+					if err != nil || len(execution.Profiles) != 0 {
 						t.Fatalf("empty selection execution differs: %#v %v", execution, err)
 					}
 					if !strings.Contains(loaded.EnvironmentProfileSelectionExplanation(), "effective []") {

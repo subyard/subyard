@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -214,10 +215,12 @@ func TestChangesRefuseBesideUnreadableYards(t *testing.T) {
 		}
 	}
 	definitions := program.resources.Definitions()
-	ingress := definitions[slices.IndexFunc(definitions, func(definition resource.Definition) bool { return resourceOwnsIngress(definition, definition.BringUp) })]
+	ingress := definitions[slices.IndexFunc(definitions, func(definition resource.Definition) bool {
+		return resources.OwnsIngress(definition, definition.BringUp)
+	})]
 	loaded.Context.YardKind = domain.YardVM
 	loaded.Environment["ENVIRONMENT_PROFILES"] = ingress.Profile
-	_, err = program.prepareResourceIngress(context.Background(), loaded, ingress, ingress.BringUp)
+	_, err = program.resourceService().PrepareIngress(context.Background(), loaded, ingress, ingress.BringUp)
 	refused("public ingress", err)
 	if len(host.Events) != 0 {
 		t.Errorf("the host changed: %v", host.Events)

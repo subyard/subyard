@@ -9,47 +9,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
-
-func TestProvisionEndpointSelection(t *testing.T) {
-	public := hostruntime.OwnerIPv4{Interface: "eth0", Address: netip.MustParseAddr("8.8.8.8")}
-	other := hostruntime.OwnerIPv4{Interface: "eth1", Address: netip.MustParseAddr("1.1.1.1")}
-	private := hostruntime.OwnerIPv4{Interface: "eth2", Address: netip.MustParseAddr("10.0.0.2")}
-	for _, test := range []struct {
-		name           string
-		addresses      []hostruntime.OwnerIPv4
-		address, iface string
-		want           hostruntime.OwnerIPv4
-		ok             bool
-	}{
-		{"unique public", []hostruntime.OwnerIPv4{private, public}, "", "", public, true},
-		{"duplicate observation", []hostruntime.OwnerIPv4{public, public}, "", "", public, true},
-		{"ambiguous", []hostruntime.OwnerIPv4{public, other}, "", "", hostruntime.OwnerIPv4{}, false},
-		{"NAT", []hostruntime.OwnerIPv4{private}, "", "", hostruntime.OwnerIPv4{}, false},
-		{"explicit interface", []hostruntime.OwnerIPv4{public, other}, "", "eth1", other, true},
-		{"explicit private test address", []hostruntime.OwnerIPv4{private, public}, "10.0.0.2", "", private, true},
-		{"address absent", []hostruntime.OwnerIPv4{private}, "8.8.8.8", "", hostruntime.OwnerIPv4{}, false},
-		{"same address on two interfaces", []hostruntime.OwnerIPv4{public, {Interface: "eth1", Address: public.Address}}, "", "", hostruntime.OwnerIPv4{}, false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			got, ok := selectProvisionEndpoint(test.addresses, test.address, test.iface)
-			if ok != test.ok || got != test.want {
-				t.Fatalf("got=%+v ok=%v", got, ok)
-			}
-		})
-	}
-	for _, address := range []string{"127.0.0.1", "169.254.1.2", "100.64.0.1", "192.168.1.1", "192.0.2.1", "198.18.0.1", "198.51.100.1", "203.0.113.1", "224.0.0.1", "240.0.0.1", "0.1.2.3", "::1", "2001:4860:4860::8888"} {
-		if hostruntime.PublicEndpointIPv4(netip.MustParseAddr(address)) {
-			t.Errorf("auto-selected special address %s", address)
-		}
-	}
-}
 
 func provisionEndpointFixture(t *testing.T) (*CLI, config.Loaded, string, *testkit.ScriptedAdapter) {
 	t.Helper()
@@ -87,8 +53,8 @@ SHUTDOWN=down
 	instance.Config["user.subyard.name"] = "vpn"
 	instance.Config["user.subyard.desired_power"] = "running"
 	incus.Instances[instance.Project+"/"+instance.Name] = instance
-	program.provisionEndpointAddresses = func() ([]hostruntime.OwnerIPv4, error) {
-		return []hostruntime.OwnerIPv4{{Interface: "eth0", Address: netip.MustParseAddr("8.8.8.8")}}, nil
+	program.provisionEndpointAddresses = func() ([]resource.OwnerIPv4, error) {
+		return []resource.OwnerIPv4{{Interface: "eth0", Address: netip.MustParseAddr("8.8.8.8")}}, nil
 	}
 	return program, loaded, yardFile, runner
 }
@@ -99,7 +65,7 @@ func TestProvisionEndpointRPCConsentAndStaleChecks(t *testing.T) {
 			program, loaded, path, runner := provisionEndpointFixture(t)
 			program.options.InitPlatform = convergedProvisionInit(t, program.options.RepositoryRoot)
 			addresses, _ := program.provisionEndpointAddresses()
-			program.provisionEndpointAddresses = func() ([]hostruntime.OwnerIPv4, error) { return addresses, nil }
+			program.provisionEndpointAddresses = func() ([]resource.OwnerIPv4, error) { return addresses, nil }
 			before, _ := os.ReadFile(path)
 			for range 4 {
 				runner.Steps = append(runner.Steps, testkit.AdapterStep{Result: domain.AdapterResult{Schema: 1, OperationID: "endpoint", Status: "ok"}, Stderr: "converged\n"})
@@ -163,7 +129,7 @@ func TestProvisionEndpointRPCConsentAndStaleChecks(t *testing.T) {
 				if fresh.Environment["RESOURCE_RELAY_IPV4"] != "8.8.8.8" || fresh.Environment["RESOURCE_RELAY_INTERFACE"] != "eth0" || fresh.Environment["RESOURCE_RELAY_PORT"] != "42000" {
 					t.Fatal("endpoint configuration was not preserved/published")
 				}
-				plan, _, err := program.prepareProvisionEndpoint(fresh, []string{"sample"}, func() ([]hostruntime.OwnerIPv4, error) { t.Fatal("rediscovered explicit endpoint"); return nil, nil })
+				plan, _, err := program.profileService().PrepareProvisionEndpoint(fresh, []string{"sample"}, func() ([]resource.OwnerIPv4, error) { t.Fatal("rediscovered explicit endpoint"); return nil, nil }, nil)
 				if err != nil || plan != nil {
 					t.Fatalf("repeat changed endpoint: %v", err)
 				}
@@ -188,7 +154,7 @@ func TestProvisionEndpointRPCConsentAndStaleChecks(t *testing.T) {
 func TestProvisionEndpointAmbiguousAndUnselectedRemainUnchanged(t *testing.T) {
 	program, loaded, _, _ := provisionEndpointFixture(t)
 	for _, profiles := range [][]string{{"sample"}, {"other"}} {
-		plan, notes, err := program.prepareProvisionEndpoint(loaded, profiles, func() ([]hostruntime.OwnerIPv4, error) { return nil, nil })
+		plan, notes, err := program.profileService().PrepareProvisionEndpoint(loaded, profiles, func() ([]resource.OwnerIPv4, error) { return nil, nil }, nil)
 		if err != nil || plan != nil {
 			t.Fatalf("unexpected plan: %+v, %v", plan, err)
 		}
@@ -222,11 +188,11 @@ func TestProvisionEndpointCreatesBoundedGitOnlyYardOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, _, err := program.prepareProvisionEndpoint(loaded, []string{"sample"}, program.provisionEndpointAddresses)
+	plan, _, err := program.profileService().PrepareProvisionEndpoint(loaded, []string{"sample"}, program.provisionEndpointAddresses, nil)
 	if err != nil || plan == nil {
 		t.Fatalf("endpoint plan=%v, %v", plan, err)
 	}
-	if err := plan.apply(context.Background(), program); err != nil {
+	if err := plan.Apply(context.Background(), program.profileService()); err != nil {
 		t.Fatal(err)
 	}
 	local, err := os.ReadFile(path)
