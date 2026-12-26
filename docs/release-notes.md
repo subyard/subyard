@@ -15,6 +15,11 @@
   Claude chat still has Full access then, each `yard orca up` and `yard orca restart` of Subyard 0.42.1
   restarts Orca again until you switch that chat to Ask.
 
+### Background Git fetch
+
+- The `git-fetch` profile now fetches each repository about every ten minutes instead of every five. An
+  enabled yard changes with the update, and rollback restores the old interval.
+
 ### Agent downloads
 
 - Installing OpenCode, ccusage or the Node of the `openclaw` profile no longer fails when the download
