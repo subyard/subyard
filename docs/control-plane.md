@@ -421,7 +421,8 @@ credential values keep their dedicated transport rather than treating human
 stdin/stdout as a typed result: a value from a file of the owner is an ordinary exact plan, and any
 other value uses `yard rpc --protected-input` (capability `operation-input-v1`), as does the credential of
 a profile setup, whose fields are plan arguments (`profile-setup-input-v1`). The same stream returns the pairing link
-of an app (`operation-output-v1`). Its server-side plan is bounded and single-use; execution requires an
+of an app (`operation-output-v1`). `yard rpc --root-password` (`root-password-input-v1`) runs one ordinary
+operation with the root password of the owner. Its server-side plan is bounded and single-use; execution requires an
 explicit `confirmed=true`. The `operation-exact-plan-v1` capability adds `exact:true` to
 `operation.plan`. Its response contains `schema`, the owner `plan`, its `digest` and `expiresAt`.
 An unavailable Incus backend during command preparation yields `plan_failed`. Invalid
@@ -569,7 +570,16 @@ owns this:
   there gets the end of input.
 - After the answer, a check through a shell proves that scripts have the authorization. It is refreshed
   every two minutes. If root needed a prompt while an operation executed, it is withdrawn when the last
-  operation ends, whoever obtained it. No root step may run after a further `setsid`: it would leave the authorized session.
+  operation ends, whoever obtained it.
+- `yard rpc --root-password` is the same session for a client that sends the password itself, also over
+  SSH (`internal/cli/root_password.go`). Both processes are protected before `input.ready`. `sudo` starts
+  this engine as its askpass program, which protects itself, asks its parent through a socket and
+  answers only the marker that `SUDO_PROMPT` gives to the password prompt, or the fixed text of
+  `sudo-rs`. The option `-p` would put the marker on every question of the host's policy. The parent
+  answers once, before the operation starts. Then it clears the password and lifts the protection,
+  because a release engine reads through its parent.
+
+No root step may run after a further `setsid`: it would leave the authorized session.
 
 `application.StartRoot` is the only rule for what a yard start does as root. A new root step in a stage script needs its entry in
 `StageRoot`; a profile's owner hook declares `owner_service_root`.
@@ -2946,7 +2956,7 @@ Secret payload enters only through protected stdin or a mode-0400/0600 file and 
 command arguments, environment metadata, audit output, or a revision's unencrypted fields. The plan of
 every new value names each host that can read it, and the write is refused for any other set. The
 protected-input stream disables core files and debugger access for its own process before it asks for
-the value, and keeps both disabled until it ends; the encryption tool it starts inherits only the
+a credential value, and keeps both disabled until it ends; the encryption tool it starts inherits only the
 core-file limit. The release is inspected before that, because an inspecting engine reads through this
 process. The write then compares the release history under the owner lock, so an update that ran while
 the client was sending refuses it.

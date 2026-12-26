@@ -399,7 +399,8 @@ meaningful-state loss without simple recovery defaults no. Missing/unknown/contr
 metadata fails closed. Required sequence is read-only assessment/plan → one prompt → apply/sudo
 → verify. No pre-consent target mutation/lease/secret transfer. Explicit automation consent
 answers only prompt, never stale/destructive guards or verification. The root password is typed at the
-operator's terminal or into a local RPC client's `sudo` askpass program; Subyard never reads it. Empty Enter accepts yes
+operator's terminal or into a local RPC client's `sudo` askpass program, and Subyard never reads it; only
+the client of `yard rpc --root-password` sends it, for one confirmed operation. Empty Enter accepts yes
 only on interactive TTY; EOF/non-TTY without explicit consent rejects. Root reexec follows
 consent and never repeats it; profile handlers do not add child prompts.
 An update lists each pending disk-/tmp restart before this confirmation, including session,
@@ -433,6 +434,12 @@ unrelated siblings. Agent-writable listings are checked by membership of registe
 PIDs and service state are never guard inputs. Partial apply then skip is allowed, but the
 operation is not a general transaction. Existing recovery covers only approved partial effects;
 durable release/config authorization survives outer plan expiry/disconnect.
+
+A remote owner's root password uses the same stream in a form of its own, `yard rpc --root-password`, and
+admits what the RPC session admits. The engine holds it for one `sudo` authorization between the
+confirmation and the first change, unreadable for other processes of the account, answers only the
+password prompt and clears it before the operation starts any child. There is no root helper, no
+passwordless rule and no stored password.
 
 Protected input never enters an RPC frame, argument, environment, audit, log or error. `yard rpc
 --protected-input` carries one operation on one stream: the owner shows the exact plan, takes its

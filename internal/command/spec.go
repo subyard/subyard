@@ -97,7 +97,7 @@ var specs = map[string]Spec{
 		"set": "config", "unset": "config", "import": "config", "edit": "config", "repair-registration": VerbWrite, "status": VerbRead, "apply": "config", "sync": "config"},
 		options("--all-local", "--json", "--check", "--adopt", "value:--host-id", "value:--checkout", "--offline", "--apply", "--init", "value:--scope", "--local", "--git", "--pull", "value:-m", "value:--message")},
 	"help":                {only(VerbRead), map[string]string{}},
-	"rpc":                 {only(VerbWrite), map[string]string{"--stdio": OptionFlag, "--protected-input": OptionFlag}},
+	"rpc":                 {only(VerbWrite), map[string]string{"--stdio": OptionFlag, "--protected-input": OptionFlag, "--root-password": OptionFlag}},
 	"svc":                 {only(VerbWrite), options()},
 	"_info":               {only(VerbRead), map[string]string{}},
 	"_authorize":          {only(VerbWrite), map[string]string{}},

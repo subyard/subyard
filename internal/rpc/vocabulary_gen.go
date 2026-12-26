@@ -60,6 +60,7 @@ const (
 	CapabilityOperationInputV1              = "operation-input-v1"
 	CapabilityConfigSetPullV1               = "config-set-pull-v1"
 	CapabilityOperationOutputV1             = "operation-output-v1"
+	CapabilityRootPasswordInputV1           = "root-password-input-v1"
 	CapabilityProfileSetupInputV1           = "profile-setup-input-v1"
 )
 
@@ -230,9 +231,9 @@ func MethodCapabilities() map[string]string {
 func CapabilitiesForSession(session string) []string {
 	switch session {
 	case "owner-services":
-		return []string{CapabilityCancellation, CapabilityDeadlines, CapabilityOperationPlan, CapabilityOperationExecute, CapabilityOperationExactPlanV1, CapabilityOperationStepsV1, CapabilityOwnerServicesV1, CapabilityRpcV1, CapabilitySettingsReviewV1, CapabilitySettingsAppliedV1, CapabilityHostListV1, CapabilityRootAuthorizationV1, CapabilityHostCheckV1}
+		return []string{CapabilityCancellation, CapabilityDeadlines, CapabilityOperationPlan, CapabilityOperationExecute, CapabilityOperationExactPlanV1, CapabilityOperationStepsV1, CapabilityOwnerServicesV1, CapabilityRpcV1, CapabilitySettingsReviewV1, CapabilitySettingsAppliedV1, CapabilityHostListV1, CapabilityRootAuthorizationV1, CapabilityHostCheckV1, CapabilityRootPasswordInputV1}
 	case "workspace":
-		return []string{CapabilitySnapshot, CapabilityOrderedEvents, CapabilityCancellation, CapabilityDeadlines, CapabilityCommands, CapabilityContext, CapabilityProjects, CapabilityYardStatus, CapabilityYardStatusProfileDashboardsV1, CapabilityCredentialMetadata, CapabilityCredentialStatus, CapabilityOperationPlan, CapabilityOperationExecute, CapabilityResync, CapabilityOwnerInventoryV1, CapabilityYardIdentityV1, CapabilityYardReadinessV1, CapabilityReleaseReadinessV1, CapabilityProfileListV1, CapabilitySettingsListV1, CapabilityHostSyncStatusV1, CapabilityResourceListV1, CapabilitySessionPrepareSshV1, CapabilitySessionPrepareV1, CapabilityYardBootstrapV1, CapabilityCredentialPrepareV1, CapabilityOperationExactPlanV1, CapabilityOperationStepsV1, CapabilityOwnerServicesV1, CapabilityRpcV1, CapabilitySettingsReviewV1, CapabilitySettingsAppliedV1, CapabilitySettingsListYardV1, CapabilityHostListV1, CapabilityYardReadinessDetailV1, CapabilityCredentialTrustV1, CapabilityRootAuthorizationV1, CapabilityYardAccessV1, CapabilityHostSyncHistoryV1, CapabilityNetworkStatusV1, CapabilityHostCheckV1, CapabilityOperationInputV1, CapabilityConfigSetPullV1, CapabilityOperationOutputV1, CapabilityProfileSetupInputV1}
+		return []string{CapabilitySnapshot, CapabilityOrderedEvents, CapabilityCancellation, CapabilityDeadlines, CapabilityCommands, CapabilityContext, CapabilityProjects, CapabilityYardStatus, CapabilityYardStatusProfileDashboardsV1, CapabilityCredentialMetadata, CapabilityCredentialStatus, CapabilityOperationPlan, CapabilityOperationExecute, CapabilityResync, CapabilityOwnerInventoryV1, CapabilityYardIdentityV1, CapabilityYardReadinessV1, CapabilityReleaseReadinessV1, CapabilityProfileListV1, CapabilitySettingsListV1, CapabilityHostSyncStatusV1, CapabilityResourceListV1, CapabilitySessionPrepareSshV1, CapabilitySessionPrepareV1, CapabilityYardBootstrapV1, CapabilityCredentialPrepareV1, CapabilityOperationExactPlanV1, CapabilityOperationStepsV1, CapabilityOwnerServicesV1, CapabilityRpcV1, CapabilitySettingsReviewV1, CapabilitySettingsAppliedV1, CapabilitySettingsListYardV1, CapabilityHostListV1, CapabilityYardReadinessDetailV1, CapabilityCredentialTrustV1, CapabilityRootAuthorizationV1, CapabilityYardAccessV1, CapabilityHostSyncHistoryV1, CapabilityNetworkStatusV1, CapabilityHostCheckV1, CapabilityOperationInputV1, CapabilityConfigSetPullV1, CapabilityOperationOutputV1, CapabilityRootPasswordInputV1, CapabilityProfileSetupInputV1}
 	default:
 		return nil
 	}

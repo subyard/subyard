@@ -13,6 +13,8 @@ REAL_INSTANCE=''
 REAL_VOLUME=''
 E2E_POOL='subyard-sudo-terminal'
 POOL_OWNED=0
+SSHD_JOB=''
+PAM_ORIGINAL=''
 SUDO_PROMPT_PATTERN='\[sudo\] password for|\[sudo: authenticate\] Password:'
 SUDO_RETRY_PATTERN='Sorry, try again\.|Authentication failed, try again\.'
 
@@ -53,6 +55,8 @@ cleanup() {
   local rc=$?
   trap - EXIT INT TERM
   set +e
+  if [ -n "$PAM_ORIGINAL" ]; then cat "$PAM_ORIGINAL" > /etc/pam.d/sudo || rc=1; fi
+  if [ -n "$SSHD_JOB" ]; then kill "$SSHD_JOB" 2>/dev/null; wait "$SSHD_JOB" 2>/dev/null; fi
   cleanup_real_project
   if [ -n "$SUDOERS" ]; then
     case "$SUDOERS" in
@@ -459,6 +463,7 @@ exec env -i \\
   SUBYARD_NO_AUDIT=1 \\
   SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE=1 \\
   SUBYARD_REPOSITORY_ROOT='$real_repo' \\
+  \${SSH_CONNECTION:+"SSH_CONNECTION=\$SSH_CONNECTION"} \\
   STORAGE_PATH='$real_storage_path' \\
   MIN_DISK_GIB=1 \\
   SHIFT_MODE=shift \\
@@ -517,6 +522,93 @@ incus project show "$REAL_PROJECT" >/dev/null 2>&1 \
 incus info "$REAL_INSTANCE" --project "$REAL_PROJECT" >/dev/null 2>&1 \
   || die 'real yard init did not create its isolated instance'
 printf '  [ ok ] real yard init accepted the password and completed\n'
+
+# A client without a terminal on another computer: the password goes over SSH to one operation.
+printf '  [ .. ] checking the password of a remote client\n'
+for command in gcc sshd; do
+  PATH="$PATH:/usr/sbin" command -v "$command" >/dev/null 2>&1 && continue
+  package="${command/sshd/openssh-server}"
+  { apt-get -o Acquire::Retries=5 update -qq \
+    && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends "$package"; } \
+    >/dev/null || die "could not install $package"
+done
+ssh_port=$((real_ssh_port + 1))
+while ss -H -ltn "sport = :$ssh_port" 2>/dev/null | grep >/dev/null .; do ssh_port=$((ssh_port + 1)); done
+for key in host-key client-key; do ssh-keygen -q -t ed25519 -N '' -f "$TMP/$key"; done
+install -m 0644 "$TMP/client-key.pub" "$TMP/authorized_keys"
+printf '[127.0.0.1]:%s %s\n' "$ssh_port" "$(cat "$TMP/host-key.pub")" > "$TMP/known_hosts"
+cat > "$TMP/sshd_config" <<EOF
+Port $ssh_port
+ListenAddress 127.0.0.1
+HostKey $TMP/host-key
+PidFile none
+AuthorizedKeysFile $TMP/authorized_keys
+StrictModes no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+AllowUsers $FIXTURE_USER
+ForceCommand $TMP/run-real-yard rpc --root-password
+LogLevel ERROR
+EOF
+install -d -m 0755 /run/sshd
+/usr/sbin/sshd -D -e -f "$TMP/sshd_config" >"$TMP/sshd.log" 2>&1 &
+SSHD_JOB=$!
+for _ in $(seq 50); do
+  ss -H -ltn "sport = :$ssh_port" | grep >/dev/null . && break
+  sleep 0.1
+done
+power_unit=/etc/systemd/system/subyard-power-reconcile.service
+[ -f "$power_unit" ] || die 'real yard init installed no boot reconciler'
+rm -f -- "$power_unit" # The next init needs root to install it again.
+remote_init() { # LABEL PASSWORD WANT
+  local ended
+  printf '%s' "$2" > "$TMP/remote-password"
+  if ! ended="$(timeout --kill-after=5s 10m python3 "$ROOT/dev/e2e/root-password-client.py" "$TMP/remote-password" -- \
+    ssh -F /dev/null -T -p "$ssh_port" -i "$TMP/client-key" -o IdentitiesOnly=yes -o BatchMode=yes \
+    -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$TMP/known_hosts" "$FIXTURE_USER@127.0.0.1" \
+    2>"$TMP/remote.err")" || [ "$ended" != "$3" ]; then
+    sed "s/$password/[redacted]/g" "$TMP/remote.err" "$TMP/sshd.log" | tail -n 120 >&2
+    die "$1 ended with '$ended', not with '$3'"
+  fi
+  cat "$TMP/remote.err" >> "$TMP/remote-all.err"
+  if [ "$3" != ok ] && [ -e "$power_unit" ]; then die "$1 changed the host"; fi
+}
+run_real_as_fixture sudo -k
+remote_init 'a wrong remote password' "$wrong" root-authorization-failed
+cat > "$TMP/code.c" <<'EOF'
+/* A PAM module that asks for a one-time code and accepts any. */
+struct message { int style; const char *text; };
+struct response { char *text; int code; };
+struct conversation { int (*ask)(int, const struct message **, struct response **, void *); void *data; };
+extern int pam_get_item(const void *, int, const void **);
+int pam_sm_authenticate(void *handle, int flags, int count, const char **options) {
+  struct message message = {1, "One-time code: "};
+  const struct message *list = &message;
+  struct response *answer = 0;
+  const struct conversation *conversation = 0;
+  if (pam_get_item(handle, 5, (const void **)&conversation) || !conversation) return 7;
+  if (conversation->ask(1, &list, &answer, conversation->data)) return 7;
+  return answer && answer->text ? 0 : 7;
+}
+int pam_sm_setcred(void *handle, int flags, int count, const char **options) { return 0; }
+EOF
+gcc -shared -fPIC -nostdlib -o "$TMP/code.so" "$TMP/code.c" || die 'could not build the one-time-code module'
+cp /etc/pam.d/sudo "$TMP/pam-original"
+PAM_ORIGINAL="$TMP/pam-original"
+{ printf 'auth required %s\n' "$TMP/code.so"; cat "$PAM_ORIGINAL"; } > /etc/pam.d/sudo
+remote_init 'a one-time code' "$password" root-authorization-failed
+cat "$PAM_ORIGINAL" > /etc/pam.d/sudo
+PAM_ORIGINAL=''
+remote_init 'the remote password' "$password" ok
+[ -f "$power_unit" ] || die 'the remote operation did not run its root step'
+run_real_as_fixture sudo -n true 2>/dev/null && die 'the authorization outlived the remote operation'
+grep -Fq "$password" "$TMP/remote-all.err" "$TMP/sshd.log" && die 'the remote password leaked into the output'
+grep -rFq "$password" "$real_data" "$real_config" && die 'the remote password was stored'
+kill "$SSHD_JOB"
+wait "$SSHD_JOB" 2>/dev/null || true
+SSHD_JOB=''
+printf '  [ ok ] a remote password authorized one operation, and no other question got it\n'
 
 run_real_checked 'real yard stop' "$TMP/real-stop.out" stop --force --yes
 run_real_as_fixture sudo -k
