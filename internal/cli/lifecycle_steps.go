@@ -91,12 +91,27 @@ func checkTeardownSnapshot(before, after *teardownSnapshot) error {
 			return fmt.Errorf("%w: teardown resource set or binding changed", domain.ErrPlanStale)
 		}
 	}
-	if len(before.Artifacts) != len(after.Artifacts) {
-		return domain.ErrPlanStale
+	live := map[string]ports.TeardownArtifact{}
+	for _, artifact := range after.Artifacts {
+		if !slices.ContainsFunc(before.Artifacts, func(approved ports.TeardownArtifact) bool { return approved.Path == artifact.Path }) {
+			return fmt.Errorf("%w: unapproved teardown artifact %s appeared", domain.ErrPlanStale, artifact.Path)
+		}
+		live[artifact.Path] = artifact
 	}
-	for index, artifact := range before.Artifacts {
-		fresh := after.Artifacts[index]
-		if artifact.Path != fresh.Path || (len(artifact.Entries) == 0 && fresh.Binding != "" && fresh.Binding != artifact.Binding) {
+	for _, artifact := range before.Artifacts {
+		fresh, reported := live[artifact.Path]
+		if !reported {
+			// Producers and the Docker mask are reported only while they exist and no
+			// other yard needs them. Accept only those that are gone.
+			var err error
+			if fresh, err = uninstall.CaptureArtifact(artifact.Path); err != nil {
+				return fmt.Errorf("inspect approved teardown artifact %s: %w", artifact.Path, err)
+			}
+			if fresh.Binding != "" {
+				return fmt.Errorf("%w: %s remains, but this yard may no longer remove it", domain.ErrPlanStale, artifact.Path)
+			}
+		}
+		if len(artifact.Entries) == 0 && fresh.Binding != "" && fresh.Binding != artifact.Binding {
 			return fmt.Errorf("%w: teardown artifact changed", domain.ErrPlanStale)
 		}
 		if len(artifact.Entries) > 0 {
@@ -276,6 +291,22 @@ func (execution *teardownExecution) steps(yard domain.Context) []domain.Operatio
 		steps = append(steps, domain.OperationStep{ID: "yard-fallback-ownership", Target: "yard/" + yard.YardName + "/fallback-ownership", Observed: map[bool]string{true: "local", false: "inherited"}[execution.configSnapshot.Reset], Desired: "local", Decision: decision, Preconditions: []string{"captured ownership marker unchanged", "physical teardown verified"}, Verify: "previous nonlocal yard fallback suppressed", Consequence: "preserve shared sources and prevent old yard settings reactivation"})
 	}
 	return steps
+}
+
+// networkSteps is the removal of the yard from the saved network policy, the
+// only work left when an earlier teardown failed after the physical removal.
+// yard init --reset keeps that policy and so does not list it.
+func (execution *teardownExecution) networkSteps(yard domain.Context) []domain.OperationStep {
+	removal := execution.networkRemoval()
+	if removal == nil || !removal.Cleanup {
+		return nil
+	}
+	// The policy names every affected yard, which can exceed the limit of a step's text.
+	consequence := removal.Consequences[0]
+	if len(removal.Consequences) > 1 {
+		consequence += "; briefly restart other running yards of the network policy"
+	}
+	return []domain.OperationStep{{ID: "network-policy", Target: "yard/" + yard.YardName + "/network-policy", Observed: "present", Desired: "absent", Decision: domain.StepApply, Preconditions: []string{"saved network policy is unchanged"}, Verify: "yard absent from the saved network policy", Consequence: consequence}}
 }
 
 func (cli *CLI) verifyTeardown(ctx context.Context, loaded config.Loaded, execution *teardownExecution) error {

@@ -23,6 +23,8 @@ import uuid
 class SafeRpcError(Exception):
     """An error whose text never contains upstream payloads or credentials."""
 
+    upstream = None  # Orca's error object, for a caller that can report its closed parts.
+
 
 def read_runtime_metadata(path):
     try:
@@ -49,8 +51,8 @@ def read_runtime_metadata(path):
         raise SafeRpcError("runtime metadata unavailable") from None
 
 
-def call_any_result(metadata_path, method, params):
-    deadline = time.monotonic() + 10
+def call_any_result(metadata_path, method, params, timeout=10):
+    deadline = time.monotonic() + timeout
     endpoint, token, runtime_id = read_runtime_metadata(metadata_path)
     request_id = str(uuid.uuid4())
     request = {"id": request_id, "authToken": token, "method": method}
@@ -58,7 +60,7 @@ def call_any_result(metadata_path, method, params):
         request["params"] = params
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-            connection.settimeout(10)
+            connection.settimeout(timeout)
             connection.connect(endpoint)
             connection.sendall(json.dumps(request).encode("utf-8") + b"\n")
             buffered = b""
@@ -106,7 +108,9 @@ def call_any_result(metadata_path, method, params):
                                        if isinstance(value, str) and value in categories}
                             category = next(iter(matched)) if len(matched) == 1 else "unknown"
                             message += f" ({category})"
-                        raise SafeRpcError(message)
+                        rejection = SafeRpcError(message)
+                        rejection.upstream = frame.get("error")
+                        raise rejection
                     if frame.get("ok") is not True or "result" not in frame:
                         raise SafeRpcError("runtime returned invalid envelope")
                     return frame["result"]
@@ -134,6 +138,37 @@ def rpc_call(arguments):
         )
         return 1
     return 0
+
+
+def create_chat(arguments):
+    """Create a saved chat through Orca's own socket, so the installed Subyard helpers do not matter."""
+    session = str(uuid.uuid4())
+    fields = {"worktree": "id:" + arguments.worktree, "agent": arguments.agent}
+    payload = {"method": "agentSession.create", "sessionId": session, "fields": fields}
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    # Stock Orca's durable ledger requires a timestamp and 32 hex entropy digits.
+    envelope = {"sessionId": session, "expectedRuntimeFence": None, "payloadFingerprint": digest,
+                "clientOperationId": f"{time.time_ns() // 1_000_000}-{uuid.uuid4().hex}"}
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            answer = call_any_result(Path(arguments.state) / "config/orca/orca-runtime.json",
+                                     "agentSession.create", {**fields, "envelope": envelope}, timeout=30)
+        except SafeRpcError as error:
+            if error.upstream is None:
+                print(f"orca-projects-helper: agentSession.create: {error}", file=sys.stderr)
+                return 1
+            answer = error.upstream
+        if isinstance(answer, dict) and answer.get("ok") is True:
+            return 0
+        # Orca cannot read the journal of a chat whose agent is starting; the same operation may be repeated.
+        text = json.dumps(answer)
+        if "agent_session_journal_unreadable" not in text or time.monotonic() >= deadline:
+            break
+        time.sleep(0.2)
+    # The fixture yard holds only synthetic data, and a refusal carries no credential.
+    print(f"orca-projects-helper: Orca refused a {arguments.agent} chat: {text[:2000]}", file=sys.stderr)
+    return 1
 
 
 def snapshot_tabs(result):
@@ -651,6 +686,11 @@ def main():
     rpc.add_argument("params", nargs="?")
     rpc.add_argument("--state", default="/srv/agents/orca")
 
+    chat = subparsers.add_parser("create-chat")
+    chat.add_argument("worktree")
+    chat.add_argument("agent", choices=("claude", "codex"))
+    chat.add_argument("--state", default="/srv/agents/orca")
+
     cleanup = subparsers.add_parser("cleanup-terminal")
     cleanup.add_argument("phase", choices=("create", "pending", "absent"))
     cleanup.add_argument("worktree")
@@ -688,6 +728,8 @@ def main():
     arguments = parser.parse_args()
     if arguments.command == "rpc":
         return rpc_call(arguments)
+    if arguments.command == "create-chat":
+        return create_chat(arguments)
     if arguments.command == "cleanup-terminal":
         return cleanup_terminal(arguments)
     if arguments.command == "init-failure-diagnostics":

@@ -200,7 +200,7 @@ if SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=down SUBYARD_OPERATION_ID
   SUBYARD_RESOURCE_BINDING="$(jq -r .binding "$TMP/deferred-down.json")" \
   SUBYARD_RESOURCE_STEPS="$(jq -c .steps "$TMP/deferred-down.json")" \
   "$orca_handler" down >"$TMP/stale-deferred-down.out" 2>&1; then fail 'down accepted changed saved intent'; fi
-grep -Fq 'plan_stale' "$TMP/stale-deferred-down.out" || fail 'saved intent drift lost stale-plan diagnostic'
+grep -Fq 'changed while the command ran' "$TMP/stale-deferred-down.out" || fail 'saved intent drift lost stale-plan diagnostic'
 printf '%s' "$receipt" >"$TMP/config-user.subyard.resource.orca-server"
 if SUBYARD_RESOURCE_MODE=prepare "$orca_handler" down >"$TMP/contradictory-down.out" 2>&1; then
   fail 'down accepted contradictory saved ownership'

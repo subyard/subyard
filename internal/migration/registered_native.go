@@ -84,7 +84,7 @@ func inspectRegisteredYardMigration(ctx context.Context, runtime reconcileruntim
 				proposed := original
 				proposed.Config = maps.Clone(original.Config)
 				proposed.Config[key] = value
-				checker := securityruntime.Runtime{Yard: runtime.Yard, Environment: map[string]string{contract.AdvertiseHostSetting: host, contract.HostPortSetting: port}}
+				checker := securityruntime.Runtime{SecurityContract: resource.SecurityContract{Yard: runtime.Yard, Environment: map[string]string{contract.AdvertiseHostSetting: host, contract.HostPortSetting: port}}}
 				findings = append(findings, checker.CheckResourceProxy(ctx, contract, proposed))
 			}
 		}

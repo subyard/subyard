@@ -241,6 +241,10 @@ class _Observed:
             self._seen(self.rpc.runtime_id)
 
 
+class PersonOnly(RpcError):
+    """Orca accepts a permission mode change only from a person's client; nothing was changed."""
+
+
 class PassResult(tuple):
     """(state name, reset count, whether an unreadable state was rewritten).
 
@@ -262,7 +266,14 @@ def _set_default_mode(rpc, session, before_send):
         envelope = {"sessionId": session, "clientOperationId": f"{time.time_ns() // 1_000_000}-{uuid.uuid4().hex}",
                     "expectedRuntimeFence": chat_history(rpc, session)["page"]["fence"],
                     "payloadFingerprint": hashlib.sha256(payload).hexdigest()}
-        result = rpc.call("agentSession.setOption", {"envelope": envelope, **fields}, before_send=before_send)
+        try:
+            result = rpc.call("agentSession.setOption", {"envelope": envelope, **fields}, before_send=before_send)
+        except RpcError as error:
+            # Newer Orca checks its caller before it touches the chat. After a moved lease the
+            # first write may have applied, so only a first answer proves that nothing changed.
+            if attempt == 0 and error.rejected and error.code == "invalid_argument":
+                raise PersonOnly("Orca lets only a person change a chat permission mode") from None
+            raise
         if result.get("ok") is True:
             break
         moved = ((result.get("refusal") or {}).get("details") or {}).get("reason") == "leaseMoved"
@@ -322,6 +333,7 @@ def _reset_pass(rpc, state):
             refused = True
             continue
         attempted = True
+        dirty = data["dirty"]
         try:
             _set_default_mode(observed, session, mark_dirty)
             # Record each reset durably so that no chat is ever reset twice.
@@ -329,6 +341,11 @@ def _reset_pass(rpc, state):
             _save_chat_state(state, updated)
             data = updated
             count += 1
+        except PersonOnly:
+            # No restart can help this chat, so it must not keep one pending.
+            refused = True
+            data = {**data, "dirty": dirty}
+            _save_chat_state(state, data)
         except (RpcError, OSError, KeyError, TypeError, AttributeError):
             refused = True
     finished = clean and not refused and observed.runtimes == [runtime]
@@ -341,7 +358,8 @@ def _reset_pass(rpc, state):
 RESTART_WARNING = ("Warning: saved Claude chats may still run Git without approval until Orca restarts; "
                    "run yard orca restart")
 INCOMPLETE_WARNING = ("Warning: Orca could not finish resetting saved Claude chats from Full access; they may "
-                      "still run Git without approval. Run yard orca sync, or switch each chat's mode to Ask.")
+                      "still run Git without approval. If a chat still has Full access, switch it to Ask in an Orca "
+                      "client, then run yard orca sync.")
 RECOVERED_WARNING = ("Warning: the saved Claude chat reset state was unreadable and was rewritten; every saved "
                      "Claude chat is treated as possibly reset in the running Orca, so Orca needs one restart")
 

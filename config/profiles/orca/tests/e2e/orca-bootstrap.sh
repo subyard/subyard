@@ -184,6 +184,23 @@ guest_dev() {
     --env HOME=/home/dev -- "$@"
 }
 
+# Orca lets only a person's paired client answer chat approvals. The link reaches the yard
+# through stdin, so it never enters a command line or a log.
+install_person_client() {
+  local link
+  guest_root sh -ec 'apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-nacl python3-websocket >/dev/null' \
+    || die 'the paired test client packages could not be installed'
+  e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/e2e/orca-person.py" \
+    /tmp/orca_person.py --mode 0644
+  link="$(yard orca pair --yes | tail -n1)"
+  case "$link" in orca://pair\?code=*) ;; *) die 'Orca did not return a pairing link for the test client' ;; esac
+  printf '%s\n' "$link" | guest_dev sh -c 'umask 077; cat >/tmp/subyard-orca-person.pairing' \
+    || die 'the pairing link of the test client could not be saved'
+  # As a person's app does: the first sign-in keeps the client paired across Orca restarts.
+  guest_dev python3 -B /tmp/orca_person.py || die 'the test client could not sign in with its pairing link'
+}
+
 print_bootstrap_service_diagnostics() {
   local unit="$STATE/bootstrap-unit.out" journal="$STATE/bootstrap-journal.out"
   install -m 0600 /dev/null "$unit"
@@ -338,6 +355,22 @@ await_predecessor_repo() {
   return 1
 }
 
+ORCA_UNIT_CONSEQUENCE='Orca service restarts to apply its updated unit; Orca clients reconnect; agents or terminals running inside the service end'
+orca_main_pid() { guest_root systemctl show -p MainPID --value subyard-orca.service; }
+orca_unit_hash() { guest_root sha256sum /etc/systemd/system/subyard-orca.service; }
+
+# An approved update restarts a running Orca only to apply a changed unit, and its plan says so.
+assert_update_restarted_orca_only_for_its_unit() { # old PID, old unit, output of yard update --check
+  local old_pid="$1" old_unit="$2" plan="$3"
+  if [ "$(orca_unit_hash)" = "$old_unit" ]; then
+    [ "$(orca_main_pid)" = "$old_pid" ] || die 'the update restarted active Orca without a changed unit'
+  else
+    [ "$(orca_main_pid)" != "$old_pid" ] || die 'the update left Orca running its old unit'
+    grep -Fq "$ORCA_UNIT_CONSEQUENCE" "$plan" \
+      || { sed -n '1,80p' "$plan" >&2; die 'the update plan did not disclose the Orca restart'; }
+  fi
+}
+
 worktree_tab_ids() {
   local snapshots
   snapshots="$(orca_rpc session.tabs.listAll)" || return 1
@@ -345,25 +378,13 @@ worktree_tab_ids() {
   jq -r --arg worktree "$1" '.snapshots[] | select(.worktree == $worktree) | .tabs[] | .id' <<<"$snapshots"
 }
 
-# Create a saved Codex chat in one exact worktree and print its tab ID. Stock Orca saves no
+# Create a saved Claude chat in one exact worktree and print its tab ID. Stock Orca saves no
 # terminal output without a GUI client, so a chat is the saved user session a cleanup retains.
+# Orca starts the agent with the chat, so it must be one this yard installs.
 seed_saved_chat_tab() {
   local worktree="$1" before after tab
   before="$(worktree_tab_ids "$worktree")" || return 1
-  guest_dev python3 -B - "id:$worktree" <<'YARD' >/dev/null || return 1
-import hashlib, json, sys, time, uuid
-sys.path.insert(0, "/usr/local/libexec/subyard/orca-registration")
-from transport import RuntimeRPC, call_busy_chat
-rpc = RuntimeRPC("/srv/agents/orca/config/orca/orca-runtime.json", timeout=30)
-session = str(uuid.uuid4())
-fields = {"worktree": sys.argv[1], "agent": "codex"}
-payload = {"method": "agentSession.create", "sessionId": session, "fields": fields}
-digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-# Stock Orca's durable ledger requires a timestamp and 32 hex entropy digits.
-envelope = {"sessionId": session, "clientOperationId": str(time.time_ns() // 1_000_000) + "-" + uuid.uuid4().hex,
-            "expectedRuntimeFence": None, "payloadFingerprint": digest}
-assert call_busy_chat(rpc, "agentSession.create", {**fields, "envelope": envelope}).get("ok") is True
-YARD
+  guest_dev /usr/bin/python3 -B /tmp/orca-projects-helper.py create-chat "$worktree" claude || return 1
   for _ in $(seq 1 30); do
     after="$(worktree_tab_ids "$worktree")" || return 1
     tab="$(comm -13 <(sort <<<"$before") <(sort <<<"$after") | sed -n '1p')"
@@ -383,7 +404,7 @@ run_candidate_handler_acceptance() {
   local upgrade_source gone gone_before keep_session keep_id keep_tab_id
   local legacy_helper target_root target_helper target_hook rolled_back_version
   local rollback_root rollback_helper rollback_helpers restored_helper restored_hook
-  local primary_project="$PROJECT" primary_instance="$INSTANCE" primary_pid
+  local primary_project="$PROJECT" primary_instance="$INSTANCE" primary_pid primary_unit
   local secondary_helper_after secondary_hook_after
   local secondary_active secondary_enabled secondary_ssh_port secondary_orca_port
 
@@ -450,11 +471,14 @@ EOF_SECONDARY_HANDLER
   [ "$secondary_active" = inactive ] || die 'named-yard Orca did not become inactive after down'
 
   legacy_helper="$(orca_registration_hash)"
-  primary_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
+  primary_pid="$(orca_main_pid)"
+  primary_unit="$(orca_unit_hash)"
 
   stage 'seeding a representative cache before candidate activation'
   seed_handler_cache
   stage "updating the $mode predecessor to candidate $target_version"
+  YARD_RELEASE_BASE_URL="file://$STATE/release" yard update --version "$target_version" --check \
+    >"$STATE/handler-candidate-check.out" 2>&1 || :
   YARD_RELEASE_BASE_URL="file://$STATE/release" \
     yard update --version "$target_version" --yes >"$STATE/handler-candidate-update.out" \
       2>"$STATE/handler-candidate-update.err" || {
@@ -472,8 +496,7 @@ EOF_SECONDARY_HANDLER
     || die 'candidate activation did not enable periodic discovery'
   guest_root systemctl is-active --quiet subyard-orca-discovery.timer \
     || die 'candidate activation did not schedule periodic discovery'
-  [ "$(guest_root systemctl show -p MainPID --value subyard-orca.service)" = "$primary_pid" ] \
-    || die 'candidate helper refresh restarted active Orca'
+  assert_update_restarted_orca_only_for_its_unit "$primary_pid" "$primary_unit" "$STATE/handler-candidate-check.out"
   PROJECT="$primary_project-secondary"
   INSTANCE="$primary_instance-secondary"
   secondary_helper_after="$(orca_registration_hash)"
@@ -563,32 +586,12 @@ orca_package_version() {
   guest_root dpkg-query -W -f='${Version}' orca-ide
 }
 
-# From the restored predecessor, update to the candidate, whose orca up moves the package
-# forward; a later Subyard rollback keeps it. The predecessor's own helpers, which yard init
-# installs, run against the newer package; its status names the mismatch and its orca up never
-# breaks the running service. The yard is left on the predecessor with the newer package.
-assert_package_rollback() {
-  local predecessor_package candidate_pid rollback_version rollback_root rollback_helper
-  local predecessor_pid up_status=0 claude_before claude_changes
-  stage 'checking Subyard rollback after the candidate installed its pinned Orca package'
-  predecessor_package="$(orca_package_version)" || die 'predecessor Orca package version is unreadable'
-  claude_before="$(guest_root jq -cS . /home/dev/.claude/settings.json)" \
-    || die 'Claude settings are unreadable before the candidate package'
-  YARD_RELEASE_BASE_URL="file://$STATE/release" \
-    yard update --version "$release_version" --yes >"$STATE/package-candidate-update.out" 2>&1 \
-    || { tail -n 40 "$STATE/package-candidate-update.out" >&2; die 'update to the candidate before its package failed'; }
-  [ "$(yard version)" = "yard $release_version" ] || die 'candidate release is not active before its package'
-  yard orca up --yes >"$STATE/package-candidate-up.out" 2>&1 \
-    || { tail -n 40 "$STATE/package-candidate-up.out" >&2; die 'candidate Orca up failed'; }
-  [ "$(orca_package_version)" = "$ORCA_VERSION" ] || die 'candidate Orca up did not install the pinned package'
-  if [ "$predecessor_package" = "$ORCA_VERSION" ]; then
-    printf 'orca-package-rollback-evidence: package=%s unchanged; rollback package checks not applicable\n' "$ORCA_VERSION"
-    return 0
-  fi
-  assert_orca_readiness
-  client_status "$pairing" upgrade-client
-  # The new package may replace only its own Claude hooks and status line; the other
-  # preserved projections keep their baselines.
+claude_settings_snapshot() { guest_root jq -cS . /home/dev/.claude/settings.json; }
+
+# A new Orca package may replace only its own Claude hooks and status line; the other
+# preserved projections keep their baselines.
+accept_orca_package_claude_settings() {
+  local claude_before="$1" claude_changes
   claude_changes="$(guest_root jq -c --argjson before "$claude_before" '
     def commands: [.[]?[]?.hooks[]?.command] | unique;
     . as $after
@@ -611,6 +614,33 @@ assert_package_rollback() {
     || die 'Claude hooks could not be fingerprinted after the candidate package'
   CLAUDE_STATUS_HASH="$(guest_json_projection_hash '.statusLine | select(. != null)' /home/dev/.claude/settings.json)" \
     || die 'the candidate Orca package left no Claude status line'
+}
+
+# From the restored predecessor, update to the candidate, whose orca up moves the package
+# forward; a later Subyard rollback keeps it. The predecessor's own helpers, which yard init
+# installs, run against the newer package; its status names the mismatch and its orca up never
+# breaks the running service. The yard is left on the predecessor with the newer package.
+assert_package_rollback() {
+  local predecessor_package candidate_pid rollback_version rollback_root rollback_helper
+  local predecessor_pid up_status=0 claude_before
+  stage 'checking Subyard rollback after the candidate installed its pinned Orca package'
+  predecessor_package="$(orca_package_version)" || die 'predecessor Orca package version is unreadable'
+  claude_before="$(claude_settings_snapshot)" \
+    || die 'Claude settings are unreadable before the candidate package'
+  YARD_RELEASE_BASE_URL="file://$STATE/release" \
+    yard update --version "$release_version" --yes >"$STATE/package-candidate-update.out" 2>&1 \
+    || { tail -n 40 "$STATE/package-candidate-update.out" >&2; die 'update to the candidate before its package failed'; }
+  [ "$(yard version)" = "yard $release_version" ] || die 'candidate release is not active before its package'
+  yard orca up --yes >"$STATE/package-candidate-up.out" 2>&1 \
+    || { tail -n 40 "$STATE/package-candidate-up.out" >&2; die 'candidate Orca up failed'; }
+  [ "$(orca_package_version)" = "$ORCA_VERSION" ] || die 'candidate Orca up did not install the pinned package'
+  if [ "$predecessor_package" = "$ORCA_VERSION" ]; then
+    printf 'orca-package-rollback-evidence: package=%s unchanged; rollback package checks not applicable\n' "$ORCA_VERSION"
+    return 0
+  fi
+  assert_orca_readiness
+  client_status "$pairing" upgrade-client
+  accept_orca_package_claude_settings "$claude_before"
   candidate_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
   yard update --rollback --yes >"$STATE/package-rollback.out" 2>&1 \
     || { tail -n 40 "$STATE/package-rollback.out" >&2; die 'rollback after the candidate package failed'; }
@@ -656,7 +686,6 @@ assert_package_rollback() {
 # plan, and the approved migration rewrites the unit and restarts the service.
 assert_main_unit_migration() {
   local unit=/etc/systemd/system/subyard-orca.service report="$STATE/orca-unit-migrate"
-  local consequence='Orca service restarts to apply its updated unit; Orca clients reconnect; agents or terminals running inside the service end'
   local rendered before after
   stage 'applying an outdated Orca main unit through yard migrate'
   rendered="$(guest_root cat "$unit")" || die 'Orca main unit is unreadable'
@@ -667,7 +696,7 @@ assert_main_unit_migration() {
   grep -Fq 'service runs an outdated unit' "$report-status.out" "$report-status.err" \
     || die 'Orca status did not warn about the outdated main unit'
   yard migrate --check >"$report-check.out" 2>&1 || :
-  grep -Fq "$consequence" "$report-check.out" \
+  grep -Fq "$ORCA_UNIT_CONSEQUENCE" "$report-check.out" \
     || { sed -n '1,60p' "$report-check.out" >&2; die 'migrate plan did not disclose the Orca restart'; }
   yard migrate --yes >"$report-apply.out" 2>&1 \
     || { tail -n 40 "$report-apply.out" >&2; die 'approved migration did not apply the Orca main unit'; }
@@ -1497,8 +1526,10 @@ EOF
     || die 'secondary yard must be running and converged before the upgrade'
 
   stage "updating published Subyard $UPGRADE_FROM through the public update command"
-  guest_root test ! -e /var/lib/systemd/linger/dev || die 'predecessor already enabled lingering'
-  upgrade_orca_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
+  upgrade_orca_pid="$(orca_main_pid)"
+  upgrade_orca_unit="$(orca_unit_hash)"
+  YARD_RELEASE_BASE_URL="file://$STATE/release" yard update --version "$release_version" --check \
+    >"$STATE/upgrade-check.out" 2>&1 || :
   YARD_RELEASE_BASE_URL="file://$STATE/release" yard update --version "$release_version" --yes \
     >"$STATE/upgrade.out" 2>"$STATE/upgrade.err" \
     || {
@@ -1530,15 +1561,16 @@ PY_UPGRADE_ERROR
     || die 'upgrade did not retain the published predecessor'
   release_ready upgraded || { print_release_state upgraded; die 'upgraded release is not ready'; }
   [ "$(guest_root loginctl show-user dev --property=Linger --value)" = yes ] \
-    || die 'upgrade did not enable lingering on the running yard'
-  [ "$(guest_root systemctl show -p MainPID --value subyard-orca.service)" = "$upgrade_orca_pid" ] \
-    || die 'enabling lingering during the upgrade restarted Orca'
+    || die 'lingering is not enabled on the running yard after the upgrade'
+  assert_update_restarted_orca_only_for_its_unit "$upgrade_orca_pid" "$upgrade_orca_unit" "$STATE/upgrade-check.out"
   yard config status --all-local >"$STATE/upgrade-config.out" 2>"$STATE/upgrade-config.err" \
     || die 'upgrade left materialized config drift in a local yard'
   rg -Fxq 'yard secondary materialized-config: converged' "$STATE/upgrade-config.out" \
     || die 'secondary yard must remain running and converged after the upgrade'
   yard orca restart --yes >"$STATE/upgrade-restart.out" 2>"$STATE/upgrade-restart.err" \
     || die 'Orca restart was blocked after the upgrade'
+  assert_orca_runtime_json_preserved
+  upgrade_claude="$(claude_settings_snapshot)" || die 'Claude settings are unreadable before the candidate package'
   upgrade_orca_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
   yard orca up --yes >"$STATE/upgrade-up.out" 2>"$STATE/upgrade-up.err" \
     || die 'Orca up failed to apply the upgraded service ordering'
@@ -1549,6 +1581,7 @@ PY_UPGRADE_ERROR
   yard orca status >"$STATE/upgrade-status.out" 2>"$STATE/upgrade-status.err" \
     || die 'upgraded Orca status failed'
   [ "$(setting_value ORCA_HOST_PORT)" = "$ORCA_PORT" ] || die 'upgrade changed the Orca endpoint'
+  accept_orca_package_claude_settings "$upgrade_claude"
   assert_materialized_json "$STATE/source/config/agents/claude/settings.json" \
     "$STATE/source/config/agents/pi/settings.json" || die 'upgrade did not converge managed JSON fields'
   assert_orca_runtime_json_preserved

@@ -12,6 +12,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
@@ -47,7 +48,7 @@ func (cli *CLI) runSecurity(
 func (cli *CLI) securityChecker(loaded config.Loaded, stdout, stderr io.Writer, egress *security.Egress) ports.SecurityChecker {
 	incusPort, _ := cli.statusPorts()
 	audit := cli.networkAudit(loaded)
-	return cli.native().SecurityChecker(security.Contract{
+	return cli.native().SecurityChecker(resource.SecurityContract{
 		RepositoryRoot: cli.options.RepositoryRoot,
 		Environment:    loaded.Environment,
 		Yard:           loaded.Context,

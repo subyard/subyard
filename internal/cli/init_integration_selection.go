@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -28,7 +27,7 @@ func (cli *CLI) prepareInitIntegrationSelection(ctx context.Context, loaded conf
 	if err != nil {
 		return config.Loaded{}, nil, err
 	}
-	snapshot, err := readInitSelectionSnapshot(loaded.Context.Paths.ConfigHome, path)
+	snapshot, err := config.ReadOptionalFileSnapshot(loaded.Context.Paths.ConfigHome, path)
 	if err != nil {
 		return config.Loaded{}, nil, err
 	}
@@ -102,7 +101,7 @@ func (selection *initIntegrationSelection) check(ctx context.Context, cli *CLI, 
 			return err
 		}
 	}
-	current, err := readInitSelectionSnapshot(execution.loaded.Context.Paths.ConfigHome, selection.path)
+	current, err := config.ReadOptionalFileSnapshot(execution.loaded.Context.Paths.ConfigHome, selection.path)
 	if err != nil {
 		return err
 	}
@@ -131,12 +130,4 @@ func (selection *initIntegrationSelection) apply(execution *initExecution) error
 		return nil
 	}
 	return selection.write.Apply()
-}
-
-func readInitSelectionSnapshot(configHome, path string) (config.PersistentFileSnapshot, error) {
-	snapshot, err := config.ReadPersistentFileSnapshot(configHome, path)
-	if errors.Is(err, os.ErrNotExist) {
-		return config.PersistentFileSnapshot{}, nil
-	}
-	return snapshot, err
 }

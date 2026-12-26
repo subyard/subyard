@@ -11,7 +11,6 @@ import (
 	"github.com/Subyard/Subyard/internal/application/lifecycle"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
-	"github.com/Subyard/Subyard/internal/resource"
 )
 
 type physicalOwner = lifecycle.Owner
@@ -31,15 +30,7 @@ func (cli *CLI) physicalOwner(ctx context.Context, loaded config.Loaded) physica
 
 const physicalOwnerTimeout = 30 * time.Second
 
-// resourceShutdownContext addresses the account a resource runtime runs as, which
-// differs from the desired one until init applies a rename.
-func (cli *CLI) resourceShutdownContext(ctx context.Context, loaded config.Loaded, definition resource.Definition, verb string) config.Loaded {
-	if verb != definition.Shutdown {
-		return loaded
-	}
-	return cli.withInstalledAccount(ctx, loaded)
-}
-
+// withInstalledAccount addresses the account that the yard has now.
 func (cli *CLI) withInstalledAccount(ctx context.Context, loaded config.Loaded) config.Loaded {
 	owner := cli.physicalOwner(ctx, loaded)
 	if owner.User == loaded.Context.DevUser {

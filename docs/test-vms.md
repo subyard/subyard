@@ -1300,11 +1300,12 @@ snapshot, and reads settings drift before repairing it, including the drift from
 native chat, and drives Git prompts with a synthetic loopback model in stock Orca native Claude chat and in a
 paired Orca terminal running `claude --dangerously-skip-permissions`. Its saved-chat stage saves Claude chats
 under the stock Full access flag, removes the reset state to look like an installation from before the reset,
-and requires `yard orca sync` to reset both chats, record the running Orca as dirty and warn until a restart. It
-then drops the reset record, as a lost response, failed state write or crash would, and requires status to keep
-warning, `yard orca up` to restart Orca once with a new runtime id, the reset to complete with mode 0600, and the
-reopened chat's next message to ask for Git approval. It counts skip-flag processes in the Orca service and Orca's
-daemon scopes: the saved chats must add one, and none of theirs may remain after that next message. It needs the upstream Claude and
+and requires `yard orca sync` and `yard orca up` to change nothing, to warn that a person has to switch them and not
+to restart Orca. A paired test client then switches a chat to Ask, whose next message must ask for Git approval. The
+stage also writes the pending restart that a reset by an older Orca leaves, and requires status to warn and
+`yard orca up` to restart Orca once with a new runtime id. After the client switches the last chat, `yard orca sync`
+must complete the reset with mode 0600. It counts skip-flag processes in the Orca service and Orca's
+daemon scopes: the saved chats must add some, and none of theirs may remain after their next messages. It needs the upstream Claude and
 Codex downloads; it uses no agent account.
 
 For a focused recheck of stock native-chat approval/reconnect, the managed relay and
@@ -1353,11 +1354,11 @@ After the first rollback it updates to the candidate again and runs its `orca up
 only Orca's own Claude hooks and status line; it then rolls back and runs `yard init`: the predecessor's own
 helpers must sync against the newer Orca package, its status must warn about the package and its
 `orca up` must fail without downgrading the package or changing the running service.
-Its retained missing checkout keeps a saved Codex chat, because terminal tabs of a deleted checkout,
+Its retained missing checkout keeps a saved Claude chat, because terminal tabs of a deleted checkout,
 empty or with output, are not kept across a yard restart.
 This mode starts Orca on a converged published release with two local yards, changes the candidate's
 managed Claude defaults, then runs the public update command. It checks all-local config convergence, release
-readiness, lingering enabled without an Orca restart, Orca restart, a service restart on the next `up`,
+readiness, enabled lingering, an Orca restart only for a changed unit, Orca restart, a service restart on the next `up`,
 the saved client grant, endpoint and runtime JSON before cleanup.
 If the update command fails, the fixture reports its marked temporary state path and retains the
 test yards for diagnosis on the disposable VM. Clean up those exact yards and marked state after

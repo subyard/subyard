@@ -6,27 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
-	"github.com/Subyard/Subyard/internal/ports"
-	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
-
-// Contract is what the native security check of one yard reads and where it
-// reports.
-type Contract struct {
-	RepositoryRoot string
-	Environment    map[string]string
-	Yard           domain.Context
-	Incus          ports.Incus
-	Stdout, Stderr io.Writer
-	ProxyContracts []resource.ProxyContract
-	// Network is the network policy audit.
-	Network func(context.Context) (failures, warnings []string)
-}
 
 // Egress keeps one read's host egress check from its security audit.
 type Egress struct {

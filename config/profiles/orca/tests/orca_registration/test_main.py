@@ -168,7 +168,7 @@ class MainTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SUBYARD_ORCA_REGISTRATION_SCOPE": binding}):
             code, report = self.run_cli("sync")
         self.assertNotEqual(0, code)
-        self.assertIn("plan_stale", " ".join(report["errors"]))
+        self.assertIn("changed while the command ran", " ".join(report["errors"]))
         self.assertTrue(all(method.endswith(".list") for method, _ in self.rpc.calls))
 
     def test_stale_helper_source_binding_rejects_repository_replacement_after_repair(self):

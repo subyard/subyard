@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/config"
@@ -24,7 +25,26 @@ const maxConfigGitDiagnosticBytes = 4096
 const configGitStatusTimeout = 15 * time.Second
 const configGitCandidatePrefix = ".subyard-config-git-candidate-"
 
-var errConfigGitFetch = errors.New("fetch isolated Git candidate")
+var (
+	errConfigGitFetch = errors.New("fetch isolated Git candidate")
+	errConfigGitClone = errors.New("Git clone failed; configure Git authentication on this owner host")
+)
+
+// configGitRefusal is a refusal of the Git server. Failures of the local checkout stay plain.
+type configGitRefusal struct {
+	error
+	class string
+}
+
+func (refusal configGitRefusal) Unwrap() error { return refusal.error }
+
+func classifyConfigGitRefusal(err error) error {
+	class := configsync.FetchFailure(err.Error())
+	if class == "other" {
+		return err
+	}
+	return configGitRefusal{error: err, class: class}
+}
 
 type configGitState struct {
 	Checkout       string
@@ -93,11 +113,11 @@ func (cli *CLI) prepareConfigGitCandidate(
 		candidate.cleanup()
 		return nil, fmt.Errorf("configure isolated Git candidate remote: %w", err)
 	}
-	if err := cli.configGitRun(
+	if err := cli.configGitForPlan(ctx).configGitRun(
 		ctx, candidate.checkout, "fetch", "--quiet", "--prune", "--", "origin",
 	); err != nil {
 		candidate.cleanup()
-		return nil, fmt.Errorf("%w: %w", errConfigGitFetch, err)
+		return nil, classifyConfigGitRefusal(fmt.Errorf("%w: %w", errConfigGitFetch, err))
 	}
 	head, err := cli.configGitOutput(
 		ctx, candidate.checkout, "rev-parse", "--verify", "HEAD",
@@ -737,7 +757,7 @@ func (cli *CLI) configGitOutputBytesWithEnvironment(
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 	command.WaitDelay = configGitWaitDelay
-	err := runConfigGitCommand(command)
+	err := cli.runConfigGitCommand(command)
 	cli.configGitSSH.record()
 	if err != nil {
 		detail := boundedConfigGitText(strings.TrimSpace(stderr.String()))
@@ -756,7 +776,8 @@ var configGitWaitDelay = 5 * time.Second
 
 // runConfigGitCommand runs command and accepts output pipes that a descendant
 // still held after the WaitDelay; the command itself has already exited.
-func runConfigGitCommand(command *exec.Cmd) error {
+func (cli *CLI) runConfigGitCommand(command *exec.Cmd) error {
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: cli.configGitDetached}
 	if err := command.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return err
 	}

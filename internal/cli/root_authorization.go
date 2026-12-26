@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/profiles"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -147,16 +149,6 @@ func rootStepsFor(whys []string) []rootStep {
 	return steps
 }
 
-// profileServiceRoot is what applying, or removing, a profile service needs root for.
-func profileServiceRoot(ctx context.Context, runtime ProfileServiceRuntime, name string, remove bool) string {
-	if runtime, ok := runtime.(interface {
-		ProfileServiceRoot(context.Context, string, bool) string
-	}); ok {
-		return runtime.ProfileServiceRoot(ctx, name, remove)
-	}
-	return ""
-}
-
 // authorizeRootSteps asks for root when there are steps that use it.
 func (cli *CLI) authorizeRootSteps(ctx context.Context, diagnostics io.Writer, operation string, steps []rootStep) error {
 	if len(steps) == 0 {
@@ -237,8 +229,8 @@ func (cli *CLI) provisionRootSteps(ctx context.Context, loaded config.Loaded, in
 
 // provisionPlanRootSteps states the root steps of a provision plan. A yard that
 // init has yet to create or start is covered by the steps of init.
-func (cli *CLI) provisionPlanRootSteps(ctx context.Context, loaded config.Loaded, execution *provisionExecution) []rootStep {
-	if execution == nil || execution.list || !execution.requiresPowerCycle {
+func (cli *CLI) provisionPlanRootSteps(ctx context.Context, loaded config.Loaded, execution *profiles.Provision) []rootStep {
+	if execution == nil || execution.List || !execution.RequiresPowerCycle {
 		return nil
 	}
 	incus, _ := cli.statusPorts()
@@ -253,27 +245,16 @@ func (cli *CLI) provisionPlanRootSteps(ctx context.Context, loaded config.Loaded
 	return steps
 }
 
-// rootSteps is what publishing the ingress uses root for.
-func (ingress *resourceIngress) rootSteps(cli *CLI) []rootStep {
-	if ingress == nil || !ingress.up || cli.options.NetworkPolicy != nil {
+// ingressRootSteps is what publishing the ingress uses root for.
+func (cli *CLI) ingressRootSteps(ingress *resources.Ingress) []rootStep {
+	if cli.options.NetworkPolicy != nil {
 		return nil
 	}
 	var steps []rootStep
-	if ingress.preview.Protocol == "udp" {
-		steps = append(steps, rootStep{id: "owner.ingress", why: "clear stale UDP connections"})
-	}
-	if ingress.preview.After.StartsWeightedVM() {
-		steps = append(steps, rootStep{id: "owner.ingress", why: "apply the VM CPU weight"})
+	for _, why := range ingress.RootWork() {
+		steps = append(steps, rootStep{id: "owner.ingress", why: why})
 	}
 	return steps
-}
-
-// rootSteps is every root step of a resource plan, by its plan step id.
-func (runner *resourceApplyRunner) rootSteps(ctx context.Context) []rootStep {
-	if !runner.exact.assessment().Changed {
-		return nil
-	}
-	return append(runner.bootstrap.rootSteps(ctx, runner.cli), runner.ingress.rootSteps(runner.cli)...)
 }
 
 func (bootstrap *profileBootstrap) rootSteps(ctx context.Context, cli *CLI) []rootStep {

@@ -235,6 +235,15 @@ type ProfileEdit struct {
 	Loaded      Loaded
 }
 
+// Describe names the saved assignments.
+func (edit ProfileEdit) Describe() string {
+	var changes []string
+	for _, assignment := range edit.Assignments {
+		changes = append(changes, assignment.Name+"=["+assignment.Value+"]")
+	}
+	return strings.Join(changes, ", ")
+}
+
 // PlanProfileEdit plans the smallest edit of one level. A level with a full
 // list keeps it and has the list edited; no level gains one. It refuses an
 // edit that a higher level overrides or a higher list hides, before anything

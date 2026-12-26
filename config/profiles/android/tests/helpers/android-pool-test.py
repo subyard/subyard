@@ -81,8 +81,6 @@ class ClientBridge(unittest.TestCase):
 
             def callback(command, **values):
                 callbacks.append(json.loads(values['input']))
-                # Check the client budget, then let the real fixture helper finish.
-                self.assertEqual(values.pop('timeout'), .5)
                 return original_run([*command[:-1], str(ROOT / 'config/profiles/telemetry/broker-correlation.py')], **values)
 
             args = SimpleNamespace(device=None, api=36, variant=None, abi=None, wait=0)
@@ -113,6 +111,45 @@ class ClientBridge(unittest.TestCase):
             expected = [dict(operation='reserve', token='a' * 64, request=dict(api=36), owner=owner),
                         dict(operation='allocation', token='a' * 64)]
             self.assertEqual(requests, expected * 2)  # Native wire has no managed-context fields.
+
+    @contextlib.contextmanager
+    def telemetry_helper(self, delay):
+        """Run the real registration helper after a delay, as on a busy machine."""
+        with tempfile.TemporaryDirectory(prefix='android-telemetry-helper-', dir='/tmp') as name:
+            telemetry = ROOT / 'config/profiles/telemetry'
+            helper = Path(name) / 'helper.py'
+            helper.write_text(f'import runpy, sys, time\ntime.sleep({delay})\nsys.path.insert(0, {str(telemetry)!r})\n'
+                              f'runpy.run_path({str(telemetry / "broker-correlation.py")!r}, run_name="__main__")\n')
+            original_run = subprocess.run
+            owner = dict(yard='fixture-owner', project='fixture-project', run='delayed-run', purpose='fixture')
+            allocation = dict(state='held', slot_id='slot-001', generation=7)
+            args = SimpleNamespace(device=None, api=36, variant=None, abi=None, wait=0)
+            stderr = io.StringIO()
+            with patch.dict(os.environ, SUBYARD_AGENT_RUN_ID='managed-native-run',
+                            SUBYARD_TELEMETRY_DATA_DIR=str(Path(name) / 'telemetry'),
+                            SUBYARD_TELEMETRY_COLLECTOR=telemetry_collector(name),
+                            SUBYARD_RESOURCE_SESSION_TRANSPORT='', SUBYARD_EMU_INSTANCE='', SUBYARD_EMU_PROJECT=''), \
+                    patch.object(client.Path, 'is_file', return_value=True), \
+                    patch.object(client, 'transport', return_value=[]), \
+                    patch.object(client, 'attribution', return_value=owner), \
+                    patch.object(client, 'rpc', side_effect=lambda operation, **_: allocation if operation == 'allocation' else None), \
+                    patch.object(client.subprocess, 'run', side_effect=lambda command, **values:
+                                 original_run([*command[:-1], str(helper)], **values)), \
+                    contextlib.redirect_stderr(stderr):
+                self.assertEqual(client.acquire(args, 'a' * 64), allocation)
+            intents = [json.loads(path.read_text()) for path in (Path(name) / 'telemetry/sources/intents').glob('intent-*.json')]
+            yield intents, stderr.getvalue()
+
+    def test_acquire_waits_until_a_slow_helper_stored_the_registration(self):
+        with self.telemetry_helper(.7) as (intents, stderr):
+            self.assertEqual([intent['request']['correlation_id'] for intent in intents], ['delayed-run'])
+            self.assertEqual(stderr, '')
+
+    def test_a_stuck_telemetry_helper_costs_only_the_link(self):
+        with patch.object(client, 'TELEMETRY_GUARD', .2), self.telemetry_helper(60) as (intents, stderr):
+            self.assertEqual(intents, [])
+            self.assertEqual(len(stderr.splitlines()), 1)
+            self.assertIn('telemetry did not answer', stderr)
 
     def test_attribution_skips_unreadable_directories_but_refuses_invalid_metadata(self):
         args = SimpleNamespace(project=None, yard=None, purpose='fixture')

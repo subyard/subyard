@@ -11,20 +11,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
 
-func declaredServiceActivationFixture(t *testing.T) (*CLI, *testkit.Incus, *serviceSelection, *cliFixture) {
+func declaredServiceActivationFixture(t *testing.T) (*CLI, *testkit.Incus, *profiles.ServiceSelection, *cliFixture) {
 	t.Helper()
 	fixture := newFixture(t, withWorkingDir(""))
 	root := fixture.Root
 	incus := lifecycleIncus()
 	program := fixture.New(Options{Incus: incus})
 	selection := infrastructureFixture(t, program, incus, "fixture-service")
-	if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
+	if err := selection.Registry.Remove(selection.Record, selection.Publication); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root, "config/profiles/synthetic-service/profile.json")
@@ -153,7 +154,7 @@ func TestNewReleaseServiceRegistrationUsesNativeProofAfterReconcile(t *testing.T
 				delete(incus.Reconcile.Instance.Config, "volatile.uuid")
 			}
 			if scenario == "publish-failure" {
-				if err := os.RemoveAll(filepath.Dir(selection.publication)); err != nil {
+				if err := os.RemoveAll(filepath.Dir(selection.Publication)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -185,7 +186,7 @@ func TestNewReleaseServiceRegistrationUsesNativeProofAfterReconcile(t *testing.T
 			if err != nil || !reflect.DeepEqual(before, after) {
 				t.Fatalf("metadata changed readiness: %+v %v", after, err)
 			}
-			record, resolveErr := selection.registry.Resolve(selection.record.Owner, "fixture-service", "default")
+			record, resolveErr := selection.Registry.Resolve(selection.Record.Owner, "fixture-service", "default")
 			if scenario == "lock-held" {
 				if resolveErr == nil || !strings.Contains(output.String(), "yard service register fixture-service --yard NAME") {
 					t.Fatalf("held barrier allowed registration or omitted hint: %+v %v %s", record, resolveErr, &output)
@@ -209,10 +210,10 @@ func TestNewReleaseServiceRegistrationUsesNativeProofAfterReconcile(t *testing.T
 					t.Fatalf("native proof bypassed: %+v %v %s", record, resolveErr, &output)
 				}
 			} else {
-				if resolveErr != nil || record.UUID != selection.record.UUID {
+				if resolveErr != nil || record.UUID != selection.Record.UUID {
 					t.Fatalf("registration: %+v %v", record, resolveErr)
 				}
-				if scenario == "publish-failure" && (!strings.Contains(output.String(), "yard service register fixture-service --yard default") || selection.registry.Published(record, selection.publication) == nil) {
+				if scenario == "publish-failure" && (!strings.Contains(output.String(), "yard service register fixture-service --yard default") || selection.Registry.Published(record, selection.Publication) == nil) {
 					t.Fatalf("missing publication guidance: %s", &output)
 				}
 				if scenario == "one" && !strings.Contains(output.String(), "Registered service fixture-service pool default: yard default, project "+record.Project+", instance "+record.Instance+", UUID "+record.UUID) {

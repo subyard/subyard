@@ -5,22 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"maps"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
-	"github.com/Subyard/Subyard/internal/adapters/statusruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/profiles"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasegate"
+	"github.com/Subyard/Subyard/internal/resource"
 )
 
 // IntegrationRuntime is shared by prepared mutations and the read-only query.
@@ -37,50 +37,23 @@ func (cli *CLI) integrationRuntime(loaded config.Loaded) IntegrationRuntime {
 	return runtime.(IntegrationRuntime)
 }
 
-func (cli *CLI) requireRunningIntegrationYard(ctx context.Context, loaded config.Loaded) error {
-	incus, _ := cli.statusPorts()
-	instance, err := incus.Instance(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName)
+func (cli *CLI) planIntegrations(ctx context.Context, loaded config.Loaded) (profiles.IntegrationPlan, error) {
+	runtime := cli.integrationRuntime(loaded)
+	plan, err := runtime.IntegrationPlan(ctx)
 	if err != nil {
-		return fmt.Errorf("integration requires an existing running yard: %w", err)
+		return profiles.IntegrationPlan{}, err
 	}
-	if !strings.EqualFold(instance.Status, "running") {
-		return fmt.Errorf("yard %q is %s; integration changes require a running yard (start it explicitly)", loaded.Context.YardName, instance.Status)
-	}
-	return nil
-}
-
-func (cli *CLI) integrationSelectionContext(loaded config.Loaded, requested []string) (config.Loaded, error) {
-	environment := maps.Clone(cli.baseEnv)
-	delete(environment, "SUBYARD_ENGINE_CONTEXT")
-	delete(environment, "SUBYARD_CONFIG_LOADED")
-	delete(environment, "AGENTS")
-	environment["CODING_TOOL_INTEGRATIONS"] = strings.Join(requested, " ")
-	environment["SUBYARD_CONFIG_HOME"] = loaded.Context.Paths.ConfigHome
-	environment["SUBYARD_HOME"] = loaded.Context.Paths.DataHome
-	return config.Load(config.LoadOptions{Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: loaded.Context.Paths.OperatorHome, YardName: loaded.Context.YardName, Environment: environment})
-}
-
-func (cli *CLI) persistentIntegrationContext(loaded config.Loaded) (config.Loaded, error) {
-	environment := maps.Clone(cli.baseEnv)
-	delete(environment, "AGENTS")
-	delete(environment, "CODING_TOOL_INTEGRATIONS")
-	// The command environment must not be mistaken for an authored yard request.
-	delete(environment, "SUBYARD_CONFIG_LOADED")
-	delete(environment, "SUBYARD_ENGINE_CONTEXT")
-	environment["SUBYARD_CONFIG_HOME"] = loaded.Context.Paths.ConfigHome
-	environment["SUBYARD_HOME"] = loaded.Context.Paths.DataHome
-	persistent, err := config.Load(config.LoadOptions{Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: loaded.Context.Paths.OperatorHome, YardName: loaded.Context.YardName, Environment: environment})
-	if err != nil {
-		return persistent, err
-	}
-	if !slices.Equal(loaded.Integrations.Requested, persistent.Integrations.Requested) || loaded.Integrations.AllowsCodingTools != persistent.Integrations.AllowsCodingTools {
-		return persistent, errors.New("temporary integration selection differs from persistent settings; remove the command override before changing integrations")
-	}
-	return persistent, nil
-}
-
-func integrationSourceGuard(loaded config.Loaded) error {
-	return config.CheckLocalSettingsWritable(loaded.Context.Paths.ConfigHome)
+	return profiles.IntegrationPlan{Changed: plan.Changed, Scope: plan.Scope, Consequences: plan.Steps, Warnings: plan.Warnings,
+		StateBinding: plan.StateBinding, OperationSteps: plan.OperationSteps,
+		Check: func(ctx context.Context) error {
+			observed, err := runtime.IntegrationPlan(ctx)
+			if err != nil {
+				return err
+			}
+			return reconcileruntime.CheckIntegrationPlan(plan, observed)
+		},
+		Apply: func(ctx context.Context) error { return runtime.ApplyIntegrations(ctx, plan) },
+	}, nil
 }
 
 func (prepared *preparedCommand) prepareIntegration(ctx context.Context, _ *initBootstrap) error {
@@ -101,163 +74,29 @@ func (prepared *preparedCommand) prepareIntegration(ctx context.Context, _ *init
 		prepared.displayOnly = func() { cli.printIntegrationStatus(status, request.JSON) }
 		return nil
 	}
-	// This precondition deliberately also precedes no-op selection and source checks.
-	if err = cli.requireRunningIntegrationYard(ctx, prepared.Loaded); err != nil {
-		return err
-	}
-	loaded, err := cli.persistentIntegrationContext(prepared.Loaded)
+	execution, err := cli.profileService().PrepareIntegration(ctx, prepared.Loaded, request.ID, request.Verb == "enable")
 	if err != nil {
 		return err
 	}
-	if err = integrationSourceGuard(loaded); err != nil {
-		return err
-	}
-	// A retired ID can only be removed from an authored selection.
-	retired := loaded.Catalog.RetiredIntegration(request.ID)
-	if retired && request.Verb == "enable" {
-		return loaded.Catalog.CheckSelectableIntegrations([]string{request.ID})
-	}
-	if !retired {
-		if _, err = config.ResolveIntegrationSelection(loaded.Environment, []string{request.ID}); err != nil {
-			return err
-		}
-	}
-	if !loaded.Integrations.Present {
-		return errors.New("existing yard has no trustworthy requested integration set; explicitly set CODING_TOOL_INTEGRATIONS with config set --scope yard first")
-	}
-	requested := slices.Clone(loaded.Integrations.Requested)
-	if !loaded.Integrations.AllowsCodingTools {
-		requested = []string{}
-	}
-	if request.Verb == "enable" {
-		if !loaded.Integrations.AllowsCodingTools {
-			return errors.New("yard role forbids coding tool integrations")
-		}
-		if !slices.Contains(requested, request.ID) {
-			requested = append(requested, request.ID)
-		}
-	} else {
-		requested = slices.DeleteFunc(requested, func(id string) bool { return id == request.ID })
-		selection, err := config.ResolveIntegrationSelection(loaded.Environment, requested)
-		if err != nil {
-			return err
-		}
-		if dependents := selection.DependencyReasons[request.ID]; len(dependents) > 0 {
-			return fmt.Errorf("cannot disable %s: required by %s; disable dependents explicitly first", request.ID, strings.Join(dependents, ", "))
-		}
-	}
-	candidate, err := cli.integrationSelectionContext(loaded, requested)
-	if err != nil {
-		return err
-	}
-	write, err := config.PlanYardIntegrationWrite(loaded, requested)
-	if err != nil {
-		return err
-	}
-	value := strings.Join(requested, " ")
-	desiredChanged := write.Changed()
-	runtime := cli.integrationRuntime(candidate)
-	plan, err := runtime.IntegrationPlan(ctx)
-	if err != nil {
-		return err
-	}
-	prepared.exactState = appoperation.StateDigest(struct {
-		Runtime string
-		Write   *config.YardIntegrationWrite
-	}{plan.StateBinding(), write})
-	prepared.stepsComplete = plan.Scope != ""
-	selectionConsequence := "store requested integrations for yard " + loaded.Context.YardName + ": "
-	if value == "" {
-		selectionConsequence += "none"
-	} else {
-		selectionConsequence += value
-	}
-	prepared.steps = func() []domain.OperationStep {
-		decision, observed := domain.StepSkip, "converged"
-		if desiredChanged {
-			decision, observed = domain.StepApply, "captured persistent registration"
-		}
-		steps := []domain.OperationStep{{ID: "integration.selection", Target: write.Path, Observed: observed, Desired: "requested integrations [" + strings.Join(requested, ", ") + "]", Decision: decision,
-			Preconditions: []string{"canonical registration, role and persistent configuration remain valid"}, Verify: "read the canonical requested integration selection", Consequence: selectionConsequence}}
-		steps = append(steps, plan.OperationSteps(loaded.Context.IncusProject+"/"+loaded.Context.YardInstanceName)...)
-		steps[1].DependsOn = []string{steps[0].ID}
-		return steps
-	}
-	consequences := slices.Clone(plan.Steps)
-	if desiredChanged {
-		consequences = append([]string{"Store requested integrations for yard " + loaded.Context.YardName + ": " + value}, consequences...)
-	}
-	if len(consequences) == 0 && plan.Changed {
-		consequences = []string{"Reconcile integrations in yard " + loaded.Context.YardName}
-	}
+	prepared.exactState = execution.StateBinding()
+	prepared.stepsComplete = execution.Plan.Scope != ""
+	prepared.steps = execution.OperationSteps
 	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
-		return "integration.reconcile", domain.ActionDelta{Changed: desiredChanged || plan.Changed, Consequences: consequences}, nil
+		return "integration.reconcile", domain.ActionDelta{Changed: execution.Changed(), Consequences: execution.Consequences}, nil
 	}
 	prepared.executeNoOp = true // Running/stale checks also apply to already-converged commands.
 	prepared.preview = func() {
-		for _, step := range consequences {
+		for _, step := range execution.Consequences {
 			fmt.Fprintln(cli.options.Stdout, "  "+step)
 		}
-		for _, warning := range plan.Warnings {
+		for _, warning := range execution.Plan.Warnings {
 			fmt.Fprintln(cli.options.Stdout, "Warning: "+warning)
 		}
 	}
 	prepared.execute = func(ctx context.Context, _ *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
-		result := domain.AdapterResult{Schema: 1, OperationID: prepared.Plan.OperationID, Status: "ok"}
-		unlock, err := lockIntegrationYard(ctx, loaded)
-		if err != nil {
-			return result, err
-		}
-		defer unlock()
-		if err = cli.requireRunningIntegrationYard(ctx, loaded); err != nil {
-			return result, err
-		}
-		if err = integrationSourceGuard(loaded); err != nil {
-			return result, err
-		}
-		current, err := cli.persistentIntegrationContext(loaded)
-		if err != nil {
-			return result, err
-		}
-		if !reflect.DeepEqual(current.Environment, loaded.Environment) {
-			return result, fmt.Errorf("%w: integration settings changed", domain.ErrPlanStale)
-		}
-		observed, err := runtime.IntegrationPlan(ctx)
-		if err != nil {
-			return result, err
-		}
-		if err := reconcileruntime.CheckIntegrationPlan(plan, observed); err != nil {
-			return result, err
-		}
-		if err = write.Apply(); err != nil {
-			return result, fmt.Errorf("%w: %v", domain.ErrPlanStale, err)
-		}
-		if err = runtime.ApplyIntegrations(ctx, plan); err != nil {
-			return result, fmt.Errorf("desired integrations saved; runtime remains pending: %w", err)
-		}
-		final, err := cli.persistentIntegrationContext(candidate)
-		if err != nil || integrationConfigurationFingerprint(final) != integrationConfigurationFingerprint(candidate) {
-			return result, fmt.Errorf("%w: configuration changed during integration reconciliation; inspect status and retry", domain.ErrPlanStale)
-		}
-		return result, nil
+		return domain.AdapterResult{Schema: 1, OperationID: prepared.Plan.OperationID, Status: "ok"}, cli.profileService().ApplyIntegration(ctx, execution)
 	}
 	return nil
-}
-
-// Sync and host-wide authoring can change inputs outside the per-yard lock.
-// Compare public settings after apply before claiming that the saved intent is ready.
-func integrationConfigurationFingerprint(loaded config.Loaded) string {
-	values := map[string]string{}
-	for name, value := range loaded.Environment {
-		if _, known := loaded.Catalog.LookupSetting(name); known || name == "INTEGRATION_HOST_LINKS" {
-			values[name] = value
-		}
-	}
-	return appoperation.StateDigest(struct {
-		Values    map[string]string
-		Requested []string
-		Allowed   bool
-	}{values, loaded.Integrations.Requested, loaded.Integrations.AllowsCodingTools})
 }
 
 // integrationObservedStates are the values of integrationStatus.Observed that an owner may return.
@@ -362,8 +201,8 @@ func (cli *CLI) queryIntegrationStatus(ctx context.Context, loaded config.Loaded
 			healthEnvironment["CODING_TOOL_INTEGRATIONS"] = id
 		}
 	}
-	status.Health = (statusruntime.Runtime{Environment: healthEnvironment, Executor: executor}).ReadIntegrationHealth(ctx, loaded.Context, true)
-	status.Unmanaged = (statusruntime.Runtime{Environment: loaded.Environment, Executor: executor, Profiles: loaded.Catalog.Profiles()}).ReadUnmanagedIntegrations(ctx, loaded.Context, true)
+	status.Health = cli.native().StatusFacts(resource.StatusContract{Environment: healthEnvironment, Executor: executor}).ReadIntegrationHealth(ctx, loaded.Context, true)
+	status.Unmanaged = cli.native().StatusFacts(resource.StatusContract{Environment: loaded.Environment, Executor: executor, Profiles: loaded.Catalog.Profiles()}).ReadUnmanagedIntegrations(ctx, loaded.Context, true)
 	if detail, exists := status.Unmanaged[id]; exists {
 		status.Observed, status.Detail = "unmanaged", detail
 	}

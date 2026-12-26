@@ -14,10 +14,12 @@ import (
 	"time"
 
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/rpc"
+	"github.com/Subyard/Subyard/internal/shellquote"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
@@ -188,24 +190,25 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 				release()
 			})
 			switch scenario {
-			case "wire":
-				program.resourceWire = "view"
-			case "transport":
-				program.resourceSessionTransport = "fixture transport"
 			case "foreign-home":
 				loaded.Context.Paths.DataHome += "-foreign"
 			case "retired":
 				if err := uninstall.AdvanceOwnerEpoch(home, 0, 1); err != nil {
 					t.Fatal(err)
 				}
-			case "session-prepare", "session-apply":
+			case "wire", "transport", "session-prepare", "session-apply":
 				// Exercise the actual session launch sites, not just the helper.
 				testkit.WriteFile(t, definition.HandlerPath(), []byte("#!/bin/sh\n[ -z \"${SUBYARD_OWNER_LOCK_FD:-}\" ] || exit 71\nprintf '{}\\n'\n"), 0700)
-				if scenario == "session-prepare" {
-					_, err = program.prepareResourceModeTimeout(context.Background(), loaded, definition, []string{"view"}, "prepare", time.Second)
-				} else {
-					runner := &resourceApplyRunner{cli: program, loaded: loaded, definition: definition,
-						arguments: []string{"view"}, localAction: "view", effect: domain.ActionSession}
+				switch scenario {
+				case "wire":
+					_, err = program.resourceSession("view", "").Prepare(context.Background(), loaded, definition, []string{"run"})
+				case "transport":
+					_, err = program.resourceSession("", "fixture transport").Prepare(context.Background(), loaded, definition, []string{"run"})
+				case "session-prepare":
+					_, err = program.resourceService().PrepareMode(context.Background(), loaded, definition, []string{"view"}, "prepare", resources.PrepareTimeout, nil)
+				default:
+					runner := &resources.Operation{Action: resources.Action{Loaded: loaded, Definition: definition, Local: "view", Effect: domain.ActionSession},
+						Service: program.resourceService, Arguments: []string{"view"}}
 					_, _, err = runner.Run(context.Background(), domain.AdapterRequest{Adapter: "resource", Action: "view"}, nil)
 				}
 				if err != nil {
@@ -227,10 +230,9 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			command.Env = program.resourceEnvironment(loaded, definition, "prepare", "", "")
-			release, err := program.resourceOwnerBarrier(context.Background(), loaded, command)
+			owner, release, err := program.resourceOwnerBarrier(context.Background(), loaded)
 			if scenario == "foreign-home" || scenario == "retired" {
-				if err == nil || len(command.ExtraFiles) != 0 {
+				if err == nil || owner != nil {
 					if release != nil {
 						release()
 					}
@@ -243,7 +245,7 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 			}
 			defer release()
 			if scenario != "held" && scenario != "cancelled" {
-				if len(command.ExtraFiles) != 0 || environmentValue(command.Env, "SUBYARD_OWNER_LOCK_FD") != "" {
+				if owner != nil {
 					t.Fatal("resource acquired or forwarded unrelated descriptor authority")
 				}
 				if scenario == "absent" {
@@ -253,16 +255,23 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 				}
 				return
 			}
-			if len(command.ExtraFiles) != 1 || environmentValue(command.Env, "SUBYARD_OWNER_LOCK_FD") != "3" {
-				t.Fatal("current barrier not delegated at the actual descriptor index")
+			if owner == nil {
+				t.Fatal("current barrier not delegated")
 			}
-			actual, err := command.ExtraFiles[0].Stat()
+			command.ExtraFiles = []*os.File{owner}
+			actual, err := owner.Stat()
 			if err != nil {
 				t.Fatal(err)
 			}
 			expected, err := os.Stat(uninstall.OwnerLockPath(home))
 			if err != nil || !os.SameFile(actual, expected) {
 				t.Fatal("delegated descriptor is not the current exact-home inode", err)
+			}
+			if scenario == "held" {
+				testkit.WriteFile(t, definition.HandlerPath(), []byte("#!/bin/sh\n[ \"$SUBYARD_OWNER_LOCK_FD\" = 3 ] || exit 71\n[ /proc/self/fd/3 -ef "+shellquote.Word(uninstall.OwnerLockPath(home))+" ] || exit 72\nprintf '{}'\n"), 0700)
+				if output, err := program.resourceService().Prepare(context.Background(), loaded, definition, []string{"run"}); err != nil || string(output) != "{}" {
+					t.Fatalf("prepare child did not get the barrier on descriptor 3: %q, %v", output, err)
+				}
 			}
 			if scenario == "cancelled" {
 				if err := command.Start(); err != nil {

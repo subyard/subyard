@@ -434,7 +434,7 @@ assert actual["isolate"] == (None if sys.argv[2] == "1" else "0"), "paired Codex
 }
 
 assert_paired_desktop_smoke() {
-  local pairing="$1" desktop_file desktop_exec gui_root probe pairing_file log
+  local pairing="$1" desktop_file desktop_exec window_class gui_root probe pairing_file log
   local -a desktop_files=()
   mapfile -t desktop_files < <(dpkg-query -L orca-ide | \
     awk '/^\/usr\/share\/applications\/[^/]+\.desktop$/ {print}')
@@ -458,6 +458,9 @@ print(values[0][0])
 PY
 )" || die 'pinned Orca desktop entry has no exact absolute executable'
   [ -x "$desktop_exec" ] || die 'pinned Orca desktop executable is unavailable'
+  # The package names the class of its windows; desktops match the window to its entry by it.
+  window_class="$(sed -n 's/^StartupWMClass=//p' "$desktop_file")"
+  [[ "$window_class" =~ ^[A-Za-z0-9_-]+$ ]] || die 'pinned Orca desktop entry has no window class'
   command -v Xvfb >/dev/null 2>&1 || die 'pinned Orca package did not install Xvfb'
   command -v xdotool >/dev/null 2>&1 || die 'pinned Orca package did not install xdotool'
 
@@ -476,7 +479,20 @@ desktop_exec=$1
 log=$2
 pairing_file=$3
 driver=$4
+window_class=$5
 
+# Name the failed step, the windows on this display and the end of the desktop's own output.
+# The profile is synthetic; lines with a capability and the noise of a missing D-Bus are dropped.
+probe_fail() {
+  local id
+  printf 'orca-desktop: %s\n' "$1" >&2
+  for id in $(xdotool search --onlyvisible --name '.+' 2>/dev/null); do
+    printf 'orca-desktop: visible window: %s\n' "$(xdotool getwindowname "$id" 2>/dev/null)" >&2
+  done
+  ps -eo pid=,pgid=,stat=,args= | awk -v group="$app_pid" '$2 == group {print "orca-desktop: process: " substr($0, 1, 160)}' >&2
+  grep -Eiv 'orca://|token|secret|password|/dbus/' "$log" | tail -n 25 | cut -c1-300 | sed 's/^/orca-desktop: output: /' >&2
+  exit 1
+}
 group_live() {
   ps -eo pgid=,stat= | awk -v group="$app_pid" \
     '$1 == group && $2 !~ /^Z/ {found=1} END {exit found ? 0 : 1}'
@@ -499,25 +515,28 @@ trap 'stop_group || true' EXIT INT TERM
 visible=0
 window=''
 for _ in $(seq 1 300); do
-  kill -0 "$app_pid" 2>/dev/null || exit 1
-  window="$(xdotool search --onlyvisible --class '^orca$' 2>/dev/null | sed -n '1p')" || true
+  kill -0 "$app_pid" 2>/dev/null || probe_fail 'the desktop exited before it showed a window'
+  window="$(xdotool search --onlyvisible --class "^$window_class\$" 2>/dev/null | sed -n '1p')" || true
   if [ -n "$window" ]; then
     visible=1
     break
   fi
   sleep 0.1
 done
-[ "$visible" -eq 1 ] || exit 1
+[ "$visible" -eq 1 ] || probe_fail "the desktop showed no window of class $window_class within 30 s"
 python3 -B "$driver" --log "$log" --pairing-file "$pairing_file" \
   --expected-repo-label alpha-12345678 \
-  --expected-repo-path /srv/workspaces/alpha-12345678/src
+  --expected-repo-path /srv/workspaces/alpha-12345678/src \
+  || probe_fail 'the desktop did not pair or did not show the remote project'
 for _ in $(seq 1 300); do
   kill -0 "$app_pid" 2>/dev/null || break
   sleep 0.1
 done
-! kill -0 "$app_pid" 2>/dev/null || exit 1
-wait "$app_pid"
-! group_live
+! kill -0 "$app_pid" 2>/dev/null || probe_fail 'the desktop still ran 30 s after its window was closed'
+status=0
+wait "$app_pid" || status=$?
+[ "$status" -eq 0 ] || probe_fail "the desktop closed with status $status"
+! group_live || probe_fail 'the desktop left processes behind after it closed'
 trap - EXIT INT TERM
 PROBE
   chmod 0700 "$probe"
@@ -527,6 +546,7 @@ PROBE
     timeout --signal=TERM --kill-after=5s 90 \
     xvfb-run -a -s '-screen 0 1280x800x24' \
     "$probe" "$desktop_exec" "$log" "$pairing_file" "$ROOT/config/profiles/orca/tests/e2e/orca-desktop.py" \
+    "$window_class" \
     || die 'pinned Orca desktop did not pair, render the remote project, and close cleanly'
 }
 

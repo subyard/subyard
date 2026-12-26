@@ -55,7 +55,8 @@ func TestInfrastructureServiceInstallBootstrapsOnlyAfterParentConsent(t *testing
 			prompt := &testkit.Prompt{Answers: []bool{true}}
 			program := fixture.New(Options{Incus: incus, InitPlatform: platform, Prompt: prompt})
 			definition := command.Definition{Name: "service", Family: command.FamilyService, Remote: command.RemoteForward, Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
-			yard, arguments, err := program.selectServiceInvocation(context.Background(), definition, []string{"install", "fixture-service"})
+			selected, err := program.selectServiceInvocation(context.Background(), definition, []string{"install", "fixture-service"})
+			yard, arguments := selected.yard, selected.arguments
 			if err != nil || yard != "fixture-runtime" {
 				t.Fatalf("declared default: %s %v", yard, err)
 			}
@@ -162,23 +163,23 @@ func TestInfrastructureServicePreparationRetainsResolvedPool(t *testing.T) {
 				}
 				program := fixture.New(Options{Arguments: append([]string{"service"}, append(slices.Clone(arguments), "--yes")...), Incus: incus, InitPlatform: platform, Stdout: &output, Stderr: &diagnostics})
 				selection := infrastructureFixture(t, program, incus, "fixture-service")
-				if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
+				if err := selection.Registry.Remove(selection.Record, selection.Publication); err != nil {
 					t.Fatal(err)
 				}
-				main := selection.record
+				main := selection.Record
 				main.Pool = "main"
 				if scope != "unregistered" {
-					if err := selection.registry.Save(main); err != nil {
+					if err := selection.Registry.Save(main); err != nil {
 						t.Fatal(err)
 					}
-					if err := selection.registry.Publish(main, selection.publication); err != nil {
+					if err := selection.Registry.Publish(main, selection.Publication); err != nil {
 						t.Fatal(err)
 					}
 				}
 				if scope == "ambiguous" || scope == "explicit-main" {
 					second := main
 					second.Pool = "second"
-					if err := selection.registry.Save(second); err != nil {
+					if err := selection.Registry.Save(second); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -216,17 +217,17 @@ func TestInfrastructureServicePreparationRetainsResolvedPool(t *testing.T) {
 				if scope == "unregistered" {
 					expected = "default"
 				}
-				record, err := selection.registry.Resolve(main.Owner, main.Service, expected)
+				record, err := selection.Registry.Resolve(main.Owner, main.Service, expected)
 				if err != nil || record.Pool != expected || scope != "unregistered" && record != main {
 					t.Fatalf("install changed selected registration: %#v %v", record, err)
 				}
 				if scope != "unregistered" {
-					if _, err := os.Lstat(filepath.Join(selection.registry.Root, main.Service, "default.json")); !errors.Is(err, os.ErrNotExist) {
+					if _, err := os.Lstat(filepath.Join(selection.Registry.Root, main.Service, "default.json")); !errors.Is(err, os.ErrNotExist) {
 						t.Fatal("install created an unrequested default pool", err)
 					}
 				}
 				if scope == "sole-main" {
-					records, err := selection.registry.List(main.Service)
+					records, err := selection.Registry.List(main.Service)
 					if err != nil || len(records) != 1 {
 						t.Fatal("sole pool became ambiguous", err)
 					}

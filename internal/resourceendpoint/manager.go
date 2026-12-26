@@ -36,6 +36,9 @@ const (
 var (
 	ErrPlanStale    = errors.New("endpoint plan stale")
 	ErrPortReserved = errors.New("endpoint port reserved")
+	// ErrNoProvider is an owner without Tailscale at all, the only discovery
+	// failure that an optional endpoint accepts.
+	ErrNoProvider = errors.New("cannot discover owner Tailscale address; connect this host to Tailscale or explicitly configure a loopback endpoint for SSH forwarding")
 )
 
 type Request struct {

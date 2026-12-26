@@ -226,7 +226,7 @@ func TestResourceContextEnvironmentCannotOverrideAuthorityOrCarryInvalidValues(t
 	definition := resource.Definition{ContextEnvironment: []string{"SUBYARD_HOME", "SUBYARD_OPERATION_ID", "ENVIRONMENT_PROFILES",
 		"FIXTURE_LONG", "FIXTURE_BREAK", "FIXTURE_NUL", "FIXTURE_ESCAPE", "FIXTURE_VALID"}}
 	loaded := config.Loaded{Environment: map[string]string{}}
-	values := environmentMap(program.resourceApplyEnvironment(loaded, definition, "view", "operation", domain.ActionSession))
+	values := program.resourceService().ApplyEnvironment(loaded, definition, "view", "operation", domain.ActionSession)
 	if len(loaded.Environment) != 0 {
 		t.Fatal("context mutated loaded configuration")
 	}
@@ -238,7 +238,7 @@ func TestResourceContextEnvironmentCannotOverrideAuthorityOrCarryInvalidValues(t
 			t.Errorf("invalid context forwarded: %s", name)
 		}
 	}
-	values = environmentMap(program.resourceApplyEnvironment(config.Loaded{}, resource.Definition{}, "view", "operation", domain.ActionSession))
+	values = program.resourceService().ApplyEnvironment(config.Loaded{}, resource.Definition{}, "view", "operation", domain.ActionSession)
 	if _, exists := values["FIXTURE_VALID"]; exists {
 		t.Fatal("undeclared context forwarded")
 	}
