@@ -399,6 +399,7 @@ func TestHardCleanupRefusesAnotherState(t *testing.T) {
 	} {
 		t.Run(refusal.name, func(t *testing.T) {
 			test := newHardCleanupCase(t)
+			test.world.shared = []ports.TeardownResource{{Kind: "host-profile", Name: "default", Binding: "original"}}
 			if refusal.cut != "" {
 				test.world.fail = "before " + refusal.cut
 				if o := test.run(&interrupt.Injector{}); o.Code != 1 || !strings.Contains(o.Output, "injected") {
