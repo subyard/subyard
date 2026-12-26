@@ -457,6 +457,23 @@ local name that keeps it, before the ordinary steps of a pull. Nothing is delete
 sent. A changed file list or a moved upstream gives `plan_stale`. After the operation, plan
 the original request again.
 
+Since revision 7, a plan of `config sync pull`, with and without `--apply`, says what the
+pull means for the whole host. These steps are in addition to the ordinary ones:
+
+- `config.sync.receive.*` and `config.sync.received-setting.*`: the received commits and
+  settings, as described for `config set --pull`. Settings that cannot be listed are counted.
+- `config.yard.NAME`: one statement for each local yard that exists after the pull, in
+  `observed`. It begins with `running;`, `stopped;`, `absent;` or `unknown;`, or with
+  `renamed to` when the shared settings gave the yard a new name. It says whether the agent
+  config files are refreshed, which profiles are newly selected but not installed, or
+  `nothing changes here`. Yards on other hosts have no line.
+- `config.init.NAME`: the yard needs `yard init`, and why. The pull never runs it.
+
+These yard steps are always `skip`. If the yards do not fit into the plan,
+`config.yards.more` counts the missing statements. Show the text; do not parse more than the
+first word. An owner below revision 7 sends no such lines: there, no line means
+"unknown", not "nothing changes".
+
 Since revision 7, plans for `config sync pull`, `config sync push`, `config sync connect`
 and changes with `--git` (settings, profiles) report recognized Git server failures as host
 refusals, each with a `next` hint: `config-git-network`, `config-git-auth`,

@@ -455,7 +455,8 @@ EOF
       if "$yard" config sync status >"$root/before-pull.status"; then fail "$name was not behind before pull"; fi
       grep -Fq 'relation: behind 1' "$root/before-pull.status" || fail "$name missing behind relation"
       acceptance_history "$value"
-      "$yard" config sync pull --apply --yes >/dev/null
+      "$yard" config sync pull --apply --yes >"$root/pull.out"
+      grep -Fq 'config.yard.default: local yard default' "$root/pull.out" || fail "$name pull plan does not mention its yard"
       acceptance_status "$value"
       acceptance_shared_removal
       [ "$(cat "$root/generation")" -gt "$previous" ] || fail "$name pull generation did not advance"

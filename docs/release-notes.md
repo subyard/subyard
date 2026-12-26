@@ -20,6 +20,15 @@
 - Installing OpenCode, ccusage or the Node of the `openclaw` profile no longer fails when the download
   server has a short outage: the download is retried for up to two minutes.
 
+### One plan for a pull of shared settings
+
+- The plan of `yard config sync pull` now shows, before you confirm it, the received commits and settings
+  and one line for each local yard: what changes there, or that nothing does. It says when a yard needs
+  `yard init` and for which settings, and names newly selected profiles that are not installed yet. Desktop
+  clients get the same lines.
+- `yard init` is no longer suggested for a yard when a local value overrides the changed shared setting.
+- When refreshing one yard fails, the message says that the settings are published and how to retry.
+
 ### Renaming the yard developer
 
 - `yard init` that continues a developer rename after a restart of the yard no longer fails now and then

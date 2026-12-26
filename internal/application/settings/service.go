@@ -64,8 +64,8 @@ type Service struct {
 	VerifyApply func(ctx context.Context, targets []Target, expected map[string]string, output io.Writer) error
 	// AdmitRefresh decides after a publication how its yards are refreshed.
 	AdmitRefresh func(ctx context.Context, yard string, names []string) (inProcess bool, finish func() error, err error)
-	// ReceivedSteps shows the upstream commits that a push receives first.
-	ReceivedSteps func(context.Context, config.Loaded, *PreparedPush, []Request) ([]domain.OperationStep, error)
+	// ReceivedSteps shows the upstream commits that a pull or push receives.
+	ReceivedSteps func(context.Context, config.Loaded, Received, []Request) ([]domain.OperationStep, error)
 
 	ResourceRegistry func(root string) (resource.Registry, error)
 	// Installation is the installed release's runtime root and configuration home.
@@ -79,6 +79,13 @@ type Service struct {
 	Platform         func(config.Loaded) ports.InitPlatform
 	// PublishIdentity records the applied developer account of a yard.
 	PublishIdentity func(context.Context, config.Loaded) error
+}
+
+// Received is the range of upstream commits that the checkout gets.
+type Received struct {
+	Checkout, HostID, Head, Upstream string
+	Commits                          int
+	Partial                          bool // count the settings that cannot be listed instead of refusing them
 }
 
 type withoutPromptsKey struct{}

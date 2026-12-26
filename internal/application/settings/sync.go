@@ -23,6 +23,8 @@ type SyncPlan struct {
 	metadata          []domain.OperationStep
 	consumers         *syncConsumers
 	consumersApplied  bool
+	effects           *hostEffects
+	statements        []domain.OperationStep // what a pull means for each local yard
 	cleanup           func()
 	guard             func(context.Context) error
 	run               func(context.Context, *Service) (configsync.Plan, error)
@@ -73,7 +75,7 @@ func (execution *SyncPlan) refreshCheckoutPermissions(checkout string) error {
 
 func (execution *SyncPlan) Steps() []domain.OperationStep {
 	steps := append(domain.CloneOperationSteps(execution.metadata), execution.current.OperationSteps(execution.Approved)...)
-	return append(steps, execution.consumers.steps()...)
+	return append(append(steps, execution.consumers.steps()...), execution.statements...)
 }
 
 func (execution *SyncPlan) Changed() bool {
@@ -92,38 +94,36 @@ func planStale(err error) error {
 	return err
 }
 
-// Sync publishes an approved plan and refreshes its yards. before are the local
-// yards as they were configured until then.
-func (service *Service) Sync(ctx context.Context, execution *SyncPlan, loaded config.Loaded, approvedSteps []domain.OperationStep, output io.Writer) (applied configsync.Plan, before map[string]config.Loaded, err error) {
+// Sync publishes an approved plan, refreshes its yards and names what is left to do.
+func (service *Service) Sync(ctx context.Context, execution *SyncPlan, loaded config.Loaded, approvedSteps []domain.OperationStep, output io.Writer) error {
 	if execution.guard != nil {
 		if err := execution.guard(ctx); err != nil {
-			return configsync.Plan{}, nil, planStale(err)
+			return planStale(err)
 		}
 	}
 	fresh, err := execution.Approved.Refresh()
 	if err != nil {
-		return configsync.Plan{}, nil, planStale(err)
+		return planStale(err)
 	}
 	execution.current = fresh
 	if err := execution.consumers.refresh(ctx, service); err != nil {
-		return configsync.Plan{}, nil, err
+		return err
 	}
 	if err := domain.CheckOperationSteps(approvedSteps, execution.Steps()); err != nil {
-		return configsync.Plan{}, nil, err
+		return err
 	}
 	published := service.WithOutput(output)
-	applied = fresh
-	before, _ = service.LocalYards(loaded)
+	applied := fresh
 	if execution.Changed() {
 		applied, err = execution.run(ctx, published)
 		if err != nil {
-			return configsync.Plan{}, nil, planStale(err)
+			return planStale(err)
 		}
 	}
 	// Use the actual published checkout, not a private candidate, for the native
 	// convergence check. This also verifies original no-ops without target writes.
 	if err := applied.VerifyPublished(); err != nil {
-		return configsync.Plan{}, nil, err
+		return err
 	}
 	if applied.NeedsApply() {
 		fmt.Fprintf(output, "config sync: applied generation %d\n", applied.Generation)
@@ -132,19 +132,41 @@ func (service *Service) Sync(ctx context.Context, execution *SyncPlan, loaded co
 	}
 	if !execution.consumersApplied {
 		if err := execution.consumers.apply(ctx, published, loaded, applied); err != nil {
-			return configsync.Plan{}, nil, err
+			return fmt.Errorf("%w; the settings are published on this host; retry its yards with %s config apply --all-local", err, service.Program)
 		}
 	}
-	return applied, before, nil
+	execution.effects.writeNextActions(output)
+	return nil
 }
 
 // finishSyncPlan adds the yards that the plan refreshes after it published.
-func (service *Service) finishSyncPlan(ctx context.Context, execution *SyncPlan, materialize bool) error {
+func (service *Service) finishSyncPlan(ctx context.Context, loaded config.Loaded, execution *SyncPlan, materialize bool) error {
 	execution.current = execution.Approved
-	if !materialize {
-		return nil
+	if materialize {
+		if err := service.prepareConsumers(ctx, execution); err != nil {
+			return err
+		}
 	}
-	return service.prepareConsumers(ctx, execution)
+	var err error
+	execution.effects, err = service.hostEffects(execution, loaded)
+	return err
+}
+
+// describePull adds to a pull the commits and settings it receives and one
+// statement for each local yard, as far as the plan has room for them.
+func (service *Service) describePull(ctx context.Context, loaded config.Loaded, execution *SyncPlan, native *preparedPull) error {
+	service.observe(ctx, execution.effects, execution.consumers)
+	execution.statements = fitSteps(execution.effects.steps(), domain.MaxOperationSteps-len(execution.Steps()), "config.yards.more", "statements about local yards")
+	if native.candidate.behind == 0 {
+		return ctx.Err()
+	}
+	received, err := service.ReceivedSteps(ctx, loaded, Received{Checkout: native.candidate.Checkout, HostID: execution.Approved.HostID,
+		Head: native.ExpectedHead, Upstream: native.ExpectedRemote, Commits: native.candidate.behind, Partial: true}, nil)
+	if err != nil {
+		received = []domain.OperationStep{SyncStep("receive.more", "upstream commits", "", commitCount(native.candidate.behind)+"; their content cannot be listed", "receive the upstream commits", false)}
+	}
+	execution.metadata = append(execution.metadata, fitSteps(received, domain.MaxOperationSteps-len(execution.Steps()), "config.sync.receive.rest", "received commits and settings")...)
+	return ctx.Err()
 }
 
 // PlanSync imports a configuration checkout.
@@ -159,7 +181,7 @@ func (service *Service) PlanSync(ctx context.Context, loaded config.Loaded, sour
 	execution.run = func(context.Context, *Service) (configsync.Plan, error) {
 		return execution.current, configsync.Apply(execution.current)
 	}
-	return execution, service.finishSyncPlan(ctx, execution, materialize)
+	return execution, service.finishSyncPlan(ctx, loaded, execution, materialize)
 }
 
 // PlanPull moves the registered checkout to its upstream and imports it.
@@ -218,7 +240,10 @@ func (service *Service) PlanPull(ctx context.Context, loaded config.Loaded, setA
 		native.Preview = execution.current
 		return published.Pull(ctx, native)
 	}
-	return execution, service.finishSyncPlan(ctx, execution, materialize)
+	if err := service.finishSyncPlan(ctx, loaded, execution, materialize); err != nil {
+		return execution, err
+	}
+	return execution, service.describePull(ctx, loaded, execution, native)
 }
 
 // PlanPush commits the requested changes, imports the result and pushes it.
@@ -244,7 +269,8 @@ func (service *Service) PlanPush(ctx context.Context, loaded config.Loaded, requ
 	checkout := "advance registered checkout to the approved configuration commit"
 	var received []domain.OperationStep
 	if native.Received != 0 {
-		if received, err = service.ReceivedSteps(ctx, loaded, native, request.Authoring); err != nil {
+		if received, err = service.ReceivedSteps(ctx, loaded, Received{Checkout: native.Repository.Checkout, HostID: native.Preview.HostID,
+			Head: native.ExpectedHead, Upstream: native.ExpectedRemote, Commits: native.Received}, request.Authoring); err != nil {
 			return execution, err
 		}
 		checkout = receiveConsequence(native, request.Authoring)
@@ -329,7 +355,7 @@ func (service *Service) PlanPush(ctx context.Context, loaded config.Loaded, requ
 		}
 		return plan, nil
 	}
-	return execution, service.finishSyncPlan(ctx, execution, request.Materialize)
+	return execution, service.finishSyncPlan(ctx, loaded, execution, request.Materialize)
 }
 
 // PlanConnect registers a Git source, clones it if needed and imports it.
@@ -381,7 +407,7 @@ func (service *Service) PlanConnect(ctx context.Context, loaded config.Loaded, r
 		}
 		return plan, err
 	}
-	return execution, service.finishSyncPlan(ctx, execution, request.Materialize)
+	return execution, service.finishSyncPlan(ctx, loaded, execution, request.Materialize)
 }
 
 func receiveConsequence(native *PreparedPush, requests []Request) string {

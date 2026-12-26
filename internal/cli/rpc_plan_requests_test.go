@@ -135,6 +135,7 @@ var rpcPlanRequestsInPreparation = map[string]string{
 	"request-plan-config-sync-connect":        "configuration source checkout must not overlap",
 	"request-plan-config-set-pull":            "no source is registered",
 	"request-plan-config-sync-pull":           "no source is registered",
+	"request-plan-config-sync-pull-apply":     "no source is registered",
 	"request-plan-config-sync-pull-set-aside": "no source is registered",
 	"request-plan-config-sync-push":           "no source is registered",
 	"request-plan-keys-sync":                  "pinned SOPS is missing",

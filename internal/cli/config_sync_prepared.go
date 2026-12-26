@@ -29,11 +29,9 @@ func (prepared *preparedCommand) attachConfigSync(execution *settings.SyncPlan) 
 	prepared.steps = execution.Steps
 	prepared.executeNoOp = true
 	prepared.execute = func(ctx context.Context, _ *application.Orchestrator, output io.Writer) (domain.AdapterResult, error) {
-		applied, before, err := cli.settingsService().Sync(ctx, execution, loaded, prepared.Plan.Steps, output)
-		if err != nil {
+		if err := cli.settingsService().Sync(ctx, execution, loaded, prepared.Plan.Steps, output); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		cli.withOutput(output).writeConfigSyncFollowups(loaded, applied, len(execution.Yards()) != 0, before)
 		return configPreparedResult(prepared), nil
 	}
 }
