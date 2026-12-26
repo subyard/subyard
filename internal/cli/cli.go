@@ -2431,21 +2431,21 @@ func environmentList(values map[string]string, extra map[string]string) []string
 }
 
 func (cli *CLI) serveRPC(ctx context.Context, yard string, arguments []string) int {
-	if len(arguments) != 1 || arguments[0] != "--stdio" && arguments[0] != "--protected-input" {
-		cli.errorf("rpc requires exactly --stdio or --protected-input")
+	if len(arguments) != 1 || !slices.Contains([]string{"--stdio", "--protected-input", rootPasswordForm}, arguments[0]) {
+		cli.errorf("rpc requires exactly --stdio, --protected-input or %s", rootPasswordForm)
 		return 2
 	}
-	protected := arguments[0] == "--protected-input"
+	protected, rootPassword := arguments[0] != "--stdio", arguments[0] == rootPasswordForm
 	if file, ok := cli.options.Stdin.(*os.File); protected && ok && term.IsTerminal(int(file.Fd())) {
-		cli.errorf("rpc --protected-input is for programs and does not read a terminal; run yard keys")
+		cli.errorf("rpc %s is for programs and does not read a terminal; run the yard command itself", arguments[0])
 		return 2
 	}
-	if !protected { // Protected input runs keys operations, which need no root.
-		if cli.askpassWanted() {
-			return cli.serveInRootSession(ctx, yard)
+	if !protected || rootPassword { // What --protected-input runs needs no root.
+		if cli.askpassWanted(rootPassword) {
+			return cli.serveInRootSession(ctx, yard, arguments[0])
 		}
 		if cli.rootSession != nil {
-			if !cli.leadsRootSession() {
+			if !cli.leadsRootSession(rootPassword) {
 				cli.errorf("%s is set by Subyard itself; start rpc without it", envRootTerminal)
 				return 2
 			}
@@ -2455,6 +2455,13 @@ func (cli *CLI) serveRPC(ctx context.Context, yard string, arguments []string) i
 				return 1
 			}
 			defer leave()
+			if rootPassword {
+				if cli.rootSession.askpass, err = os.Executable(); err != nil {
+					cli.errorf("find this engine: %v", err)
+					return 1
+				}
+				cli.rootSession.takesPassword = true
+			}
 		}
 	}
 	loaded, err := cli.loadContext(yard)
@@ -2484,7 +2491,7 @@ func (cli *CLI) serveRPC(ctx context.Context, yard string, arguments []string) i
 	// Runs after Serve has joined the handlers and session writer.
 	defer closeRecorder()
 	if protected {
-		return cli.serveProtectedInput(ctx, handler, recorder)
+		return cli.serveProtectedInput(ctx, handler, recorder, rootPassword)
 	}
 	served := rpc.Session{Handler: recorder,
 		EngineVersion: Version, Capabilities: rpc.CapabilitiesForSession("workspace"), DrainOnEOF: true}
@@ -2654,6 +2661,8 @@ type rpcHandler struct {
 	clock               func() time.Time
 	// input is the value of the one operation of rpc --protected-input.
 	input *protectedInput
+	// stream is the one-operation stream of --protected-input or --root-password.
+	stream *protectedInput
 }
 
 type activeProjectCopy struct {
@@ -2804,7 +2813,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			TargetYard *string                    `json:"targetYard,omitempty"`
 		}
 		if err := decodeRPCParams(call.Params, &params); err != nil {
-			if handler.input != nil { // The decoder quotes its input, which may be a misplaced value.
+			if handler.stream != nil { // The decoder quotes its input, which may be a misplaced value.
 				return nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "plan takes command, arguments, exact and stepSchema"}
 			}
 			return nil, err
@@ -2954,8 +2963,8 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if err := decodeRPCParams(call.Params, &params); err != nil {
 			return nil, err
 		}
-		if params.InputBytes != nil && handler.input == nil {
-			return nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "inputBytes belongs to yard rpc --protected-input"}
+		if params.InputBytes != nil && handler.stream == nil {
+			return nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "inputBytes belongs to yard rpc --protected-input or " + rootPasswordForm}
 		}
 		if !params.Confirmed {
 			return nil, &rpc.Error{Code: rpc.CodeConfirmationRequired, Message: "execute requires confirmed=true"}
@@ -2996,7 +3005,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, &rpc.Error{Code: rpc.CodeExactPlanRequired, Message: "no exact plan is bound to this operation"}
 		}
 		var history *releaseHistoryToken
-		if handler.input != nil {
+		if handler.stream != nil {
 			// The client may send the value long after the admission, so Execute
 			// compares the history read before it under the owner barrier.
 			var err error
@@ -3019,16 +3028,17 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if planned.Plan.Target == domain.TargetRemoteOwner {
 			return nil, &rpc.Error{Code: rpc.CodeRemoteOwnerRequired, Message: "execute this plan through owner-host SSH stdio"}
 		}
-		if handler.input != nil {
+		if handler.stream != nil {
 			// A repair inspects the release again in Execute, which a process that
-			// holds a value cannot do. No operation of this stream is one.
-			if planned.gateRecord.repair() || planned.gatePlanned != nil {
+			// holds a value cannot do. No operation that reads one is a repair.
+			repair := planned.gateRecord.repair() || planned.gatePlanned != nil
+			if repair && handler.input != nil {
 				return nil, operationRPCError(rpcMutationGateFailedCode, errors.New("the release needs repair first; run yard migrate --check"))
 			}
-			if history != nil {
+			if history != nil && !repair {
 				planned.gatePlanned = &gateAdmission{history: *history}
 			}
-			if err := handler.input.obtain(); err != nil {
+			if err := handler.stream.obtain(); err != nil {
 				return nil, err
 			}
 		}

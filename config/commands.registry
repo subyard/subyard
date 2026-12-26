@@ -46,7 +46,7 @@ integration||@integration||forward|mutate|dynamic|public|lifecycle|integration|i
 profile||@profile||deny|mutate|dynamic|public|lifecycle|profile|profile <command> [id]|list profiles or manage one profile without yard init|--json --scope --local --git --field --yes --help|list enable disable setup status
 config||@config||local|mutate|dynamic|public|lifecycle|config|config <command>|inspect, author, sync and reconcile Subyard settings|--all-local --json --check --adopt --host-id --checkout --set-aside --offline --apply --init --scope --local --git --pull -m --message --yes --help|fields show paths validate repair-alias reduce-selection set unset import edit repair-registration status apply sync
 help||@help||local|read|never|hidden|internal|none|help|show top-level help||
-rpc||@rpc||local|mutate|dynamic|hidden|internal|none|rpc --stdio|serve the versioned local RPC protocol|--stdio --protected-input|
+rpc||@rpc||local|mutate|dynamic|hidden|internal|none|rpc --stdio|serve the versioned local RPC protocol|--stdio --protected-input --root-password|
 svc|resource|@resource||forward|mutate|dynamic|hidden|internal|resource|svc <resource> <verb>|dispatch a profile resource by registry name|--yes --help|
 _info||@info||local|read|never|hidden|internal|none|_info|machine-readable owner probe||
 _authorize||@authorize||forward|mutate|dynamic|hidden|internal|none|_authorize|authorize a controller key inside a yard||

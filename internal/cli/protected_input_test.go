@@ -119,6 +119,12 @@ type inputClient struct {
 
 func (owner *inputOwner) serve(t *testing.T) *inputClient {
 	t.Helper()
+	return owner.serveWith(t, func(ctx context.Context, program *CLI) int { return program.Run(ctx) })
+}
+
+// serveWith runs a program on the stream of its client.
+func (owner *inputOwner) serveWith(t *testing.T, run func(context.Context, *CLI) int) *inputClient {
+	t.Helper()
 	client := &inputClient{t: t, code: make(chan int, 1)}
 	stdin, input, err := os.Pipe()
 	if err != nil {
@@ -134,7 +140,7 @@ func (owner *inputOwner) serve(t *testing.T) *inputClient {
 	client.cancel = cancel
 	program := owner.fixture.New(Options{Arguments: []string{"rpc", "--protected-input"}, Stdin: stdin, Stdout: stdout, Stderr: &client.stderr})
 	go func() {
-		client.code <- program.Run(ctx)
+		client.code <- run(ctx, program)
 		_ = stdout.Close()
 	}()
 	t.Cleanup(func() {
@@ -260,7 +266,10 @@ func (client *inputClient) finish() rpc.ErrorCode {
 
 type inputPlan struct {
 	appoperation.ExactPlan
-	Input, Output struct{ MaxBytes int }
+	Input, Output struct {
+		Kind     string
+		MaxBytes int
+	}
 }
 
 func (client *inputClient) plan(arguments ...string) inputPlan {
@@ -270,10 +279,15 @@ func (client *inputClient) plan(arguments ...string) inputPlan {
 
 func (client *inputClient) planCommand(command string, arguments ...string) inputPlan {
 	client.t.Helper()
-	client.send(rpc.MethodOperationPlan, map[string]any{"command": command, "arguments": arguments, "exact": true, "stepSchema": 1})
+	return client.planRequest(map[string]any{"command": command, "arguments": arguments, "exact": true, "stepSchema": 1})
+}
+
+func (client *inputClient) planRequest(params map[string]any) inputPlan {
+	client.t.Helper()
+	client.send(rpc.MethodOperationPlan, params)
 	response := client.read()
 	if response.Error != nil {
-		client.t.Fatalf("plan %s %v: %v; stderr %s", command, arguments, response.Error, client.stderr.String())
+		client.t.Fatalf("plan %v: %v; stderr %s", params, response.Error, client.stderr.String())
 	}
 	encoded, err := json.Marshal(response.Result)
 	if err != nil {
@@ -484,7 +498,7 @@ func TestProtectedInputPlanExpires(t *testing.T) {
 			return start.Add(late)
 		}}
 		code := make(chan int, 1)
-		go func() { code <- program.serveProtectedInput(context.Background(), handler, handler) }()
+		go func() { code <- program.serveProtectedInput(context.Background(), handler, handler, false) }()
 		client := &inputClient{t: t, codec: rpc.NewCodec(output, input), input: input, code: code}
 		client.plan("add", "expired")
 		response, err := client.codec.ReadResponse()
@@ -862,6 +876,7 @@ func TestProtectedInputRefusesBeforeItAsks(t *testing.T) {
 	}
 	handler.plans["input-1"].gateRecord = &gateAdmission{kind: admissionRepair, history: *history}
 	handler.input = newProtectedInput(t.Context())
+	handler.stream = handler.input
 	handler.input.obtain = func() error { t.Error("a repair asked for the value"); return errors.New("asked") }
 	call.Method, call.Params = rpc.MethodOperationExecute, json.RawMessage(`{"confirmed":true,"digest":"`+result.(appoperation.ExactPlan).Digest+`"}`)
 	if _, err := handler.Handle(t.Context(), call, nil); rpc.FaultOf(t.Context(), err).Code != rpc.CodeMutationGateFailed {

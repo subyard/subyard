@@ -156,6 +156,8 @@ check_guest_state() {
     command -v go >/dev/null
     command -v shellcheck >/dev/null
     pipx --version >/dev/null
+    case "$(node --version)" in v24.*) ;; *) exit 13 ;; esac
+    npm --version >/dev/null
     go version >/dev/null
     [ "$(go env GOCACHE)" = /srv/cache/go-build ]
     [ "$(go env GOMODCACHE)" = /srv/cache/go-mod ]

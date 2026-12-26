@@ -13,6 +13,8 @@ REAL_INSTANCE=''
 REAL_VOLUME=''
 E2E_POOL='subyard-sudo-terminal'
 POOL_OWNED=0
+SSHD_JOB=''
+PAM_ORIGINAL=''
 SUDO_PROMPT_PATTERN='\[sudo\] password for|\[sudo: authenticate\] Password:'
 SUDO_RETRY_PATTERN='Sorry, try again\.|Authentication failed, try again\.'
 
@@ -53,6 +55,8 @@ cleanup() {
   local rc=$?
   trap - EXIT INT TERM
   set +e
+  if [ -n "$PAM_ORIGINAL" ]; then cat "$PAM_ORIGINAL" > /etc/pam.d/sudo || rc=1; fi
+  if [ -n "$SSHD_JOB" ]; then kill "$SSHD_JOB" 2>/dev/null; wait "$SSHD_JOB" 2>/dev/null; fi
   cleanup_real_project
   if [ -n "$SUDOERS" ]; then
     case "$SUDOERS" in
@@ -459,6 +463,7 @@ exec env -i \\
   SUBYARD_NO_AUDIT=1 \\
   SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE=1 \\
   SUBYARD_REPOSITORY_ROOT='$real_repo' \\
+  \${SSH_CONNECTION:+"SSH_CONNECTION=\$SSH_CONNECTION"} \\
   STORAGE_PATH='$real_storage_path' \\
   MIN_DISK_GIB=1 \\
   SHIFT_MODE=shift \\
@@ -535,11 +540,95 @@ grep -Eq "$SUDO_PROMPT_PATTERN" "$TMP/real-provision.out" \
   && die 'inactive NetworkManager caused an unnecessary provision sudo prompt'
 printf '  [ ok ] real lifecycle and stopped-yard provision completed without an unneeded prompt\n'
 
-real_teardown_output="$TMP/real-teardown.out"
-run_real_pty 'running real yard teardown with password-required sudo' "$real_teardown_output" \
-  teardown --yes
-grep -Eq "$SUDO_PROMPT_PATTERN" "$real_teardown_output" \
-  || die 'real yard teardown did not show the standard sudo prompt'
+# A client without a terminal on another computer: the password goes over SSH to one operation,
+# the real teardown. The first section checks the prompts of a teardown in a terminal.
+printf '  [ .. ] running real yard teardown with the password of a remote client\n'
+for command in gcc sshd; do
+  PATH="$PATH:/usr/sbin" command -v "$command" >/dev/null 2>&1 && continue
+  package="${command/sshd/openssh-server}"
+  { apt-get -o Acquire::Retries=5 update -qq \
+    && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends "$package"; } \
+    >/dev/null || die "could not install $package"
+done
+ssh_port=$((real_ssh_port + 1))
+while ss -H -ltn "sport = :$ssh_port" 2>/dev/null | grep >/dev/null .; do ssh_port=$((ssh_port + 1)); done
+for key in host-key client-key; do ssh-keygen -q -t ed25519 -N '' -f "$TMP/$key"; done
+install -m 0644 "$TMP/client-key.pub" "$TMP/authorized_keys"
+printf '[127.0.0.1]:%s %s\n' "$ssh_port" "$(cat "$TMP/host-key.pub")" > "$TMP/known_hosts"
+cat > "$TMP/sshd_config" <<EOF
+Port $ssh_port
+ListenAddress 127.0.0.1
+HostKey $TMP/host-key
+PidFile none
+AuthorizedKeysFile $TMP/authorized_keys
+StrictModes no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+AllowUsers $FIXTURE_USER
+ForceCommand $TMP/run-real-yard rpc --root-password
+LogLevel ERROR
+EOF
+install -d -m 0755 /run/sshd
+/usr/sbin/sshd -D -e -f "$TMP/sshd_config" >"$TMP/sshd.log" 2>&1 &
+SSHD_JOB=$!
+for _ in $(seq 50); do
+  ss -H -ltn "sport = :$ssh_port" | grep >/dev/null . && break
+  sleep 0.1
+done
+remote_teardown() { # LABEL PASSWORD WANT
+  local ended
+  printf '%s' "$2" > "$TMP/remote-password"
+  if ! ended="$(timeout --kill-after=5s 10m python3 "$ROOT/dev/e2e/root-password-client.py" "$TMP/remote-password" teardown -- \
+    ssh -F /dev/null -T -p "$ssh_port" -i "$TMP/client-key" -o IdentitiesOnly=yes -o BatchMode=yes \
+    -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$TMP/known_hosts" "$FIXTURE_USER@127.0.0.1" \
+    2>"$TMP/remote.err")" || [ "$ended" != "$3" ]; then
+    sed "s/$password/[redacted]/g" "$TMP/remote.err" "$TMP/sshd.log" | tail -n 120 >&2
+    die "$1 ended with '$ended', not with '$3'"
+  fi
+  grep -Fq -- "$2" "$TMP/remote.err" "$TMP/sshd.log" && die "$1 leaked the password into the output"
+  grep -rFqs -- "$2" "$real_data" "$real_config" && die "$1 stored the password"
+  [ "$3" = ok ] || incus info "$REAL_INSTANCE" --project "$REAL_PROJECT" >/dev/null 2>&1 || die "$1 changed the host"
+}
+run_real_as_fixture sudo -k
+remote_teardown 'a wrong remote password' "$wrong" root-authorization-failed
+cat > "$TMP/code.c" <<'EOF'
+/* A PAM module that asks for a one-time code and accepts any. It creates the file of its
+   first option when it asks and the file of its second when it gets an answer. */
+struct message { int style; const char *text; };
+struct response { char *text; int code; };
+struct conversation { int (*ask)(int, const struct message **, struct response **, void *); void *data; };
+extern int pam_get_item(const void *, int, const void **);
+extern int creat(const char *, unsigned);
+int pam_sm_authenticate(void *handle, int flags, int count, const char **options) {
+  struct message message = {1, "One-time code: "};
+  const struct message *list = &message;
+  struct response *answer = 0;
+  const struct conversation *conversation = 0;
+  if (count != 2 || pam_get_item(handle, 5, (const void **)&conversation) || !conversation) return 7;
+  if (creat(options[0], 0600) < 0) return 7;
+  if (conversation->ask(1, &list, &answer, conversation->data)) return 7;
+  if (!answer || !answer->text || !answer->text[0]) return 7;
+  creat(options[1], 0600);
+  return 0;
+}
+int pam_sm_setcred(void *handle, int flags, int count, const char **options) { return 0; }
+EOF
+gcc -shared -fPIC -nostdlib -o "$TMP/code.so" "$TMP/code.c" || die 'could not build the one-time-code module'
+cp /etc/pam.d/sudo "$TMP/pam-original"
+PAM_ORIGINAL="$TMP/pam-original"
+{ printf 'auth required %s %s %s\n' "$TMP/code.so" "$TMP/code-asked" "$TMP/code-answered"
+  cat "$PAM_ORIGINAL"; } > /etc/pam.d/sudo
+remote_teardown 'a one-time code' "$password" root-authorization-failed
+cat "$PAM_ORIGINAL" > /etc/pam.d/sudo
+PAM_ORIGINAL=''
+[ -e "$TMP/code-asked" ] || die 'the host never asked for the one-time code'
+[ ! -e "$TMP/code-answered" ] || die 'the prompt for the one-time code got the remote password'
+remote_teardown 'the remote password' "$password" ok
+kill "$SSHD_JOB"
+wait "$SSHD_JOB" 2>/dev/null || true
+SSHD_JOB=''
+# Only the root step of the teardown deletes the instance and the project.
 incus project show "$REAL_PROJECT" >/dev/null 2>&1 \
   && die 'real yard teardown left its isolated project'
 incus storage show default --project default >/dev/null 2>&1 \
@@ -549,6 +638,7 @@ incus network show incusbr0 --project default >/dev/null 2>&1 \
 REAL_PROJECT=''
 REAL_INSTANCE=''
 REAL_VOLUME=''
+printf '  [ ok ] a remote password authorized the root step, and the one-time-code prompt did not get it\n'
 printf '  [ ok ] real teardown completed and preserved shared Incus infrastructure\n'
 
 password=''

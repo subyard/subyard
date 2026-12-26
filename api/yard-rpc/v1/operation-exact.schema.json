@@ -292,6 +292,9 @@
     "input": {
       "type": "object",
       "properties": {
+        "kind": {
+          "const": "root-password"
+        },
         "maxBytes": {
           "type": "integer",
           "minimum": 1
