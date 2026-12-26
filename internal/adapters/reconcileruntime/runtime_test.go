@@ -29,6 +29,7 @@ import (
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
+	"github.com/Subyard/Subyard/internal/yardnetwork/yardnetworktest"
 )
 
 func TestSecurityAssessmentDoesNotRenderDrift(t *testing.T) {
@@ -3022,11 +3023,12 @@ func TestResetOfTheOnlyBoundYardKeepsTheSharedBridge(t *testing.T) {
 }
 
 // The policy refuses to start a bound yard without its project. A repeated
-// teardown whose interrupted run deleted the project still finishes; one with
-// the project, or of an unbound yard, stays guarded.
-func TestResetTeardownFinishesAfterItsProjectIsGone(t *testing.T) {
+// teardown whose interrupted run deleted the instance still finishes; one with
+// the instance, or of an unbound yard, stays guarded.
+func TestResetTeardownFinishesAfterItsInstanceIsGone(t *testing.T) {
 	pool := ports.TeardownResource{Kind: "pool", Name: "default", Binding: "pool-original"}
 	project := ports.TeardownResource{Kind: "project", Name: "subyard", Binding: "project-original"}
+	instance := ports.TeardownResource{Kind: "instance", Name: "yard", Binding: "instance-original"}
 	refusal := errors.New("yard default is missing its project/profile")
 	for _, test := range []struct {
 		name   string
@@ -3035,7 +3037,8 @@ func TestResetTeardownFinishesAfterItsProjectIsGone(t *testing.T) {
 		want   error
 	}{
 		{name: "project gone", bound: true, before: []ports.TeardownResource{pool}},
-		{name: "project present", bound: true, before: []ports.TeardownResource{pool, project}, want: refusal},
+		{name: "instance gone", bound: true, before: []ports.TeardownResource{pool, project}},
+		{name: "instance present", bound: true, before: []ports.TeardownResource{pool, project, instance}, want: refusal},
 		{name: "unbound", before: []ports.TeardownResource{pool}, want: refusal},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -3049,7 +3052,7 @@ func TestResetTeardownFinishesAfterItsProjectIsGone(t *testing.T) {
 				RepositoryRoot: root, Environment: []string{"MARKER=" + marker},
 				NetworkPolicy:     boundPolicyFixture{networkPolicyFixture: &networkPolicyFixture{startErr: refusal}, bound: test.bound},
 				Incus:             &resetSharedInventoryFixture{Incus: &testkit.Incus{}, before: test.before, after: []ports.TeardownResource{pool}},
-				TeardownResources: []ports.TeardownResource{pool, project}, TeardownArtifacts: []ports.TeardownArtifact{},
+				TeardownResources: []ports.TeardownResource{pool, project, instance}, TeardownArtifacts: []ports.TeardownArtifact{},
 				Yard: domain.Context{YardName: "default", IncusProject: "subyard", YardInstanceName: "yard", IncusBridge: "incusbr0"},
 			}
 			if err := runtime.Teardown(context.Background()); !errors.Is(err, test.want) {
@@ -3059,5 +3062,45 @@ func TestResetTeardownFinishesAfterItsProjectIsGone(t *testing.T) {
 				t.Fatalf("teardown script ran = %v, want %v", err == nil, test.want == nil)
 			}
 		})
+	}
+}
+
+// The policy saved the preview ingress of a VM yard. Its interrupted teardown deleted the
+// instance and with it the live ingress; the repeat finishes and keeps the yard's binding.
+func TestResetTeardownFinishesWithASavedIngress(t *testing.T) {
+	ctx := context.Background()
+	runtime, host := newHostRuntime(false)
+	policy := yardnetworktest.Service(yardnetwork.IDKeyedHost{Host: host, IDs: func() (map[string]string, error) { return map[string]string{}, nil }})
+	policy.DefaultOn = true
+	runtime.NetworkPolicy = &policy
+	yard := &host.Snapshot.Yards[0]
+	address := "10.80.0.10"
+	device := previewroute.Device("192.168.1.20", "32222", address)
+	yard.InstanceFound = true
+	yard.InstanceInfo = ports.InstanceInfo{Type: domain.YardVM, Status: "Stopped", LocalConfig: map[string]string{previewroute.Key: "v2:192.168.1.20:32222:" + address},
+		LocalDevices: map[string]map[string]string{previewroute.DeviceName: device},
+		Devices:      map[string]map[string]string{previewroute.DeviceName: device, "eth0": {"type": "nic", "ipv4.address": address}}}
+	yard.ProfileDevices["eth0"]["ipv4.address"] = address
+	if err := runtime.ApplyStage(ctx, ports.ReconcileStageNetworkPolicy); err != nil {
+		t.Fatal(err)
+	}
+	saved := host.Stored
+	if len(saved.Policy.Bindings) != 1 || len(saved.Policy.Bindings[0].ApprovedIngress) != 1 {
+		t.Fatalf("saved policy = %+v", saved.Policy)
+	}
+	yard.InstanceFound, yard.InstanceInfo = false, ports.InstanceInfo{Status: "Stopped"}
+	project := ports.TeardownResource{Kind: "project", Name: "subyard-demo", Binding: "project-original"}
+	runtime.RepositoryRoot = testkit.TempDir(t)
+	if err := os.Mkdir(filepath.Join(runtime.RepositoryRoot, "scripts"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(runtime.RepositoryRoot, "scripts", "teardown-physical.sh"), []byte("#!/bin/sh\nexit 0\n"), 0700)
+	runtime.Incus = &resetSharedInventoryFixture{Incus: &testkit.Incus{}, before: []ports.TeardownResource{project}}
+	runtime.TeardownResources, runtime.TeardownArtifacts = []ports.TeardownResource{project}, []ports.TeardownArtifact{}
+	if err := runtime.Teardown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if host.Stored.Content != saved.Content {
+		t.Fatal("the teardown changed the saved policy")
 	}
 }

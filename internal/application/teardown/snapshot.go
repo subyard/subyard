@@ -71,12 +71,12 @@ func checkSnapshot(before, after *uninstall.TeardownSnapshot) error {
 	if appoperation.StateDigest(before.Registered) != appoperation.StateDigest(after.Registered) {
 		return fmt.Errorf("%w: registered teardown peers changed", domain.ErrPlanStale)
 	}
-	approved := make(map[string]string)
+	approved := make(map[string]ports.TeardownResource)
 	for _, resource := range before.Resources {
-		approved[resource.Kind+"/"+resource.Pool+"/"+resource.Name] = resource.Binding
+		approved[resource.Kind+"/"+resource.Pool+"/"+resource.Name] = resource
 	}
 	for _, resource := range after.Resources {
-		if approved[resource.Kind+"/"+resource.Pool+"/"+resource.Name] != resource.Binding {
+		if !approved[resource.Kind+"/"+resource.Pool+"/"+resource.Name].Accepts(resource) {
 			return fmt.Errorf("%w: teardown resource set or binding changed", domain.ErrPlanStale)
 		}
 	}
@@ -332,7 +332,7 @@ func (service *Service) verify(ctx context.Context, loaded config.Loaded, execut
 	for _, original := range execution.Snapshot().Resources {
 		current, exists := remaining[original.Kind+"/"+original.Pool+"/"+original.Name]
 		preserve := execution.KeepData && original.Kind != "instance"
-		if original.Kind == "host-profile" && exists && current.Binding != original.Binding && !slices.Contains(original.Bindings, current.Binding) {
+		if original.Kind == "host-profile" && exists && !original.Accepts(current) {
 			return errors.New("shared host profile changed outside approved device removal")
 		}
 		if (original.Kind == "network" || original.Kind == "pool") && !execution.KeepData && exists && !retainShared {

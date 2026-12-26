@@ -1249,9 +1249,9 @@ func (runtime Runtime) Teardown(ctx context.Context) error {
 		return errors.New("reset producer inventory exceeds physical guard limit")
 	}
 	guarded := runtime.withNetworkStart
-	if bound && !slices.ContainsFunc(current, func(resource ports.TeardownResource) bool { return resource.Kind == "project" }) {
-		// An interrupted teardown already deleted the project. The policy refuses a bound yard
-		// without one, and nothing is left here that could start.
+	if bound && !slices.ContainsFunc(current, func(resource ports.TeardownResource) bool { return resource.Kind == "instance" }) {
+		// An interrupted teardown already deleted the instance. The policy refuses a bound yard
+		// without its project or its approved ingress, and nothing is left here that could start.
 		guarded = func(_ context.Context, finish func() error) error { return finish() }
 	}
 	err = guarded(ctx, func() error {
@@ -1288,7 +1288,7 @@ func (runtime Runtime) Teardown(ctx context.Context) error {
 			return fmt.Errorf("%w: unapproved resource remains after reset teardown", domain.ErrPlanStale)
 		}
 		original := runtime.TeardownResources[index]
-		if resource.Binding != original.Binding && !(resource.Kind == "host-profile" && slices.Contains(original.Bindings, resource.Binding)) {
+		if !original.Accepts(resource) {
 			return fmt.Errorf("%w: retained reset resource changed outside approved removal", domain.ErrPlanStale)
 		}
 		if (resource.Kind == "network" || resource.Kind == "pool" || resource.Kind == "host-profile") && sharedRetained {

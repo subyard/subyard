@@ -20,6 +20,7 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/testkit/interrupt"
 	"github.com/Subyard/Subyard/internal/uninstall"
+	"github.com/Subyard/Subyard/internal/yardnetwork/yardnetworktest"
 )
 
 const cleanupWitness = `{"projects":[{"id":"sample","digest":"original"}]}`
@@ -42,6 +43,11 @@ type cleanupWorld struct {
 	attached bool
 	created  int
 	binds    bool
+	shared   []ports.TeardownResource // bridge, pool and host profile
+}
+
+func (world *cleanupWorld) TeardownSharedInventory(context.Context, string, string) ([]ports.TeardownResource, error) {
+	return world.shared, nil
 }
 
 func (world *cleanupWorld) effect(name string, apply func() error) error {
@@ -379,6 +385,9 @@ func TestHardCleanupRefusesAnotherState(t *testing.T) {
 		{"changed registry", "copy", "operation plan is stale", project("added", domain.ProjectSync)},
 		{"lost backup", "teardown yard", "independent cleanup backup is incomplete or has unexpected consumers", func(_ *testing.T, test hardCleanupCase) { test.world.backup = "" }},
 		{"yard changed after the approval", "teardown yard", "operation plan is stale: teardown resource set or binding changed", second},
+		{"host profile changed after the approval", "teardown yard", "operation plan is stale: teardown resource set or binding changed", func(_ *testing.T, test hardCleanupCase) {
+			test.world.shared = []ports.TeardownResource{{Kind: "host-profile", Name: "default", Binding: "foreign"}}
+		}},
 		{"other replacement yard", "guest restore", "operation plan is stale", func(_ *testing.T, test hardCleanupCase) { test.world.create("foreign") }},
 		{"unknown phase", "teardown yard", "unknown hard cleanup checkpoint", func(t *testing.T, test hardCleanupCase) {
 			loaded, journal := test.journal(t)
@@ -404,6 +413,33 @@ func TestHardCleanupRefusesAnotherState(t *testing.T) {
 			after, _ := os.ReadFile(cleanup.JournalPath(loaded.Context))
 			if o.Code != 1 || !strings.HasSuffix(o.Output, ": "+refusal.want+"\n") || len(test.world.effects) != 0 || (before != nil) != (refusal.cut != "") || !bytes.Equal(before, after) {
 				t.Fatalf("outcome=%+v effects=%v, want %q", o, test.world.effects, refusal.want)
+			}
+		})
+	}
+}
+
+// Between the attempts yard network reconcile may save another policy, and the interrupted
+// attempt itself takes the devices of an unused bridge or pool out of the host's default profile.
+func TestHardCleanupFinishesAfterASharedChange(t *testing.T) {
+	profile := ports.TeardownResource{Kind: "host-profile", Name: "default", Binding: "original", Bindings: []string{"without eth0"}}
+	for name, change := range map[string]func(hardCleanupCase){
+		"saved policy": func(test hardCleanupCase) {
+			test.options.NetworkPolicy.Host.(*yardnetworktest.Host).Stored.ETag = "changed"
+		},
+		"host profile": func(test hardCleanupCase) {
+			test.world.shared = []ports.TeardownResource{{Kind: "host-profile", Name: "default", Binding: "without eth0"}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			test := newHardCleanupCase(t)
+			test.world.shared = []ports.TeardownResource{profile}
+			test.world.fail = "after teardown yard"
+			if o := test.run(&interrupt.Injector{}); o.Code != 1 || !strings.Contains(o.Output, "injected") {
+				t.Fatalf("first attempt: %+v", o)
+			}
+			change(test)
+			if o := test.run(&interrupt.Injector{}); o.Code != 0 || test.world.data != cleanupWitness {
+				t.Fatalf("repeat: %+v data=%q", o, test.world.data)
 			}
 		})
 	}
