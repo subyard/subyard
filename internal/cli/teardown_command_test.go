@@ -6,17 +6,19 @@ import (
 	"testing"
 )
 
-// A capability that the constructor forgets would fail only when a teardown
+// A capability that a constructor forgets would fail only when an operation
 // first needs it.
-func TestTeardownServiceHasEveryCapability(t *testing.T) {
+func TestOperationServicesHaveEveryCapability(t *testing.T) {
 	program := newFixture(t).New(Options{})
-	service := reflect.ValueOf(program.teardown()).Elem()
-	// Nil leaves the native inventory in place.
-	optional := []string{"ObserveProducers"}
-	for index := range service.NumField() {
-		field, name := service.Field(index), service.Type().Field(index).Name
-		if kind := field.Kind(); (kind == reflect.Func || kind == reflect.Interface) && field.IsNil() && !slices.Contains(optional, name) {
-			t.Errorf("teardown service has no %s", name)
+	// Nil leaves the native inventory in place, and says that no lock is held yet.
+	optional := []string{"ObserveProducers", "OwnerLock"}
+	for _, service := range []any{program.teardown(), program.setup(), program.cleanup()} {
+		value := reflect.ValueOf(service).Elem()
+		for index := range value.NumField() {
+			field, name := value.Field(index), value.Type().Field(index).Name
+			if kind := field.Kind(); (kind == reflect.Func || kind == reflect.Interface || kind == reflect.Pointer) && field.IsNil() && !slices.Contains(optional, name) {
+				t.Errorf("%s has no %s", value.Type(), name)
+			}
 		}
 	}
 }

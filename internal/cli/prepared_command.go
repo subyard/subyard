@@ -729,12 +729,16 @@ func (prepared *preparedCommand) prepareInit(ctx context.Context, bootstrap *set
 	if prepared.Loaded.Context.YardName == legacyTestYardName {
 		return errors.New(legacyTestYardWarning)
 	}
-	request, err := parseInitArguments(prepared.Arguments)
-	if err != nil {
-		return err
+	request, parseErr := parseInitArguments(prepared.Arguments)
+	if parseErr != nil {
+		// Only a reconcile may find a cold host without access.
+		request.Mode = setup.Reset
 	}
 	if err := cli.setup().CheckOwner(ctx, prepared.Loaded, request); err != nil {
 		return err
+	}
+	if parseErr != nil {
+		return parseErr
 	}
 	for _, prepare := range []func(*setup.Service, context.Context, setup.IdentityInit) (*setup.Operation, error){
 		(*setup.Service).PrepareIdentityInspection, (*setup.Service).PrepareIdentityRename,
