@@ -13,7 +13,7 @@
           "source": "host",
           "code": "config-git-auth",
           "text": "The configuration Git server rejected authentication.",
-          "next": "Check Git credentials and repository access on the owner host, then retry."
+          "next": "Check Git credentials and repository access on the owner host, or unlock the SSH key in its agent, then retry."
         }
       ]
     }

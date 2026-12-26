@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/config"
@@ -760,7 +761,7 @@ func (cli *CLI) configGitOutputBytesWithEnvironment(
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 	command.WaitDelay = configGitWaitDelay
-	err := runConfigGitCommand(command)
+	err := cli.runConfigGitCommand(command)
 	cli.configGitSSH.record()
 	if err != nil {
 		detail := boundedConfigGitText(strings.TrimSpace(stderr.String()))
@@ -779,7 +780,8 @@ var configGitWaitDelay = 5 * time.Second
 
 // runConfigGitCommand runs command and accepts output pipes that a descendant
 // still held after the WaitDelay; the command itself has already exited.
-func runConfigGitCommand(command *exec.Cmd) error {
+func (cli *CLI) runConfigGitCommand(command *exec.Cmd) error {
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: cli.configGitDetached}
 	if err := command.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return err
 	}

@@ -1,11 +1,17 @@
 package cli
 
 import (
+	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -20,20 +26,42 @@ func fakeRefusedConfigGit(t *testing.T, handler *rpcHandler) {
 	ssh := filepath.Join(directory, "ssh")
 	log := filepath.Join(directory, "prompts")
 	writeConfigCommandFile(t, ssh, "#!/bin/sh\n"+
-		"printf '%s,%s,%s\\n' \"$SSH_ASKPASS_REQUIRE\" \"$GIT_ASKPASS\" \"$GIT_TERMINAL_PROMPT\" >\"$SYNC_PROMPT_LOG\"\n"+
+		"printf '%s,%s,%s,%s\\n' \"$SSH_ASKPASS_REQUIRE\" \"$GIT_ASKPASS\" \"$GIT_TERMINAL_PROMPT\" \"$(cut -d' ' -f6 /proc/$$/stat)\" >\"$SYNC_PROMPT_LOG\"\n"+
 		"printf '%s https://git:example-password@git.invalid/private-config.git\\n' \"$SYNC_GIT_DIAGNOSTIC\" >&2\nexit 255\n", 0o700)
 	handler.cli.env["GIT_SSH_COMMAND"] = ssh
 	handler.cli.env["SYNC_PROMPT_LOG"] = log
 	handler.cli.env["GIT_ASKPASS"], handler.cli.env["SSH_ASKPASS_REQUIRE"] = "asks", "force"
 }
 
+// configGitPromptLog reads the prompt settings and the session in which Git started SSH.
+func configGitPromptLog(t *testing.T, path string) (settings string, session int, err error) {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return "", 0, err
+	}
+	line := strings.TrimSpace(string(content))
+	last := strings.LastIndex(line, ",")
+	session, err = strconv.Atoi(line[last+1:])
+	return line[:max(last, 0)], session, err
+}
+
+func ownSession(t *testing.T) int {
+	t.Helper()
+	session, err := unix.Getsid(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return session
+}
+
 func expectConfigGitPlanRefusal(t *testing.T, handler *rpcHandler, id, class, diagnostic string, args ...string) {
 	t.Helper()
 	handler.cli.env["SYNC_GIT_DIAGNOSTIC"] = diagnostic
 	_, err := receivePlan(t, handler, id, args...)
-	prompts, readErr := os.ReadFile(handler.cli.env["SYNC_PROMPT_LOG"])
-	if readErr != nil || string(prompts) != "never,,0\n" {
-		t.Errorf("RPC Git prompt settings: %q, %v", prompts, readErr)
+	settings, session, readErr := configGitPromptLog(t, handler.cli.env["SYNC_PROMPT_LOG"])
+	if readErr != nil || settings != "never,,0" || session == ownSession(t) {
+		t.Errorf("RPC Git can prompt: %q in session %d, %v", settings, session, readErr)
 	}
 	var fault *rpc.Error
 	if !errors.As(err, &fault) {
@@ -59,7 +87,7 @@ func expectConfigGitPlanRefusal(t *testing.T, handler *rpcHandler, id, class, di
 }
 
 func TestConfigGitPlanFetchRefusals(t *testing.T) {
-	_, handler, checkout, _ := connectedConfigSource(t)
+	fixture, handler, checkout, _ := connectedConfigSource(t)
 	fakeRefusedConfigGit(t, handler)
 	runConfigSyncGit(t, checkout, "remote", "set-url", "origin", refusedGitRemote)
 	home := handler.loaded.Context.Paths.ConfigHome
@@ -87,6 +115,21 @@ func TestConfigGitPlanFetchRefusals(t *testing.T) {
 	t.Run("set", func(t *testing.T) {
 		expectConfigGitPlanRefusal(t, handler, "set", "auth", "Permission denied (publickey).",
 			"set", "GIT_USER_NAME", "Jane", "--scope", "shared", "--git", "--pull")
+	})
+	t.Run("terminal", func(t *testing.T) {
+		environment := slices.Clone(fixture.Environment)
+		for _, name := range []string{"GIT_SSH_COMMAND", "SYNC_PROMPT_LOG", "GIT_ASKPASS", "SSH_ASKPASS_REQUIRE"} {
+			environment = append(environment, name+"="+handler.cli.env[name])
+		}
+		terminal := fixture.New(Options{Arguments: []string{"config", "sync", "pull"}, Environment: environment,
+			Stdout: io.Discard, Stderr: io.Discard})
+		if code := terminal.Run(context.Background()); code == 0 {
+			t.Error("a pull from a refusing Git server succeeded")
+		}
+		settings, session, err := configGitPromptLog(t, handler.cli.env["SYNC_PROMPT_LOG"])
+		if err != nil || settings != "force,asks,0" || session != ownSession(t) {
+			t.Errorf("terminal Git lost its prompts: %q in session %d, %v", settings, session, err)
+		}
 	})
 }
 

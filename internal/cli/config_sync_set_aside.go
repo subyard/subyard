@@ -49,10 +49,10 @@ func (handler *rpcHandler) planRefusal(definition command.Definition, err error)
 			refusal.Next = "Check the owner host's network connection to the Git server, then retry."
 		case "auth":
 			refusal.Text = "The configuration Git server rejected authentication."
-			refusal.Next = "Check Git credentials and repository access on the owner host, then retry."
+			refusal.Next = "Check Git credentials and repository access on the owner host, or unlock the SSH key in its agent, then retry."
 		case "key-locked":
-			refusal.Text = "The SSH key for the configuration Git server is locked."
-			refusal.Next = "Unlock the key in the owner host's SSH agent, then retry."
+			refusal.Text = "The SSH agent refused to use the key for the configuration Git server."
+			refusal.Next = "Unlock or confirm the key in the owner host's SSH agent, then retry."
 		case "host-key":
 			refusal.Text = "The configuration Git server's SSH host key could not be verified."
 			refusal.Next = "Verify the host key with the server administrator and update the owner host's known hosts, then retry."

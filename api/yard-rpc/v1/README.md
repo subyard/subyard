@@ -423,12 +423,12 @@ local name that keeps it, before the ordinary steps of a pull. Nothing is delete
 sent. A changed file list or a moved upstream gives `plan_stale`. After the operation, plan
 the original request again.
 
-Since revision 7, plans for `config sync pull`, `config sync push`, settings edits with
-`--git` (with or without `--pull`) and `config sync connect` report recognized Git server
-failures as host refusals. The codes are `config-git-network` for connectivity,
-`config-git-auth` for authentication, `config-git-key-locked` for a locked SSH key and
-`config-git-host-key` for failed SSH host key verification. Each carries a `next` hint.
-Planning over RPC contacts Git without prompts. Unrecognized failures remain plain errors.
+Since revision 7, plans for `config sync pull`, `config sync push`, `config sync connect`
+and changes with `--git` (settings, profiles) report recognized Git server failures as host
+refusals, each with a `next` hint: `config-git-network`, `config-git-auth`,
+`config-git-key-locked` and `config-git-host-key`. They mean the same as the `fetchFailure`
+values of `host.sync.history`, so `config-git-auth` can also mean a locked key. Planning
+over RPC contacts Git without prompts. Unrecognized failures remain plain errors.
 
 ## Narrow owner queries
 

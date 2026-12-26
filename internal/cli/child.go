@@ -77,6 +77,7 @@ func (cli *CLI) child(role childRole) *CLI {
 	case childQueryFetch:
 		child.env = maps.Clone(cli.env)
 		child.env["SSH_ASKPASS_REQUIRE"], child.env["GIT_ASKPASS"] = "never", ""
+		child.configGitDetached = true
 	case childDesiredView:
 		child.activation = nil
 	}

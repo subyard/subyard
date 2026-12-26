@@ -420,7 +420,7 @@ func (cli *CLI) cloneConfigSourceWithEnvironment(
 	command.Stdout = io.Discard
 	command.Stderr = &diagnostics
 	command.WaitDelay = configGitWaitDelay
-	if err := runConfigGitCommand(command); err != nil {
+	if err := cli.runConfigGitCommand(command); err != nil {
 		message := strings.TrimSpace(diagnostics.String())
 		if len(message) > 4096 {
 			message = message[:4096] + "..."
