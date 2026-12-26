@@ -1027,7 +1027,7 @@ def _prune_missing(report, scan, state, rpc, cleanup_pass, evidence, approved_ta
         if reason or project_id in rootless or not verify_missing(scan, repo["path"]):
             continue
         if approved_targets is not None and _cleanup_target(repo) not in approved_targets[0]:
-            raise RpcError("plan_stale: unapproved Orca cleanup repository")
+            raise RpcError("the Orca project list changed while the command ran; run it again")
         if time.monotonic() >= state.deadline:
             raise RpcError("Orca registration time budget exhausted")
         # Legacy ownership comes from the persisted project/path relation, not
@@ -1151,7 +1151,7 @@ def _prune_missing(report, scan, state, rpc, cleanup_pass, evidence, approved_ta
             continue
         if group is not None:
             if approved_targets is not None and group_id not in approved_targets[1]:
-                raise RpcError("plan_stale: unapproved Orca cleanup group")
+                raise RpcError("the Orca project list changed while the command ran; run it again")
             proof_runtime = rpc.runtime_id
 
             def before_group_remove(runtime_id):
@@ -1267,7 +1267,7 @@ def reconcile(scan, rpc, state_dir, apply=True, deadline=None, host_name="", kno
             approved_targets = None
             if expected_scope:
                 if expected_scope != "conditional" and expected_scope != catalog_digest:
-                    raise RpcError("plan_stale: Orca verified project-root scope changed")
+                    raise RpcError("the Orca project list changed while the command ran; run it again")
                 approved_targets = (cleanup_repos, cleanup_groups)
             if apply:
                 for project in scan.projects:

@@ -174,7 +174,7 @@ _yard() {
           case "$sync_action" in
             connect) COMPREPLY=( $(compgen -W "--host-id --checkout --init --apply --yes --help" -- "$cur") ) ;;
             status) COMPREPLY=( $(compgen -W "--offline --help" -- "$cur") ) ;;
-            pull) COMPREPLY=( $(compgen -W "--apply --yes --help" -- "$cur") ) ;;
+            pull) COMPREPLY=( $(compgen -W "--set-aside --apply --yes --help" -- "$cur") ) ;;
             push) COMPREPLY=( $(compgen -W "-m --message --apply --yes --help" -- "$cur") ) ;;
             path|help) COMPREPLY=() ;;
             *) COMPREPLY=( $(compgen -W "--check --adopt --apply --yes --help" -- "$cur") ) ;;

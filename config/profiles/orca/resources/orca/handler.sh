@@ -1763,12 +1763,12 @@ orca_native_guard() {
   [ -n "${SUBYARD_RESOURCE_STEPS:-}" ] || return 0
   local fresh
   fresh="$("emit_${1}_assessment" "${@:2}")"
-  [ "$(jq -r .binding <<<"$fresh")" = "${SUBYARD_RESOURCE_BINDING:-}" ] || die 'plan_stale: Orca native desired scope changed'
+  [ "$(jq -r .binding <<<"$fresh")" = "${SUBYARD_RESOURCE_BINDING:-}" ] || die 'Orca settings or files changed while the command ran; run it again'
   jq -en --argjson approved "$SUBYARD_RESOURCE_STEPS" --argjson current "$(jq -c .steps <<<"$fresh")" '
     ($approved|length) == ($current|length) and all(range(0; $approved|length); . as $i |
     $approved[$i] as $a | $current[$i] as $c | $a.id == $c.id and $a.target == $c.target and $a.desired == $c.desired and
     (($c.decision == "skip") or ($a.decision == "conditional") or ($a.decision == "apply" and $a.observed == $c.observed)))' >/dev/null \
-    || die 'plan_stale: Orca native captured observation changed'
+    || die 'Orca or its project list changed while the command ran; run it again'
   SUBYARD_RESOURCE_STEPS="$(jq -c .steps <<<"$fresh")"
 }
 
@@ -2302,14 +2302,14 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
         if [ -n "${SUBYARD_RESOURCE_STEPS:-}" ]; then
           fresh="$(emit_down_assessment)"
           [ "$(jq -r .binding <<<"$fresh")" = "${SUBYARD_RESOURCE_BINDING:-}" ] \
-            || die "plan_stale: Orca down target binding changed"
+            || die "Orca settings or files changed while the command ran; run it again"
           jq -en --argjson approved "$SUBYARD_RESOURCE_STEPS" --argjson current "$(jq -c .steps <<<"$fresh")" '
             ($approved|length) == ($current|length) and
             all(range(0; $approved|length); . as $i |
               $approved[$i] as $a | $current[$i] as $c |
               $a.id == $c.id and $a.target == $c.target and $a.desired == $c.desired and
               (($c.decision == "skip") or ($a.decision == "conditional") or ($a.decision == "apply" and $a.observed == $c.observed)))' >/dev/null \
-            || die "plan_stale: Orca down native scope changed"
+            || die "Orca or its project list changed while the command ran; run it again"
         fi
         cmd_down
         ;;
