@@ -37,6 +37,21 @@ type Ingress struct {
 	Port     int
 }
 
+// RootWork is what publishing the ingress uses root for.
+func (ingress *Ingress) RootWork() []string {
+	if ingress == nil || !ingress.Up {
+		return nil
+	}
+	var whys []string
+	if ingress.Preview.Protocol == "udp" {
+		whys = append(whys, "clear stale UDP connections")
+	}
+	if ingress.Preview.After.StartsWeightedVM() {
+		whys = append(whys, "apply the VM CPU weight")
+	}
+	return whys
+}
+
 // OwnsIngress reports whether the verb publishes or closes owned public ingress.
 func OwnsIngress(definition resource.Definition, verb string) bool {
 	return definition.Proxy != nil && definition.Proxy.IsOwnerIPv4Ingress() &&

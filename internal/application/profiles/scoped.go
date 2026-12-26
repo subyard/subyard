@@ -44,6 +44,16 @@ type runtimeObserver interface {
 	ProfileServiceObservation(context.Context, string) (ports.ReconcileStageObservation, error)
 }
 
+// ServiceRoot is what applying, or removing, a profile service needs root for.
+func ServiceRoot(ctx context.Context, runtime Runtime, name string, remove bool) string {
+	if runtime, ok := runtime.(interface {
+		ProfileServiceRoot(context.Context, string, bool) string
+	}); ok {
+		return runtime.ProfileServiceRoot(ctx, name, remove)
+	}
+	return ""
+}
+
 // Status is the state of one profile in a yard.
 type Status struct {
 	Yard       string `json:"yard"`
@@ -173,8 +183,8 @@ type Change struct {
 	SetupBinding string
 	// Keys initializes the credential ledger; nil when the setup does not need it.
 	Keys *application.Reconciler
-	// AuthorizeRoot asks for the root that the pending work needs.
-	AuthorizeRoot func(ctx context.Context, output io.Writer, keys, runtime bool) error
+	// AuthorizeRoot asks for root before the work that whys names; an empty text needs none.
+	AuthorizeRoot func(ctx context.Context, output io.Writer, whys ...string) error
 	// Runtime applies the owner hook; nil when the change does not reach it.
 	Runtime Runtime
 
@@ -426,7 +436,7 @@ func (change *Change) Apply(ctx context.Context, output io.Writer, operationID s
 	if err := change.check(ctx); err != nil {
 		return err
 	}
-	if err := change.AuthorizeRoot(ctx, output, change.keysPlan.Pending() != 0, !change.converged); err != nil {
+	if err := change.AuthorizeRoot(ctx, output, change.rootWork(ctx)...); err != nil {
 		return err
 	}
 	if change.Setup != nil {
@@ -470,6 +480,22 @@ func (change *Change) Apply(ctx context.Context, output io.Writer, operationID s
 		}
 	}
 	return change.checkCandidate()
+}
+
+// rootWork is what the pending steps need root for.
+func (change *Change) rootWork(ctx context.Context) []string {
+	var whys []string
+	if change.keysPlan.Pending() != 0 {
+		if runner, ok := change.Keys.Runner.(interface {
+			StageRoot(context.Context, ports.ReconcileStageID) string
+		}); ok {
+			whys = append(whys, runner.StageRoot(ctx, ports.ReconcileStageKeys))
+		}
+	}
+	if !change.converged {
+		whys = append(whys, ServiceRoot(ctx, change.Runtime, change.Definition.Name, change.Verb == "disable"))
+	}
+	return whys
 }
 
 func (change *Change) applyRuntime(ctx context.Context) error {

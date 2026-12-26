@@ -211,23 +211,14 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 		return err
 	}
 	change.SetupBinding = (&initExecution{profileSetup: setups}).stateBinding()
-	var keys ports.ReconcileStageRunner
 	if setups != nil {
 		change.Setup = scopedProfileSetup{setups}
 		if setups.items[0].key != nil && prepared.input == nil {
-			keys = cli.initPlatform(change.Edit.Loaded, nil)
-			change.Keys = &application.Reconciler{Runner: keys, Reporter: initReporter{output: cli.options.Stderr},
+			change.Keys = &application.Reconciler{Runner: cli.initPlatform(change.Edit.Loaded, nil), Reporter: initReporter{output: cli.options.Stderr},
 				Stages: []application.ReconcileStage{{ID: ports.ReconcileStageKeys, Label: "Initialize the encrypted credential ledger and sync timer"}}}
 		}
 	}
-	change.AuthorizeRoot = func(ctx context.Context, output io.Writer, keysPending, runtimePending bool) error {
-		var whys []string
-		if platform, ok := keys.(rootStager); ok && keysPending {
-			whys = append(whys, platform.StageRoot(ctx, ports.ReconcileStageKeys))
-		}
-		if runtimePending {
-			whys = append(whys, profileServiceRoot(ctx, change.Runtime, request.ID, request.Verb == "disable"))
-		}
+	change.AuthorizeRoot = func(ctx context.Context, output io.Writer, whys ...string) error {
 		return cli.askBeforeHostWork(ctx, output, "profile "+request.Verb+" "+request.ID, whys...)
 	}
 	if err := change.Plan(ctx); err != nil {

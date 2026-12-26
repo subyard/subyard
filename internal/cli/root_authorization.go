@@ -149,16 +149,6 @@ func rootStepsFor(whys []string) []rootStep {
 	return steps
 }
 
-// profileServiceRoot is what applying, or removing, a profile service needs root for.
-func profileServiceRoot(ctx context.Context, runtime profiles.Runtime, name string, remove bool) string {
-	if runtime, ok := runtime.(interface {
-		ProfileServiceRoot(context.Context, string, bool) string
-	}); ok {
-		return runtime.ProfileServiceRoot(ctx, name, remove)
-	}
-	return ""
-}
-
 // authorizeRootSteps asks for root when there are steps that use it.
 func (cli *CLI) authorizeRootSteps(ctx context.Context, diagnostics io.Writer, operation string, steps []rootStep) error {
 	if len(steps) == 0 {
@@ -257,15 +247,12 @@ func (cli *CLI) provisionPlanRootSteps(ctx context.Context, loaded config.Loaded
 
 // ingressRootSteps is what publishing the ingress uses root for.
 func (cli *CLI) ingressRootSteps(ingress *resources.Ingress) []rootStep {
-	if ingress == nil || !ingress.Up || cli.options.NetworkPolicy != nil {
+	if cli.options.NetworkPolicy != nil {
 		return nil
 	}
 	var steps []rootStep
-	if ingress.Preview.Protocol == "udp" {
-		steps = append(steps, rootStep{id: "owner.ingress", why: "clear stale UDP connections"})
-	}
-	if ingress.Preview.After.StartsWeightedVM() {
-		steps = append(steps, rootStep{id: "owner.ingress", why: "apply the VM CPU weight"})
+	for _, why := range ingress.RootWork() {
+		steps = append(steps, rootStep{id: "owner.ingress", why: why})
 	}
 	return steps
 }
