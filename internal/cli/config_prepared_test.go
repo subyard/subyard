@@ -349,6 +349,60 @@ func TestConfigExactScalarRejectsChangedDependencyBeforeWrite(t *testing.T) {
 	}
 }
 
+// Several inputs change while the operator decides: the first broken check is
+// the one reported, and nothing is written.
+func TestConfigAuthoringOrdersRefusalsAfterConfirmation(t *testing.T) {
+	const transaction, dependency, target = "transaction", "dependency", "target"
+	for _, test := range []struct {
+		changes []string
+		want    string
+	}{
+		{[]string{transaction, dependency, target}, "interrupted"},
+		{[]string{dependency, target}, "configuration dependencies changed after confirmation"},
+		{[]string{target}, "persistent configuration changed after confirmation"},
+	} {
+		for _, action := range []string{"set", "import"} {
+			t.Run(action+" "+strings.Join(test.changes, "+"), func(t *testing.T) {
+				fixture := newFixture(t, withCheckoutConfig())
+				paths := map[string]string{
+					transaction: filepath.Join(fixture.ConfigHome, ".sync/transaction.json"),
+					dependency:  filepath.Join(fixture.ConfigHome, "overrides/shared/config.env"),
+					target:      filepath.Join(fixture.ConfigHome, "config.env"),
+				}
+				contents := map[string]string{transaction: "{}\n", dependency: "E2E_VM_SLOT_COUNT=3\n", target: "SSH_PORT=2400\n"}
+				arguments := []string{"config", "set", "SSH_PORT", "2390", "--scope", "host"}
+				if action == "import" {
+					paths[target] = filepath.Join(fixture.ConfigHome, "overrides/host/agents/codex/config.toml")
+					contents[target] = "model = \"concurrent\"\n"
+					writeConfigCommandFile(t, paths[target], "model = \"before\"\n")
+					source := filepath.Join(testkit.TempDir(t), "config.toml")
+					writeConfigCommandFile(t, source, "model = \"approved\"\n")
+					arguments = []string{"config", "import", "AGENT_codex_CONFIG", source, "--scope", "host"}
+				}
+				writeConfigCommandFile(t, paths[dependency], "E2E_VM_SLOT_COUNT=2\n")
+				before, _ := os.ReadFile(paths[target])
+				prompt := &callbackPrompt{callback: func() {
+					for _, change := range test.changes {
+						writeConfigCommandFile(t, paths[change], contents[change])
+					}
+				}}
+				var stderr strings.Builder
+				program := fixture.New(Options{Arguments: arguments, Prompt: prompt, Stdout: io.Discard, Stderr: &stderr})
+				if code := program.Run(context.Background()); code != 1 || !strings.Contains(stderr.String(), test.want) || len(prompt.requests) != 1 {
+					t.Errorf("code=%d prompts=%d stderr=%s", code, len(prompt.requests), &stderr)
+				}
+				want := string(before)
+				if slices.Contains(test.changes, target) {
+					want = contents[target]
+				}
+				if content, _ := os.ReadFile(paths[target]); string(content) != want {
+					t.Errorf("the refused change wrote %q", content)
+				}
+			})
+		}
+	}
+}
+
 func TestConfigExactSharedScalarValidatesRegisteredNeighbor(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig())
 	root, configHome, environment := fixture.Root, fixture.ConfigHome, fixture.Environment

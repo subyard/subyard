@@ -99,6 +99,11 @@ func TestConfigDesiredFingerprintIgnoresReleaseRootAlias(t *testing.T) {
 			first.DesiredFingerprint, second.DesiredFingerprint)
 	}
 
+	// Another release compares these values with the ones it stored.
+	if first.DesiredFingerprint != "f1e90dc1a02507c4382726ae5d7b24273493649f951b2f77f066e61dc0cc7c31" || first.MaterializedFingerprint != "222667f43f9523fc629245ed567d43490d97c8c68ac48af5bae6433827d01900" {
+		t.Errorf("fingerprints %s and %s", first.DesiredFingerprint, first.MaterializedFingerprint)
+	}
+
 	writeConfigCommandFile(t, aliasTwo, "model = \"changed\"\n")
 	changed, err := program.assessConfigTarget(context.Background(), targetFor(aliasTwo), true)
 	if err != nil {
@@ -2339,6 +2344,97 @@ func TestConfigSourceConnectDeclineLeavesNoCheckoutOrRegistration(t *testing.T) 
 	content, err := os.ReadFile(filepath.Join(configHome, "config.env"))
 	if err != nil || len(content) != 0 {
 		t.Fatalf("declined connect changed live config: %q %v", content, err)
+	}
+}
+
+// Facts that change while the operator decides are refused in this order, and
+// a refused connect registers and applies nothing.
+func TestConfigSourceConnectOrdersRefusalsAfterConfirmation(t *testing.T) {
+	const registration, checkout, settings = "registration", "checkout", "settings"
+	for _, test := range []struct {
+		cloned  bool
+		changes []string
+		want    string
+	}{
+		{false, []string{registration, checkout, settings}, "configuration source registration changed after preview"},
+		{false, []string{checkout, settings}, "configuration checkout appeared after preview"},
+		{false, []string{settings}, ".sync/settings/config.env changed after preview"},
+		{true, []string{registration, checkout, settings}, "configuration source registration changed after preview"},
+		{true, []string{checkout, settings}, "configuration checkout changed after preview"},
+		{true, []string{settings}, ".sync/settings/config.env changed after preview"},
+	} {
+		t.Run(fmt.Sprintf("cloned=%t %s", test.cloned, strings.Join(test.changes, "+")), func(t *testing.T) {
+			fixture := newFixture(t, withCheckoutConfig())
+			source := configSourceGitRepository(t, "owner-a", "DEV_UID=2293\n")
+			target := filepath.Join(fixture.Home, "source-checkout")
+			if test.cloned {
+				runConfigSyncGit(t, fixture.Home, "clone", "-q", source, target)
+				if err := hardenClonedConfigSource(target); err != nil {
+					t.Fatal(err)
+				}
+			}
+			change := map[string]func(){
+				registration: func() {
+					if err := configsync.RegisterSourceOrigin(fixture.ConfigHome, filepath.Join(fixture.Home, "other"), source); err != nil {
+						t.Fatal(err)
+					}
+				},
+				checkout: func() { writeConfigCommandFile(t, filepath.Join(target, "late.txt"), "late\n") },
+				settings: func() {
+					writeConfigCommandFile(t, filepath.Join(fixture.ConfigHome, config.GitSettingsRelativePath, "config.env"), "DEV_UID=2600\n")
+				},
+			}
+			prompt := &callbackPrompt{callback: func() {
+				for _, name := range test.changes {
+					change[name]()
+				}
+			}}
+			var stderr strings.Builder
+			program := fixture.New(Options{Arguments: []string{"config", "sync", "connect", source, "--host-id", "owner-a", "--checkout", target},
+				Prompt: prompt, Stdout: io.Discard, Stderr: &stderr})
+			if code := program.Run(context.Background()); code != 1 || !strings.Contains(stderr.String(), test.want) ||
+				!strings.Contains(stderr.String(), domain.ErrPlanStale.Error()) || len(prompt.requests) != 1 {
+				t.Errorf("code=%d prompts=%d stderr=%s", code, len(prompt.requests), &stderr)
+			}
+			record, registered, err := configsync.ReadSourceRecord(fixture.ConfigHome)
+			if err != nil || registered != slices.Contains(test.changes, registration) || record.Checkout == target {
+				t.Errorf("registration after the refusal: %#v %t %v", record, registered, err)
+			}
+			if _, err := os.Lstat(filepath.Join(target, ".git")); (err == nil) != test.cloned {
+				t.Errorf("checkout after the refusal: %v", err)
+			}
+			if _, err := os.Lstat(configsync.HostIDPath(fixture.ConfigHome)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the refused connect saved the host ID: %v", err)
+			}
+			if stages, err := filepath.Glob(filepath.Join(fixture.Home, sourceStagePrefix+"*")); err != nil || len(stages) != 0 {
+				t.Errorf("stages left: %v %v", stages, err)
+			}
+		})
+	}
+}
+
+// The first push is the last effect: when it fails, the source is already
+// registered and applied.
+func TestConfigSourceConnectPushesTheInitialCommitLast(t *testing.T) {
+	fixture := newFixture(t, withCheckoutConfig())
+	f := configGitAuthoringFixture{t: t, fixture: fixture, environment: append(fixture.Environment,
+		"GIT_AUTHOR_NAME=Subyard Test", "GIT_AUTHOR_EMAIL=test@invalid", "GIT_COMMITTER_NAME=Subyard Test", "GIT_COMMITTER_EMAIL=test@invalid")}
+	remote := filepath.Join(testkit.TempDir(t), "empty.git")
+	runConfigSyncGit(t, filepath.Dir(remote), "init", "--bare", "-q", remote)
+	hook := filepath.Join(remote, "hooks", "pre-receive")
+	testkit.WriteFile(t, hook, []byte("#!/bin/sh\nexit 1\n"), 0o700)
+	f.run(1, "config", "sync", "connect", remote, "--host-id", "owner-a", "--init", "--yes")
+	if !strings.Contains(f.stderr.String(), "checkout remains registered and ahead for a safe retry") {
+		t.Errorf("failed initial push: %s", &f.stderr)
+	}
+	if _, registered, err := configsync.ReadSourceRecord(fixture.ConfigHome); err != nil || !registered {
+		t.Errorf("registration: %t %v", registered, err)
+	}
+	if id, err := os.ReadFile(configsync.HostIDPath(fixture.ConfigHome)); err != nil || string(id) != "owner-a\n" {
+		t.Errorf("host ID: %q %v", id, err)
+	}
+	if refs := configSourceGitOutput(t, remote, "for-each-ref"); refs != "" {
+		t.Errorf("the refused push left %q", refs)
 	}
 }
 
