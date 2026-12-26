@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"maps"
 	"strings"
 )
@@ -41,7 +42,7 @@ const (
 	// childServiceReader reads a prepared service operation's context from the
 	// original command inputs, keeping only the operation ID.
 	childServiceReader
-	// childQueryFetch contacts a Git remote for a query, which must never open
+	// childQueryFetch contacts a Git remote during a query or plan, which must never open
 	// a prompt: neither SSH nor Git may ask for a passphrase or a password.
 	childQueryFetch
 )
@@ -80,4 +81,13 @@ func (cli *CLI) child(role childRole) *CLI {
 		child.activation = nil
 	}
 	return &child
+}
+
+type rpcPlanContextKey struct{}
+
+func (cli *CLI) configGitForPlan(ctx context.Context) *CLI {
+	if ctx.Value(rpcPlanContextKey{}) == true {
+		return cli.child(childQueryFetch)
+	}
+	return cli
 }

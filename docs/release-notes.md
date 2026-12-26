@@ -269,6 +269,8 @@
 - `host.sync.history` lists the commits that a push would send, that a pull would bring or that the
   configuration repository already has, with the settings each one changes. `host.sync.status` names
   the changed files that block a sync.
+- Desktop clients can distinguish connectivity, authentication, locked SSH keys and unverified SSH
+  host keys when planning configuration sync or a Git-backed settings edit over Yard RPC.
 - `yard config set --git --pull` and `config unset --git --pull` save a setting when other hosts have
   published changes: one plan shows the commits and settings that you receive and then your change.
   Without `--pull`, the change is still refused until you run `yard config sync pull`.

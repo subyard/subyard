@@ -26,6 +26,21 @@ const configGitCandidatePrefix = ".subyard-config-git-candidate-"
 
 var errConfigGitFetch = errors.New("fetch isolated Git candidate")
 
+type configGitRefusal struct {
+	error
+	class string
+}
+
+func (refusal configGitRefusal) Unwrap() error { return refusal.error }
+
+func classifyConfigGitRefusal(err error) error {
+	class := configsync.FetchFailure(err.Error())
+	if class == "other" {
+		return err
+	}
+	return configGitRefusal{error: err, class: class}
+}
+
 type configGitState struct {
 	Checkout       string
 	Head           string
@@ -93,11 +108,11 @@ func (cli *CLI) prepareConfigGitCandidate(
 		candidate.cleanup()
 		return nil, fmt.Errorf("configure isolated Git candidate remote: %w", err)
 	}
-	if err := cli.configGitRun(
+	if err := cli.configGitForPlan(ctx).configGitRun(
 		ctx, candidate.checkout, "fetch", "--quiet", "--prune", "--", "origin",
 	); err != nil {
 		candidate.cleanup()
-		return nil, fmt.Errorf("%w: %w", errConfigGitFetch, err)
+		return nil, classifyConfigGitRefusal(fmt.Errorf("%w: %w", errConfigGitFetch, err))
 	}
 	head, err := cli.configGitOutput(
 		ctx, candidate.checkout, "rev-parse", "--verify", "HEAD",

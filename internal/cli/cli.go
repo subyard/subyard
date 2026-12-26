@@ -2911,7 +2911,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		} else if params.Export != nil {
 			prepared, err = operationCLI.prepareOwnerProjectExport(ctx, handler.loaded, *params.Export)
 		} else {
-			prepared, err = operationCLI.prepareCommand(ctx, prepareCommandRequest{
+			prepared, err = operationCLI.prepareCommand(context.WithValue(ctx, rpcPlanContextKey{}, true), prepareCommandRequest{
 				Loaded: operationLoaded, Definition: definition, Arguments: params.Arguments,
 				ExplicitYard: true, ReadOnly: params.Exact, Bootstrap: bootstrap, StatePrivilege: true, Input: handler.input,
 			})

@@ -388,7 +388,7 @@ func (cli *CLI) cloneConfigSource(
 	origin string,
 	destination string,
 ) error {
-	return cli.cloneConfigSourceWithEnvironment(ctx, origin, destination, nil)
+	return cli.configGitForPlan(ctx).cloneConfigSourceWithEnvironment(ctx, origin, destination, nil)
 }
 
 func (cli *CLI) cloneRegisteredConfigSource(
@@ -424,10 +424,10 @@ func (cli *CLI) cloneConfigSourceWithEnvironment(
 		if message == "" {
 			message = err.Error()
 		}
-		return fmt.Errorf(
+		return classifyConfigGitRefusal(fmt.Errorf(
 			"Git clone failed; configure Git authentication on this owner host: %s",
 			message,
-		)
+		))
 	}
 	if err := hardenClonedConfigSource(destination); err != nil {
 		return fmt.Errorf("protect cloned configuration source: %w", err)
