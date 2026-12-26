@@ -146,6 +146,10 @@
   command that changes something, such as `yard emu revoke`. `yard emu status` and agents inside a yard
   are not affected. Ctrl-C stops the wait.
 
+### Telemetry of emulator and test-VM leases
+
+- On a busy machine, telemetry no longer loses which agent run used an emulator or test-VM lease.
+
 ### Herdr, Orca and Android commands for a remote yard
 
 - `yard -Y YARD emu down` and `emu revoke` for a yard on another host now work. Before, they stopped

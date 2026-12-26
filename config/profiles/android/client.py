@@ -32,6 +32,8 @@ SHARE_PREFLIGHT_TIMEOUT = 10
 SDK_INSTALL_TIMEOUT = 1800
 # A restart of the pool service takes seconds; a pool that stays away longer is broken.
 RESTART_GRACE = 60
+# Only a stuck telemetry helper reaches this guard; a slow one is awaited.
+TELEMETRY_GUARD = 10
 POOL_CONFIG = '/etc/subyard-android.json'
 SHARE_MAX_SIZE = 1024
 
@@ -467,7 +469,10 @@ def attribution(args):
 
 
 def telemetry_correlation(owner, allocation=None, token=None):
-    """An optional local observer; no telemetry field changes the native request."""
+    """An optional local observer; no telemetry field changes the native request.
+
+    The helper's exit means that it stored the registration or recorded why not.
+    """
     if not os.environ.get('SUBYARD_AGENT_RUN_ID') or not os.environ.get('SUBYARD_TELEMETRY_DATA_DIR'):
         return
     helper = Path('/usr/local/lib/subyard-telemetry/broker-correlation.py')
@@ -488,8 +493,13 @@ def telemetry_correlation(owner, allocation=None, token=None):
                 else:
                     return  # A transport requiring a new capability is explicitly unsupported.
             body.update(slot_id=allocation['slot_id'], resource_generation=allocation['generation'], transport=route)
-        subprocess.run([sys.executable, '-B', str(helper)], input=json.dumps(body).encode(), timeout=0.5,
+        subprocess.run([sys.executable, '-B', str(helper)], input=json.dumps(body).encode(), timeout=TELEMETRY_GUARD,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except subprocess.TimeoutExpired:
+        if allocation:  # Only the held registration links the lease.
+            with contextlib.suppress(OSError):
+                print('The emulator lease works, but telemetry did not answer and will not link it to this agent run',
+                      file=sys.stderr)
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
 
@@ -508,10 +518,10 @@ def requester_identity(pid):
 def acquire(args, token, requester_alive=lambda: True):
     request = {key: value for key in ('device', 'api', 'variant', 'abi')
                if (value := getattr(args, key, None)) is not None}
-    deadline = time.monotonic() + args.wait
-    unreachable = None
     owner = attribution(args)
     telemetry_correlation(owner)
+    deadline = time.monotonic() + args.wait
+    unreachable = None
     while True:
         if not requester_alive():
             raise Error('owner', 'requesting session ended')
