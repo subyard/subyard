@@ -39,16 +39,6 @@ func (startup *Startup) StepsComplete() bool {
 	return startup == nil || startup.assessment.Schema == resource.PrepareAssessmentSchemaV2
 }
 
-// Activation is the approved bring-up of a startup resource in its running yard.
-type Activation struct {
-	Loaded             config.Loaded
-	Definition         resource.Definition
-	Local              string
-	Ingress            *Ingress
-	Intent             *StartupIntent
-	Approved, Prepared resource.PrepareResult
-}
-
 // PrepareStartup plans the activation that follows a start of the yard; nil
 // without a pending one.
 func (service *Service) PrepareStartup(ctx context.Context, loaded config.Loaded) (*Startup, error) {
@@ -182,8 +172,21 @@ func (startup *Startup) Apply(ctx context.Context, service *Service, operationID
 	if ingress == nil || !sameStartupIngressEffects(startup.ingress.Preview, ingress.Preview) {
 		return fmt.Errorf("%w: startup ingress effects changed after yard start", domain.ErrPlanStale)
 	}
-	result, err := service.Activate(ctx, Activation{Loaded: startup.loaded, Definition: startup.definition, Local: local,
-		Ingress: ingress, Intent: startup.intent, Approved: startup.assessment, Prepared: prepared}, operationID)
+	operation := &Operation{Action: Action{Loaded: startup.loaded, Definition: startup.definition, Local: local, Effect: assessment.Effect},
+		Service: func() *Service { return service }, Verb: startup.definition.BringUp, Arguments: []string{startup.definition.BringUp},
+		Native: prepared, Ingress: ingress, Intent: startup.intent}
+	// The start owns the enclosing yard lock and its conditional steps; only the
+	// native postcondition is verified here.
+	if approved := startup.assessment; approved.Schema == resource.PrepareAssessmentSchemaV2 {
+		if prepared.Schema != approved.Schema || assessment.Action != approved.Assessment.Action || prepared.Binding != approved.Binding {
+			return fmt.Errorf("%w: native startup resource action or target binding changed", domain.ErrPlanStale)
+		}
+		if err := domain.CheckOperationSteps(approved.Steps, prepared.Steps); err != nil {
+			return err
+		}
+		operation.verify, operation.skipHandler = &approved, !assessment.Changed
+	}
+	result, _, err := operation.Run(ctx, domain.AdapterRequest{Schema: 1, OperationID: operationID, Adapter: "resource", Action: local}, nil)
 	if err != nil {
 		return err
 	}
@@ -252,7 +255,6 @@ type StartupRun struct {
 	// Scope is the captured StartupScope, and Startup nil without an activation.
 	Scope   string
 	Startup *Startup
-	Hold    func(context.Context, config.Loaded) (func(), error)
 }
 
 // CheckScope refuses startup resources other than the captured ones.
@@ -268,7 +270,9 @@ func (run StartupRun) CheckScope(ctx context.Context) error {
 func (run StartupRun) Pending() bool { return run.Startup != nil }
 
 // Lock holds the yard's integrations.
-func (run StartupRun) Lock(ctx context.Context) (func(), error) { return run.Hold(ctx, run.Loaded) }
+func (run StartupRun) Lock(ctx context.Context) (func(), error) {
+	return run.Service().Hold(ctx, run.Loaded)
+}
 
 // Refresh rechecks the captured activation.
 func (run StartupRun) Refresh(ctx context.Context) error {

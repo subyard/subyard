@@ -85,10 +85,10 @@ func TestResourceStartupCommitFailureRollsBackPublishedIngress(t *testing.T) {
 	failure := errors.New("startup metadata write failed")
 	writer := &failingStartupWriter{Incus: &testkit.Incus{Instances: map[string]ports.InstanceInfo{instance.Project + "/" + instance.Name: instance}}, failure: failure}
 	program.options.Incus = writer
-	runner := &resourceApplyRunner{cli: program, loaded: loaded, definition: definition, verb: definition.BringUp, localAction: definition.BringUp,
-		effect: domain.ActionMutation, arguments: []string{definition.BringUp},
-		ingress:       &resources.Ingress{Network: service, Yards: yards, Preview: preview, Contract: contract, Up: true, Address: "10.20.30.40", Port: 42000},
-		startupIntent: &resources.StartupIntent{Loaded: loaded, Definition: definition, Before: resources.StartupPending, After: resources.StartupEnabled}}
+	runner := &resources.Operation{Action: resources.Action{Loaded: loaded, Definition: definition, Local: definition.BringUp, Effect: domain.ActionMutation},
+		Service: program.resourceService, Verb: definition.BringUp, Arguments: []string{definition.BringUp},
+		Ingress: &resources.Ingress{Network: service, Yards: yards, Preview: preview, Contract: contract, Up: true, Address: "10.20.30.40", Port: 42000},
+		Intent:  &resources.StartupIntent{Loaded: loaded, Definition: definition, Before: resources.StartupPending, After: resources.StartupEnabled}}
 	result, _, err := runner.Run(context.Background(), domain.AdapterRequest{Schema: 1, OperationID: "startup-rollback", Adapter: "resource", Action: definition.BringUp}, nil)
 	if !errors.Is(err, failure) || result.Status != "error" || writer.writes != 1 {
 		t.Fatalf("result=%+v err=%v writes=%d", result, err, writer.writes)

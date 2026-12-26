@@ -942,7 +942,7 @@ func (prepared *preparedCommand) prepareLifecycle(ctx context.Context, _ *initBo
 		var activation lifecycle.Startup
 		if execution.Action == "start" {
 			activation = resources.StartupRun{Service: func() *resources.Service { return prepared.CLI.resourceService() },
-				Loaded: prepared.Loaded, Scope: startupScope, Startup: startup, Hold: lockIntegrationYard}
+				Loaded: prepared.Loaded, Scope: startupScope, Startup: startup}
 		}
 		return prepared.CLI.yardLifecycle(prepared.Loaded).Execute(ctx, execution, activation,
 			prepared.CLI.lifecycleRun(execution.Action, orchestrator, prepared.Plan, diagnostics))

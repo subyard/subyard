@@ -75,6 +75,28 @@ func (cli *CLI) prepareResourceBootstrap(ctx context.Context, loaded config.Load
 	return bootstrap, nil
 }
 
+// boundBootstrap is a bootstrap with the call state it runs with.
+type boundBootstrap struct {
+	*profileBootstrap
+	cli *CLI
+}
+
+// bindBootstrap returns nil without a bootstrap.
+func (cli *CLI) bindBootstrap(bootstrap *profileBootstrap) resources.Bootstrap {
+	if bootstrap == nil {
+		return nil
+	}
+	return boundBootstrap{bootstrap, cli}
+}
+
+func (bound boundBootstrap) Augment(assessment domain.ActionAssessment) domain.ActionAssessment {
+	return bound.augment(assessment)
+}
+func (bound boundBootstrap) Steps() []domain.OperationStep     { return bound.operationSteps() }
+func (bound boundBootstrap) StateBinding() string              { return bound.stateBinding() }
+func (bound boundBootstrap) Refresh(ctx context.Context) error { return bound.refresh(ctx, bound.cli) }
+func (bound boundBootstrap) Apply(ctx context.Context) error   { return bound.apply(ctx, bound.cli) }
+
 // Shared activation path for explicit provision and resource bring-up. A new
 // profile is recorded in the local settings of scope.
 func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loaded, profile, command string, resourceDefinition *resource.Definition, scope config.SettingScope) (*profileBootstrap, error) {

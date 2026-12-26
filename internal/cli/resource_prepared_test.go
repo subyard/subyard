@@ -14,6 +14,7 @@ import (
 	"time"
 
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -204,8 +205,8 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 				if scenario == "session-prepare" {
 					_, err = program.resourceService().PrepareMode(context.Background(), loaded, definition, []string{"view"}, "prepare", nil)
 				} else {
-					runner := &resourceApplyRunner{cli: program, loaded: loaded, definition: definition,
-						arguments: []string{"view"}, localAction: "view", effect: domain.ActionSession}
+					runner := &resources.Operation{Action: resources.Action{Loaded: loaded, Definition: definition, Local: "view", Effect: domain.ActionSession},
+						Service: program.resourceService, Arguments: []string{"view"}}
 					_, _, err = runner.Run(context.Background(), domain.AdapterRequest{Adapter: "resource", Action: "view"}, nil)
 				}
 				if err != nil {

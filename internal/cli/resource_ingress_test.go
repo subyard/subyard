@@ -61,9 +61,8 @@ func TestResourceIngressRollbackVerifiesSuccessfulHandlerClosedRoute(t *testing.
 		t.Fatalf("expected unchanged network policy with published route: changed=%v err=%v", preview.Before.Changed, err)
 	}
 	ingress := &resources.Ingress{Network: service, Yards: yards, Preview: preview, Contract: contract, Up: true}
-	runner := &resourceApplyRunner{cli: program, loaded: loaded, definition: definition,
-		localAction: definition.BringUp, effect: domain.ActionMutation}
-	if err := ingress.Rollback(program.resourceService(), runner.action(), "rollback-test"); err == nil || !strings.Contains(err.Error(), "left a proxy or ownership marker") {
+	action := resources.Action{Loaded: loaded, Definition: definition, Local: definition.BringUp, Effect: domain.ActionMutation}
+	if err := ingress.Rollback(program.resourceService(), action, "rollback-test"); err == nil || !strings.Contains(err.Error(), "left a proxy or ownership marker") {
 		t.Fatalf("successful handler hid an open route: %v", err)
 	}
 	instance := &host.snapshot.Yards[0].InstanceInfo
@@ -71,7 +70,7 @@ func TestResourceIngressRollbackVerifiesSuccessfulHandlerClosedRoute(t *testing.
 	delete(instance.Devices, contract.Device)
 	delete(instance.LocalConfig, contract.OwnershipKey())
 	delete(instance.Config, contract.OwnershipKey())
-	if err := ingress.Rollback(program.resourceService(), runner.action(), "rollback-test"); err != nil {
+	if err := ingress.Rollback(program.resourceService(), action, "rollback-test"); err != nil {
 		t.Fatalf("verified closed route failed rollback: %v", err)
 	}
 }
@@ -122,9 +121,8 @@ func TestFailedResourceIngressRollbackReportsWhatItLeft(t *testing.T) {
 					Type: domain.YardVM, Status: test.status, LocalDevices: test.devices}}}}}}
 			ingress := &resources.Ingress{Network: &yardnetwork.Service{Host: host}, Contract: contract, Up: true,
 				Preview: yardnetwork.IngressPreview{Target: yard}}
-			runner := &resourceApplyRunner{cli: program, loaded: loaded, definition: definition,
-				localAction: definition.BringUp, effect: domain.ActionMutation}
-			err := ingress.Rollback(program.resourceService(), runner.action(), "rollback-test")
+			action := resources.Action{Loaded: loaded, Definition: definition, Local: definition.BringUp, Effect: domain.ActionMutation}
+			err := ingress.Rollback(program.resourceService(), action, "rollback-test")
 			if err == nil || !strings.Contains(err.Error(), "run owned ingress rollback") || !strings.HasSuffix(err.Error(), test.want) {
 				t.Fatalf("rollback did not report its cause and what it left: %v", err)
 			}

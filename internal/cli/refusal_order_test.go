@@ -186,8 +186,8 @@ func TestIngressRollbackHandlerInheritsTheOwnerBarrier(t *testing.T) {
 	}
 	ingress := &resources.Ingress{Network: &yardnetwork.Service{Host: host, ContractSource: contracts}, Yards: []yardnetwork.Yard{yard}, Contract: *definition.Proxy, Up: true,
 		Preview: yardnetwork.IngressPreview{Target: yard}}
-	runner := &resourceApplyRunner{cli: program, loaded: loaded, definition: definition, localAction: definition.BringUp, effect: domain.ActionMutation}
-	if err := ingress.Rollback(program.resourceService(), runner.action(), "rollback-test"); err != nil {
+	action := resources.Action{Loaded: loaded, Definition: definition, Local: definition.BringUp, Effect: domain.ActionMutation}
+	if err := ingress.Rollback(program.resourceService(), action, "rollback-test"); err != nil {
 		t.Fatal(err)
 	}
 	if observed, err := os.ReadFile(calls); err != nil || string(observed) != "rollback-ingress 3\n" {

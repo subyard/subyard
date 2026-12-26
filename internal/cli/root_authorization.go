@@ -255,14 +255,6 @@ func (cli *CLI) ingressRootSteps(ingress *resources.Ingress) []rootStep {
 	return steps
 }
 
-// rootSteps is every root step of a resource plan, by its plan step id.
-func (runner *resourceApplyRunner) rootSteps(ctx context.Context) []rootStep {
-	if !runner.exact.assessment().Changed {
-		return nil
-	}
-	return append(runner.bootstrap.rootSteps(ctx, runner.cli), runner.cli.ingressRootSteps(runner.ingress)...)
-}
-
 func (bootstrap *profileBootstrap) rootSteps(ctx context.Context, cli *CLI) []rootStep {
 	if bootstrap == nil || bootstrap.init == nil {
 		return nil

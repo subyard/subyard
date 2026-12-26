@@ -44,8 +44,12 @@ type Service struct {
 	// OwnerBarrier borrows the installation barrier for a bounded handler; nil
 	// without one. Sessions receive none.
 	OwnerBarrier func(context.Context, config.Loaded) (*os.File, func(), error)
-	// Activate runs the approved activation of a startup resource.
-	Activate func(ctx context.Context, activation Activation, operationID string) (domain.AdapterResult, error)
+	// Hold takes the lock of the yard's integrations.
+	Hold func(context.Context, config.Loaded) (func(), error)
+	// InstalledAccount addresses the account that the yard has now.
+	InstalledAccount func(context.Context, config.Loaded) config.Loaded
+	// AuthorizeIngress acquires the root that publishing an ingress needs.
+	AuthorizeIngress func(context.Context, resource.Definition, *Ingress) error
 }
 
 // Prepare returns the native assessment of one resource invocation.

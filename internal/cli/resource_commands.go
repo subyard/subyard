@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
-	"io"
 	"os"
 	"slices"
 	"strings"
@@ -34,7 +33,10 @@ func (cli *CLI) resourceService() *resources.Service {
 		HandlerContext: func(command string) map[string]string { return cli.handlerEnvironment(command, "") },
 		YardContexts:   cli.powerYardContexts,
 		OwnerBarrier:   cli.resourceOwnerBarrier,
-		Activate:       cli.activateStartupResource}
+		Hold:           lockIntegrationYard, InstalledAccount: cli.withInstalledAccount,
+		AuthorizeIngress: func(ctx context.Context, definition resource.Definition, ingress *resources.Ingress) error {
+			return cli.authorizeRootSteps(ctx, cli.options.Stderr, definition.Command, cli.ingressRootSteps(ingress))
+		}}
 	service.Network = func(yards []domain.Context) *yardnetwork.Service {
 		network := cli.networkService(yards)
 		if network != nil && cli.options.NetworkPolicy == nil {
@@ -43,21 +45,6 @@ func (cli *CLI) resourceService() *resources.Service {
 		return network
 	}
 	return service
-}
-
-// activateStartupResource runs an approved startup activation as a resource apply.
-func (cli *CLI) activateStartupResource(ctx context.Context, activation resources.Activation, operationID string) (domain.AdapterResult, error) {
-	arguments := []string{activation.Definition.BringUp}
-	runner := &resourceApplyRunner{cli: cli, loaded: activation.Loaded, definition: activation.Definition,
-		verb: activation.Definition.BringUp, localAction: activation.Local, effect: activation.Prepared.Assessment.Effect,
-		arguments: arguments, consequences: activation.Prepared.Assessment.Consequences,
-		ingress: activation.Ingress, startupIntent: activation.Intent}
-	if err := attachApprovedResourceVerification(runner, activation.Approved, activation.Prepared); err != nil {
-		return domain.AdapterResult{}, err
-	}
-	result, _, err := runner.Run(ctx, domain.AdapterRequest{Schema: 1, OperationID: operationID,
-		Adapter: "resource", Action: activation.Local}, nil)
-	return result, err
 }
 
 func (cli *CLI) runResourceCommand(
@@ -71,13 +58,13 @@ func (cli *CLI) runResourceCommand(
 		loaded.Context.AccessKind == domain.AccessLocal && slices.Contains(definition.ControllerSessions, arguments[1]) {
 		cli.resourceWire = arguments[1]
 		defer func() { cli.resourceWire = "" }()
-		runner := &resourceApplyRunner{cli: cli, loaded: loaded, definition: definition,
-			arguments: arguments, effect: domain.ActionSession}
-		_, _, err := runner.Run(ctx, domain.AdapterRequest{Adapter: "resource", OperationID: cli.ensureOperationID(), Arguments: arguments[1:]}, nil)
+		operation := &resources.Operation{Action: resources.Action{Loaded: loaded, Definition: definition, Effect: domain.ActionSession},
+			Service: cli.resourceService, Arguments: arguments}
+		_, _, err := operation.Run(ctx, domain.AdapterRequest{Adapter: "resource", OperationID: cli.ensureOperationID(), Arguments: arguments[1:]}, nil)
 		if err != nil {
-			var sessionExit *resourceSessionExitError
+			var sessionExit *resources.SessionExit
 			if errors.As(err, &sessionExit) {
-				return sessionExit.code
+				return sessionExit.Code
 			}
 			cli.errorf("%s: session transport: %v", definition.Command, err)
 			return 1
@@ -134,7 +121,7 @@ func (cli *CLI) runResourceCommand(
 		cli.printResourceEndpoint(loaded, definition)
 	}
 
-	loaded = cli.resourceShutdownContext(ctx, loaded, definition, invocation.Verb)
+	loaded = cli.resourceService().ShutdownContext(ctx, loaded, definition, invocation.Verb)
 	output, err := cli.resourceService().Prepare(ctx, loaded, definition, invocation.Arguments)
 	if err != nil {
 		cli.errorf("%s: %v", definition.Command, err)
@@ -164,7 +151,6 @@ func (cli *CLI) runResourceCommand(
 		return 1
 	}
 	assessment := native.Assessment
-	resourceConsequences := slices.Clone(assessment.Consequences)
 	assessment = bootstrap.augment(assessment)
 	ingress, err := cli.resourceService().PrepareIngress(ctx, loaded, definition, invocation.Verb)
 	if err != nil {
@@ -187,14 +173,14 @@ func (cli *CLI) runResourceCommand(
 		return 1
 	}
 
-	runner := &resourceApplyRunner{
-		cli: cli, loaded: loaded, definition: definition, verb: invocation.Verb,
-		localAction: localAction, effect: assessment.Effect, arguments: slices.Clone(invocation.Arguments),
-		bootstrap: bootstrap, consequences: resourceConsequences, ingress: ingress, startupIntent: intent,
+	operation := &resources.Operation{
+		Action:  resources.Action{Loaded: loaded, Definition: definition, Local: localAction, Effect: assessment.Effect},
+		Service: cli.resourceService, Verb: invocation.Verb, Arguments: slices.Clone(invocation.Arguments),
+		Bootstrap: cli.bindBootstrap(bootstrap), Native: native, Ingress: ingress, Intent: intent,
 	}
 	if exact {
 		prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: cli, Definition: resourceCommandDefinition(definition), Arguments: slices.Clone(arguments), Loaded: loaded}
-		if err := prepared.attachResourceExecution(runner, baseline, native); err != nil {
+		if err := prepared.attachResourceExecution(operation, bootstrap, baseline); err != nil {
 			cli.errorf("%s: prepare exact resource: %v", definition.Command, err)
 			return 1
 		}
@@ -239,38 +225,16 @@ func (cli *CLI) runResourceCommand(
 	}
 	if assessment.Changed &&
 		(assessment.Effect == domain.ActionMutation || assessment.Effect == domain.ActionDestruction) {
-		if err := bootstrap.refresh(ctx, cli); err != nil {
-			cli.errorf("%s: refresh bootstrap: %v", definition.Command, err)
+		changed, err := operation.Recheck(ctx, assessment)
+		if err != nil {
+			cli.errorf("%s: %v", definition.Command, err)
 			return 1
 		}
-		refreshedOutput, refreshErr := cli.resourceService().Prepare(ctx, loaded, definition, invocation.Arguments)
-		if refreshErr != nil {
-			cli.errorf("%s: refresh assessment: %v", definition.Command, refreshErr)
-			return 1
-		}
-		refreshed, refreshErr := cli.resources.AssessPrepareResult(
-			cli.coreActions, definition.Command, invocation.Verb, refreshedOutput,
-		)
-		if refreshErr != nil {
-			cli.errorf("%s: refresh assessment: %v", definition.Command, refreshErr)
-			return 1
-		}
-		refreshed = bootstrap.augment(refreshed)
-		if refreshed.Action != assessment.Action {
-			cli.errorf("%s: %v: resource action changed after confirmation",
-				definition.Command, domain.ErrPlanStale)
-			return 1
-		}
-		if !refreshed.Changed {
+		if !changed {
 			return 0
 		}
-		if !slices.Equal(refreshed.Consequences, assessment.Consequences) {
-			cli.errorf("%s: %v: resource consequences changed after confirmation",
-				definition.Command, domain.ErrPlanStale)
-			return 1
-		}
 	}
-	orchestrator.Runner = runner
+	orchestrator.Runner = operation
 	_, diagnostics, err := orchestrator.RunAdapter(ctx, plan, domain.AdapterRequest{
 		Schema:      1,
 		OperationID: plan.OperationID,
@@ -280,9 +244,9 @@ func (cli *CLI) runResourceCommand(
 	}, nil)
 	writeAdapterDiagnostics(cli.options.Stderr, diagnostics)
 	if err != nil {
-		var sessionExit *resourceSessionExitError
+		var sessionExit *resources.SessionExit
 		if errors.As(err, &sessionExit) {
-			return sessionExit.code
+			return sessionExit.Code
 		}
 		cli.errorf("%s: apply: %v", definition.Command, err)
 		return 1
@@ -330,150 +294,6 @@ func (cli *CLI) runResourceHelp(
 		return 1
 	}
 	return 0
-}
-
-type resourceApplyRunner struct {
-	cli           *CLI
-	loaded        config.Loaded
-	definition    resource.Definition
-	verb          string
-	localAction   string
-	effect        domain.ActionEffect
-	arguments     []string
-	bootstrap     *profileBootstrap
-	consequences  []string
-	ingress       *resources.Ingress
-	startupIntent *resources.StartupIntent
-	exact         *resourceExecution
-	verify        *resourceExecution
-	skipHandler   bool
-	output        *protectedOutput // takes the link of a protected stream
-}
-
-func (runner *resourceApplyRunner) action() resources.Action {
-	return resources.Action{Loaded: runner.loaded, Definition: runner.definition, Local: runner.localAction, Effect: runner.effect}
-}
-
-type resourceSessionExitError struct{ code int }
-
-func (err *resourceSessionExitError) Error() string {
-	return fmt.Sprintf("resource session exited with status %d", err.code)
-}
-
-func (runner *resourceApplyRunner) Run(
-	ctx context.Context,
-	request domain.AdapterRequest,
-	protectedInput io.Reader,
-) (result domain.AdapterResult, diagnostics string, err error) {
-	result = domain.AdapterResult{Schema: 1, OperationID: request.OperationID, Status: "error"}
-	if protectedInput != nil {
-		return result, "", errors.New("resource apply does not accept protected input")
-	}
-	if request.Adapter != "resource" || request.Action != runner.localAction ||
-		!slices.Equal(request.Arguments, runner.arguments[1:]) {
-		return result, "", errors.New("resource apply request does not match prepared action")
-	}
-	if err := resource.CheckHandler(runner.definition.HandlerPath()); err != nil {
-		return result, "", err
-	}
-	if runner.exact != nil {
-		return runner.runExactResource(ctx, request)
-	}
-	if runner.bootstrap != nil {
-		if err := runner.bootstrap.apply(ctx, runner.cli); err != nil {
-			return result, "", err
-		}
-		output, err := runner.cli.resourceService().Prepare(ctx, runner.loaded, runner.definition, runner.arguments)
-		if err != nil {
-			return result, "", err
-		}
-		assessment, err := runner.cli.resources.AssessPrepareResult(runner.cli.coreActions, runner.definition.Command, runner.verb, output)
-		if err != nil {
-			return result, "", err
-		}
-		local, ok := resources.LocalAction(runner.definition, assessment.Action)
-		if !ok || local != runner.localAction {
-			return result, "", fmt.Errorf("%w: bootstrap changed resource action", domain.ErrPlanStale)
-		}
-		for _, consequence := range assessment.Consequences {
-			if !slices.Contains(runner.consequences, consequence) {
-				return result, "", fmt.Errorf("%w: bootstrap changed resource consequences", domain.ErrPlanStale)
-			}
-		}
-	}
-	if !runner.skipHandler {
-		service := runner.cli.resourceService()
-		environment := service.ApplyEnvironment(runner.loaded, runner.definition, runner.localAction, request.OperationID, runner.effect)
-		// A controller session acts for the operator on this computer, whichever
-		// yard is selected. The wire side runs on the owner and gets no agent.
-		if agent, ok := runner.cli.baseEnv["SSH_AUTH_SOCK"]; ok && runner.effect == domain.ActionSession &&
-			slices.Contains(runner.definition.ControllerSessions, runner.verb) {
-			environment["SSH_AUTH_SOCK"] = agent
-		}
-		if runner.verify != nil {
-			steps, err := json.Marshal(runner.verify.current.Steps)
-			if err != nil {
-				return result, "", err
-			}
-			environment["SUBYARD_RESOURCE_BINDING"] = runner.verify.current.Binding
-			environment["SUBYARD_RESOURCE_STEPS"] = string(steps)
-		}
-		call := service.Call(runner.definition, runner.arguments, environment)
-		var runErr error
-		if runner.effect == domain.ActionSession {
-			var err error
-			if runErr, err = service.Processes.Session(ctx, call); err != nil {
-				return result, "", err
-			}
-		} else {
-			owner, release, err := service.OwnerBarrier(ctx, runner.loaded)
-			if err != nil {
-				return result, "", err
-			}
-			defer release()
-			call.OwnerLock = owner
-			if runner.output != nil {
-				if err := runner.output.attach(&call); err != nil {
-					return result, "", err
-				}
-			}
-			runErr = service.Processes.Script(ctx, call)
-		}
-		if runErr != nil {
-			if rollbackErr := runner.ingress.Rollback(runner.cli.resourceService(), runner.action(), request.OperationID); rollbackErr != nil {
-				return result, "", fmt.Errorf("run resource handler: %w; owned ingress rollback failed: %v", runErr, rollbackErr)
-			}
-			if ctx.Err() != nil {
-				return result, "", fmt.Errorf("run resource handler: %w", ctx.Err())
-			}
-			var exit *resource.HandlerExit
-			if errors.As(runErr, &exit) {
-				if runner.effect == domain.ActionSession && exit.Code >= 0 {
-					return result, "", &resourceSessionExitError{code: exit.Code}
-				}
-				return result, "", fmt.Errorf("resource handler exited with status %d", exit.Code)
-			}
-			return result, "", fmt.Errorf("run resource handler: %w", runErr)
-		}
-	}
-	if runner.verify != nil {
-		if err := runner.verify.verify(ctx); err != nil {
-			return result, "", err
-		}
-	}
-	if err := runner.ingress.Apply(ctx, runner.cli.resourceService(), runner.action(), request.OperationID); err != nil {
-		return result, "", err
-	}
-	if err := runner.startupIntent.Commit(ctx, runner.cli.resourceService()); err != nil {
-		if runner.ingress != nil && runner.ingress.Up {
-			if rollbackErr := runner.ingress.Rollback(runner.cli.resourceService(), runner.action(), request.OperationID); rollbackErr != nil {
-				return result, "", fmt.Errorf("record startup intent: %w; owned ingress rollback failed: %v", err, rollbackErr)
-			}
-		}
-		return result, "", err
-	}
-	result.Status = "ok"
-	return result, "", nil
 }
 
 // Bounded native handlers may invoke audited core readers while this CLI owns

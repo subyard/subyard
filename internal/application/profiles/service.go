@@ -16,8 +16,6 @@ import (
 type Service struct {
 	*resources.Service
 	OperationID, DispatcherPath string
-	// Hold takes the lock of the yard's integrations.
-	Hold func(context.Context, config.Loaded) (func(), error)
 	// InstallationOwner is the identity of this installation.
 	InstallationOwner func() (string, error)
 	PlanIntegrations  func(context.Context, config.Loaded) (IntegrationPlan, error)
