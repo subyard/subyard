@@ -47,31 +47,6 @@ type preparedConfigSource struct {
 	targetBranch     string
 }
 
-func (cli *CLI) runConfigSyncConnect(
-	ctx context.Context,
-	loaded config.Loaded,
-	arguments []string,
-	assumeYes bool,
-) int {
-	if loaded.Context.AccessKind == domain.AccessRemote {
-		forwarded := append([]string{"sync", "connect"}, arguments...)
-		if assumeYes {
-			forwarded = append(forwarded, "--yes")
-		}
-		return cli.forwardRemote(ctx, loaded.Context, "config", forwarded)
-	}
-	connect, parsedYes, err := cli.parseConfigSourceConnect(arguments)
-	if err != nil {
-		cli.errorf("config sync connect: %v", err)
-		return 2
-	}
-	assumeYes = assumeYes || parsedYes
-	_ = connect
-	return cli.runPreparedConfigMutation(ctx, loaded, append([]string{"sync", "connect"}, arguments...), assumeYes, func(prepared *preparedCommand) error {
-		return prepared.prepareConfigConnect(ctx, arguments)
-	})
-}
-
 func (cli *CLI) runConfigSyncPath(
 	ctx context.Context,
 	loaded config.Loaded,
@@ -102,48 +77,46 @@ func (cli *CLI) runConfigSyncPath(
 
 func (cli *CLI) parseConfigSourceConnect(
 	arguments []string,
-) (configSourceConnectOptions, bool, error) {
+) (configSourceConnectOptions, error) {
 	var result configSourceConnectOptions
-	assumeYes := false
 	for index := 0; index < len(arguments); index++ {
 		argument := arguments[index]
 		switch argument {
 		case "--host-id", "--checkout":
 			if index+1 >= len(arguments) {
-				return result, false, fmt.Errorf("%s needs a value", argument)
+				return result, fmt.Errorf("%s needs a value", argument)
 			}
 			index++
 			if argument == "--host-id" {
 				if result.hostID != "" {
-					return result, false, errors.New("--host-id may be specified only once")
+					return result, errors.New("--host-id may be specified only once")
 				}
 				result.hostID = arguments[index]
 			} else {
 				if result.checkout != "" {
-					return result, false, errors.New("--checkout may be specified only once")
+					return result, errors.New("--checkout may be specified only once")
 				}
 				result.checkout = arguments[index]
 			}
 		case "-y", "--yes":
-			assumeYes = true
 		case "--init":
 			result.initialize = true
 		case "--apply":
 			result.materialize = true
 		default:
 			if strings.HasPrefix(argument, "-") {
-				return result, false, fmt.Errorf("unknown option %q", argument)
+				return result, fmt.Errorf("unknown option %q", argument)
 			}
 			if result.origin != "" {
-				return result, false, errors.New("connect accepts exactly one Git URL")
+				return result, errors.New("connect accepts exactly one Git URL")
 			}
 			result.origin = argument
 		}
 	}
 	if result.origin == "" {
-		return result, false, errors.New("a Git URL is required")
+		return result, errors.New("a Git URL is required")
 	}
-	return result, assumeYes, nil
+	return result, nil
 }
 
 func (cli *CLI) prepareConfigSource(
@@ -750,34 +723,20 @@ func (prepared *preparedConfigSource) cleanup() {
 	prepared.candidateParent = ""
 }
 
-type configSourceConnectAdapter struct {
-	cli      *CLI
-	prepared *preparedConfigSource
-	plan     configsync.Plan
-}
-
-func (adapter *configSourceConnectAdapter) Run(
-	ctx context.Context,
-	request domain.AdapterRequest,
-	_ io.Reader,
-) (domain.AdapterResult, string, error) {
-	if request.Adapter != "config-source" || request.Action != "connect" {
-		return domain.AdapterResult{}, "", errors.New(
-			"invalid configuration source adapter request",
-		)
-	}
-	prepared := adapter.prepared
+// connectConfigSource installs, registers and applies the approved source, then
+// pushes its initial commit.
+func (cli *CLI) connectConfigSource(ctx context.Context, prepared *preparedConfigSource) (configsync.Plan, error) {
 	if prepared.needsClone {
 		if err := installConfigSourceCheckout(
 			prepared.stage, prepared.checkout, prepared.existingAncestor,
 		); err != nil {
-			return domain.AdapterResult{}, "", err
+			return configsync.Plan{}, err
 		}
 		prepared.stage = ""
 	}
 	if prepared.initialCandidate != "" {
-		if err := adapter.cli.installInitialConfigSourceCandidate(ctx, prepared); err != nil {
-			return domain.AdapterResult{}, "", err
+		if err := cli.installInitialConfigSourceCandidate(ctx, prepared); err != nil {
+			return configsync.Plan{}, err
 		}
 	}
 	finalOptions := prepared.options
@@ -785,43 +744,36 @@ func (adapter *configSourceConnectAdapter) Run(
 	finalOptions.SourceIdentityRoot = prepared.checkout
 	finalPlan, err := configsync.BuildPlan(finalOptions)
 	if err != nil {
-		return domain.AdapterResult{}, "", fmt.Errorf(
+		return configsync.Plan{}, fmt.Errorf(
 			"revalidate installed configuration source: %w", err,
 		)
 	}
 	if finalPlan.Digest != prepared.preview.Digest {
-		return domain.AdapterResult{}, "", errors.New(
+		return configsync.Plan{}, errors.New(
 			"configuration source or live settings changed after preview; rerun connect",
 		)
 	}
 	if err := configsync.RegisterSourceOrigin(
 		finalOptions.ConfigHome, prepared.checkout, prepared.origin,
 	); err != nil {
-		return domain.AdapterResult{}, "", err
+		return configsync.Plan{}, err
 	}
 	if err := configsync.Apply(finalPlan); err != nil {
-		return domain.AdapterResult{}, "", err
+		return configsync.Plan{}, err
 	}
 	if prepared.initialPush {
 		refspec := "HEAD:refs/heads/" + prepared.initialBranch
-		if err := adapter.cli.configGitRun(
+		if err := cli.configGitRun(
 			ctx, prepared.checkout, "push", "--porcelain", "--set-upstream",
 			"origin", refspec,
 		); err != nil {
-			return domain.AdapterResult{}, "", fmt.Errorf(
+			return configsync.Plan{}, fmt.Errorf(
 				"push initial configuration commit: %w; checkout remains registered and ahead for a safe retry",
 				err,
 			)
 		}
 	}
-	adapter.plan = finalPlan
-	return domain.AdapterResult{
-		Schema: 1, OperationID: request.OperationID, Status: "ok",
-		Output: map[string]any{
-			"checkout":   prepared.checkout,
-			"generation": finalPlan.Generation,
-		},
-	}, "", nil
+	return finalPlan, nil
 }
 
 func (cli *CLI) installInitialConfigSourceCandidate(

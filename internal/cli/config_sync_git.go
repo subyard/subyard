@@ -183,10 +183,6 @@ func (cli *CLI) runConfigSyncStatus(
 	loaded config.Loaded,
 	arguments []string,
 ) int {
-	if loaded.Context.AccessKind == domain.AccessRemote {
-		forwarded := append([]string{"sync", "status"}, arguments...)
-		return cli.forwardRemote(ctx, loaded.Context, "config", forwarded)
-	}
 	offline := false
 	for _, argument := range arguments {
 		switch argument {

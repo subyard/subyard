@@ -70,16 +70,15 @@ func (cli *CLI) runConfigAuthoring(
 	}
 	home := loaded.Context.Paths.ConfigHome
 	if len(requests) > 1 {
-		if !requests[0].git {
-			return cli.runPreparedConfigMutation(ctx, loaded, append([]string{action}, arguments...), requests[0].assumeYes, func(prepared *preparedCommand) error {
-				return prepared.prepareConfigScalar(ctx, action, arguments, true)
-			})
+		if requests[0].git {
+			if err := cli.configGitScalarsRefusal(loaded, requests); err != nil {
+				cli.reportConfigRefusal("config "+action, home, err)
+				return 2
+			}
 		}
-		if err := cli.configGitScalarsRefusal(loaded, requests); err != nil {
-			cli.reportConfigRefusal("config "+action, home, err)
-			return 2
-		}
-		return cli.runConfigGitAuthoring(ctx, loaded, requests, nil)
+		return cli.runPreparedConfigMutation(ctx, loaded, append([]string{action}, arguments...), requests[0].assumeYes, func(prepared *preparedCommand) error {
+			return prepared.prepareConfigScalar(ctx, action, arguments, true)
+		})
 	}
 	request := requests[0]
 	definition, err := configAuthoringDefinition(loaded.Catalog, action, request.scope, request.name, action == "import" || action == "edit")
@@ -101,9 +100,6 @@ func (cli *CLI) runConfigAuthoring(
 		if err := configScalarAuthoringRefusal(loaded, definition, request); err != nil {
 			cli.reportConfigRefusal("config "+action, home, err)
 			return 2
-		}
-		if request.git {
-			return cli.runConfigGitAuthoring(ctx, loaded, []configAuthoringRequest{request}, nil)
 		}
 		return cli.runPreparedConfigMutation(ctx, loaded, append([]string{action}, arguments...), request.assumeYes, func(prepared *preparedCommand) error {
 			return prepared.prepareConfigScalar(ctx, action, arguments, true)

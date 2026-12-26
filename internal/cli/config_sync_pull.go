@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 
@@ -27,35 +26,6 @@ type preparedConfigSyncPull struct {
 	hostID            string
 	setAside          string // the name of the stored local state, if there is any
 	repairPermissions bool
-}
-
-func (cli *CLI) runConfigSyncPull(
-	ctx context.Context,
-	loaded config.Loaded,
-	arguments []string,
-	assumeYes bool,
-) int {
-	if loaded.Context.AccessKind == domain.AccessRemote {
-		forwarded := append([]string{"sync", "pull"}, arguments...)
-		if assumeYes {
-			forwarded = append(forwarded, "--yes")
-		}
-		return cli.forwardRemote(ctx, loaded.Context, "config", forwarded)
-	}
-
-	for _, argument := range arguments {
-		switch argument {
-		case "--apply", "--set-aside":
-		case "-y", "--yes":
-			assumeYes = true
-		default:
-			cli.errorf("config sync pull: unknown option %q", argument)
-			return 2
-		}
-	}
-	return cli.runPreparedConfigMutation(ctx, loaded, append([]string{"sync", "pull"}, arguments...), assumeYes, func(prepared *preparedCommand) error {
-		return prepared.prepareConfigPull(ctx, arguments)
-	})
 }
 
 func (cli *CLI) prepareConfigSyncPull(
@@ -138,18 +108,18 @@ func (cli *CLI) prepareConfigSyncPull(
 	}
 	if setAside {
 		if prepared.setAside, err = cli.freeConfigSetAsideName(ctx, record.Checkout); err != nil {
-			prepared.cleanup(cli, ctx)
+			prepared.cleanup()
 			return nil, err
 		}
 	}
 	if prepared.fastForward || setAside {
 		if err := cli.checkoutConfigUpstream(ctx, candidate); err != nil {
-			prepared.cleanup(cli, ctx)
+			prepared.cleanup()
 			return nil, err
 		}
 	}
 	if err := hardenConfigCandidate(candidate.checkout); err != nil {
-		prepared.cleanup(cli, ctx)
+		prepared.cleanup()
 		return nil, fmt.Errorf("protect upstream candidate: %w", err)
 	}
 	candidateOptions := options
@@ -160,20 +130,18 @@ func (cli *CLI) prepareConfigSyncPull(
 		refusals = append(refusals, fmt.Errorf("validate upstream candidate: %w", err))
 	}
 	if err := domain.CollectRefusals(refusals...); err != nil {
-		prepared.cleanup(cli, ctx)
+		prepared.cleanup()
 		return nil, err
 	}
 	prepared.repairPermissions, err = clonedConfigSourcePermissions(record.Checkout, false)
 	if err != nil {
-		prepared.cleanup(cli, ctx)
+		prepared.cleanup()
 		return nil, fmt.Errorf("inspect checkout permissions: %w", err)
 	}
 	return prepared, nil
 }
 
-func (prepared *preparedConfigSyncPull) cleanup(cli *CLI, ctx context.Context) {
-	_ = cli
-	_ = ctx
+func (prepared *preparedConfigSyncPull) cleanup() {
 	if prepared == nil || prepared.candidate == nil {
 		return
 	}
@@ -181,55 +149,41 @@ func (prepared *preparedConfigSyncPull) cleanup(cli *CLI, ctx context.Context) {
 	prepared.candidate = nil
 }
 
-type configSyncPullAdapter struct {
-	cli      *CLI
-	prepared *preparedConfigSyncPull
-	plan     configsync.Plan
-}
-
-func (adapter *configSyncPullAdapter) Run(
-	ctx context.Context,
-	request domain.AdapterRequest,
-	_ io.Reader,
-) (domain.AdapterResult, string, error) {
-	if request.Adapter != "config-sync" || request.Action != "pull" {
-		return domain.AdapterResult{}, "", errors.New(
-			"invalid configuration pull adapter request",
-		)
-	}
-	prepared := adapter.prepared
-	head, err := adapter.cli.configGitOutput(
+// applyConfigSyncPull moves the registered checkout to the approved upstream
+// and applies its settings.
+func (cli *CLI) applyConfigSyncPull(ctx context.Context, prepared *preparedConfigSyncPull) (configsync.Plan, error) {
+	head, err := cli.configGitOutput(
 		ctx, prepared.checkout, "rev-parse", "--verify", "HEAD",
 	)
 	if err != nil || strings.TrimSpace(head) != prepared.expectedHead {
-		return domain.AdapterResult{}, "", errors.New(
+		return configsync.Plan{}, errors.New(
 			"checkout HEAD changed after preview; rerun pull",
 		)
 	}
-	if err := adapter.cli.fetchRegisteredConfigUpstream(
+	if err := cli.fetchRegisteredConfigUpstream(
 		ctx, prepared.checkout, prepared.remote, prepared.remoteURL,
 		prepared.expectedRemote,
 	); err != nil {
-		return domain.AdapterResult{}, "", err
+		return configsync.Plan{}, err
 	}
 	if prepared.setAside != "" {
-		if err := adapter.cli.moveConfigCheckoutAside(ctx, prepared); err != nil {
-			return domain.AdapterResult{}, "", err
+		if err := cli.moveConfigCheckoutAside(ctx, prepared); err != nil {
+			return configsync.Plan{}, err
 		}
-		fmt.Fprintf(adapter.cli.options.Stdout, "config sync pull: %s\n", prepared.setAsideText())
+		fmt.Fprintf(cli.options.Stdout, "config sync pull: %s\n", prepared.setAsideText())
 	}
 	if prepared.fastForward {
-		if err := adapter.cli.configGitRun(
+		if err := cli.configGitRun(
 			ctx, prepared.checkout, "merge", "--ff-only", "--no-edit",
 			prepared.expectedRemote,
 		); err != nil {
-			return domain.AdapterResult{}, "", fmt.Errorf(
+			return configsync.Plan{}, fmt.Errorf(
 				"fast-forward checkout: %w", err,
 			)
 		}
 	}
 	if err := hardenClonedConfigSource(prepared.checkout); err != nil {
-		return domain.AdapterResult{}, "", fmt.Errorf(
+		return configsync.Plan{}, fmt.Errorf(
 			"protect pulled configuration checkout: %w", err,
 		)
 	}
@@ -238,23 +192,17 @@ func (adapter *configSyncPullAdapter) Run(
 	options.SourceIdentityRoot = prepared.checkout
 	plan, err := configsync.BuildPlan(options)
 	if err != nil {
-		return domain.AdapterResult{}, "", fmt.Errorf(
+		return configsync.Plan{}, fmt.Errorf(
 			"revalidate pulled configuration: %w", err,
 		)
 	}
 	if plan.Digest != prepared.preview.Digest {
-		return domain.AdapterResult{}, "", errors.New(
+		return configsync.Plan{}, errors.New(
 			"configuration source or live settings changed after preview; rerun pull",
 		)
 	}
 	if err := configsync.Apply(plan); err != nil {
-		return domain.AdapterResult{}, "", err
+		return configsync.Plan{}, err
 	}
-	adapter.plan = plan
-	return domain.AdapterResult{
-		Schema: 1, OperationID: request.OperationID, Status: "ok",
-		Output: map[string]any{
-			"commit": plan.SourceCommit, "generation": plan.Generation,
-		},
-	}, "", nil
+	return plan, nil
 }

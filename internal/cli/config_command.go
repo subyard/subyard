@@ -23,12 +23,10 @@ import (
 	"text/tabwriter"
 
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
-	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
-	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/safefs"
 	"github.com/Subyard/Subyard/internal/shellquote"
@@ -153,7 +151,7 @@ func (cli *CLI) runConfig(ctx context.Context, loaded config.Loaded, arguments [
 		}
 		return cli.writeConfigPaths(loaded)
 	case "sync":
-		return cli.runConfigSync(ctx, loaded, arguments[1:], assumeYes)
+		return cli.runConfigSync(ctx, loaded, arguments[1:])
 	case "repair-registration":
 		return cli.runConfigRegistrationRepair(ctx, loaded, arguments[1:], assumeYes)
 	case "set", "unset", "import", "edit":
@@ -167,42 +165,29 @@ func (cli *CLI) runConfig(ctx context.Context, loaded config.Loaded, arguments [
 		case "--all-local":
 			allLocal = true
 		case "-y", "--yes":
-			assumeYes = true
 		default:
 			cli.errorf("config %s: unknown argument %q", action, argument)
 			return 2
 		}
 	}
-	switch action {
-	case "status", "apply":
-	default:
+	// A valid apply runs as a prepared command.
+	if action != "status" {
 		cli.errorf(
 			"config expects fields, show, paths, set, unset, import, edit, status, apply or sync",
 		)
 		return 2
 	}
 	targets, err := cli.localConfigTargets(loaded, allLocal)
-	if action == "status" {
-		owners, statusErr := cli.configStatus(ctx, targets, true)
-		err = domain.CollectRefusals(err, cli.checkNativeTargets(loaded, allLocal, owners), statusErr)
-		if err == nil && len(targets) == 0 {
-			err = errors.New("no local yards selected")
-		}
-		if err != nil {
-			cli.errorf("config status: %v", err)
-			return 1
-		}
-		return 0
+	owners, statusErr := cli.configStatus(ctx, targets, true)
+	err = domain.CollectRefusals(err, cli.checkNativeTargets(loaded, allLocal, owners), statusErr)
+	if err == nil && len(targets) == 0 {
+		err = errors.New("no local yards selected")
 	}
 	if err != nil {
-		err = domain.CollectRefusals(err, cli.checkNativeTargets(loaded, allLocal, nil))
-		cli.errorf("config %s: %v", action, err)
+		cli.errorf("config status: %v", err)
 		return 1
 	}
-	selector := func() ([]configTarget, error) {
-		return cli.refreshLocalConfigTargets(loaded, allLocal)
-	}
-	return cli.applyConfig(ctx, targets, assumeYes, selector)
+	return 0
 }
 
 func (cli *CLI) writeConfigFields(loaded config.Loaded, requested string) int {
@@ -237,11 +222,12 @@ func (cli *CLI) writeConfigFields(loaded config.Loaded, requested string) int {
 	return 0
 }
 
+// runConfigSync runs the sync readers: help, path, status and --check. Every
+// other sync is a prepared command, or runs on the owner of a remote yard.
 func (cli *CLI) runConfigSync(
 	ctx context.Context,
 	loaded config.Loaded,
 	arguments []string,
-	assumeYes bool,
 ) int {
 	if len(arguments) != 0 {
 		switch arguments[0] {
@@ -252,40 +238,20 @@ func (cli *CLI) runConfigSync(
 			}
 			cli.writeConfigSyncHelp()
 			return 0
-		case "connect":
-			return cli.runConfigSyncConnect(ctx, loaded, arguments[1:], assumeYes)
 		case "path":
 			return cli.runConfigSyncPath(ctx, loaded, arguments[1:])
 		case "status":
 			return cli.runConfigSyncStatus(ctx, loaded, arguments[1:])
-		case "pull":
-			return cli.runConfigSyncPull(ctx, loaded, arguments[1:], assumeYes)
-		case "push":
-			return cli.runConfigSyncPush(ctx, loaded, arguments[1:], assumeYes)
 		}
 	}
-	if grammar.HelpRequested(arguments) {
-		cli.writeConfigSyncHelp()
-		return 0
-	}
-	if loaded.Context.AccessKind == domain.AccessRemote {
-		forwarded := append([]string{"sync"}, arguments...)
-		if assumeYes {
-			forwarded = append(forwarded, "--yes")
-		}
-		return cli.forwardRemote(ctx, loaded.Context, "config", forwarded)
-	}
-	source, check, adopt, materialize := "", false, false, false
+	source, adopt, materialize := "", false, false
 	for _, argument := range arguments {
 		switch argument {
-		case "--check":
-			check = true
 		case "--adopt":
 			adopt = true
 		case "--apply":
 			materialize = true
-		case "-y", "--yes":
-			assumeYes = true
+		case "--check", "-y", "--yes":
 		default:
 			if strings.HasPrefix(argument, "-") {
 				cli.errorf("config sync: unknown option %q", argument)
@@ -298,7 +264,7 @@ func (cli *CLI) runConfigSync(
 			source = argument
 		}
 	}
-	if check && materialize {
+	if materialize {
 		cli.errorf("config sync: --check and --apply cannot be used together")
 		return 2
 	}
@@ -328,7 +294,7 @@ func (cli *CLI) runConfigSync(
 	}
 	plan, err := configsync.BuildPlan(options)
 	if err != nil {
-		if errors.Is(err, configsync.ErrRecoveryPending) && check {
+		if errors.Is(err, configsync.ErrRecoveryPending) {
 			cli.errorf("config sync --check: interrupted transaction requires recovery by a normal config sync")
 		} else {
 			cli.errorf("config sync: %v", err)
@@ -336,17 +302,12 @@ func (cli *CLI) runConfigSync(
 		return 1
 	}
 	writeConfigSyncPlan(cli.options.Stdout, plan)
-	if check {
-		if plan.NeedsApply() {
-			fmt.Fprintln(cli.options.Stdout, "config sync check: changes required")
-			return 1
-		}
-		fmt.Fprintln(cli.options.Stdout, "config sync check: converged")
-		return 0
+	if plan.NeedsApply() {
+		fmt.Fprintln(cli.options.Stdout, "config sync check: changes required")
+		return 1
 	}
-	return cli.runPreparedConfigMutation(ctx, loaded, append([]string{"sync"}, arguments...), assumeYes, func(prepared *preparedCommand) error {
-		return prepared.prepareConfigSync(ctx, arguments)
-	})
+	fmt.Fprintln(cli.options.Stdout, "config sync check: converged")
+	return 0
 }
 
 func (cli *CLI) writeConfigSyncHelp() {
@@ -381,27 +342,6 @@ func (cli *CLI) writeConfigSyncHelp() {
 		cli.options.Program, cli.options.Program, cli.options.Program,
 		cli.options.Program, cli.options.Program, cli.options.Program,
 		cli.options.Program)
-}
-
-type configSyncAdapter struct {
-	plan configsync.Plan
-}
-
-func (adapter configSyncAdapter) Run(
-	_ context.Context,
-	request domain.AdapterRequest,
-	_ io.Reader,
-) (domain.AdapterResult, string, error) {
-	if request.Adapter != "config-sync" || request.Action != "apply" {
-		return domain.AdapterResult{}, "", errors.New("invalid config sync adapter request")
-	}
-	if err := configsync.Apply(adapter.plan); err != nil {
-		return domain.AdapterResult{}, "", err
-	}
-	return domain.AdapterResult{
-		Schema: 1, OperationID: request.OperationID, Status: "ok",
-		Output: map[string]any{"generation": adapter.plan.Generation},
-	}, "", nil
 }
 
 func writeConfigSyncPlan(output io.Writer, plan configsync.Plan) {
@@ -1174,33 +1114,6 @@ func (cli *CLI) configStatus(
 		findings = append(findings, fmt.Errorf("materialized agent config drift in yards: %s", strings.Join(drifted, ", ")))
 	}
 	return owners, domain.CollectRefusals(findings...)
-}
-
-func (cli *CLI) applyConfig(
-	ctx context.Context,
-	targets []configTarget,
-	assumeYes bool,
-	selector configTargetSelector,
-) int {
-	execution, err := cli.prepareConfigApply(ctx, targets, selector)
-	if err != nil {
-		cli.errorf("config apply: %v", err)
-		return 1
-	}
-	definition := nativeConfigCommandDefinition()
-	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: cli, Definition: definition, Loaded: targets[0].Loaded, Arguments: []string{"apply"}}
-	prepared.policy = commandPolicy(definition, prepared.Loaded.Context, prepared.Arguments, nil)
-	subject := releasegate.Subject{Declared: true, Member: releasegate.MemberConfig}
-	for _, target := range targets {
-		subject.Acts = append(subject.Acts, releasegate.YardAction{Yard: target.Name})
-	}
-	prepared.setGateSubject(subject)
-	prepared.attachConfigApply(execution)
-	if err := prepared.preparePlan(ctx); err != nil {
-		return cli.reportPreparationError(definition, err)
-	}
-	defer prepared.Close()
-	return cli.runPreparedCommand(ctx, prepared, assumeYes)
 }
 
 type dispatcherConfigApplier struct {

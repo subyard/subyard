@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
-	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/safefs"
 )
 
@@ -44,66 +42,37 @@ type preparedConfigSyncPush struct {
 	sshCleanupPaths   []string
 }
 
-func (cli *CLI) runConfigSyncPush(
-	ctx context.Context,
-	loaded config.Loaded,
-	arguments []string,
-	assumeYes bool,
-) int {
-	if loaded.Context.AccessKind == domain.AccessRemote {
-		forwarded := append([]string{"sync", "push"}, arguments...)
-		if assumeYes {
-			forwarded = append(forwarded, "--yes")
-		}
-		return cli.forwardRemote(ctx, loaded.Context, "config", forwarded)
-	}
-	request, parsedYes, err := parseConfigSyncPushOptions(arguments)
-	if err != nil {
-		cli.errorf("config sync push: %v", err)
-		return 2
-	}
-	return cli.runConfigSyncPushRequest(ctx, loaded, request, assumeYes || parsedYes)
-}
-
-func (cli *CLI) runConfigSyncPushRequest(ctx context.Context, loaded config.Loaded, request configSyncPushOptions, assumeYes bool) int {
-	return cli.runPreparedConfigMutation(ctx, loaded, []string{"sync", "push"}, assumeYes, func(prepared *preparedCommand) error {
-		return prepared.prepareConfigPush(ctx, request)
-	})
-}
-
 func parseConfigSyncPushOptions(
 	arguments []string,
-) (configSyncPushOptions, bool, error) {
+) (configSyncPushOptions, error) {
 	var result configSyncPushOptions
-	assumeYes := false
 	for index := 0; index < len(arguments); index++ {
 		switch arguments[index] {
 		case "-m", "--message":
 			if index+1 >= len(arguments) {
-				return result, false, errors.New("-m needs a value")
+				return result, errors.New("-m needs a value")
 			}
 			index++
 			if result.message != "" {
-				return result, false, errors.New("-m may be specified only once")
+				return result, errors.New("-m may be specified only once")
 			}
 			result.message = arguments[index]
 		case "--apply":
 			result.materialize = true
 		case "-y", "--yes":
-			assumeYes = true
 		default:
-			return result, false, fmt.Errorf(
+			return result, fmt.Errorf(
 				"unknown option %q", arguments[index],
 			)
 		}
 	}
 	if result.message != "" && (strings.TrimSpace(result.message) == "" ||
 		strings.ContainsAny(result.message, "\x00\r\n")) {
-		return result, false, errors.New(
+		return result, errors.New(
 			"-m must contain a non-empty single-line commit message",
 		)
 	}
-	return result, assumeYes, nil
+	return result, nil
 }
 
 func (cli *CLI) prepareConfigSyncPush(
@@ -203,7 +172,7 @@ func (cli *CLI) prepareConfigSyncPush(
 		prepared.received = repository.behind
 	}
 	if err := hardenConfigCandidate(repository.checkout); err != nil {
-		prepared.cleanup(cli, ctx)
+		prepared.cleanup()
 		return nil, fmt.Errorf("protect export candidate: %w", err)
 	}
 	candidateOptions := options
@@ -212,12 +181,12 @@ func (cli *CLI) prepareConfigSyncPush(
 	// Validate every source boundary before a writer touches the isolated candidate.
 	current, err := configsync.BuildPlan(candidateOptions)
 	if err != nil {
-		prepared.cleanup(cli, ctx)
+		prepared.cleanup()
 		return nil, fmt.Errorf("validate configuration before source change: %w", err)
 	}
 	if receive {
 		if err := cli.receiveConfigCandidate(ctx, prepared, current, candidateOptions); err != nil {
-			prepared.cleanup(cli, ctx)
+			prepared.cleanup()
 			return nil, err
 		}
 	}
@@ -225,7 +194,7 @@ func (cli *CLI) prepareConfigSyncPush(
 	if !scalarEdit {
 		paths, err = sanitizeLegacySSHSource(repository.checkout, syncState.HostID, cli.catalog)
 		if err != nil {
-			prepared.cleanup(cli, ctx)
+			prepared.cleanup()
 			return nil, fmt.Errorf("prepare legacy SSH source cleanup: %w", err)
 		}
 		prepared.sshCleanupPaths = slices.Clone(paths)
@@ -233,29 +202,29 @@ func (cli *CLI) prepareConfigSyncPush(
 	if len(request.authoring) != 0 {
 		selected, err := cli.exportSelectedConfig(loaded, repository.checkout, syncState.HostID, request.authoring, request.content)
 		if err != nil {
-			prepared.cleanup(cli, ctx)
+			prepared.cleanup()
 			return nil, fmt.Errorf("prepare selected configuration change: %w", err)
 		}
 		paths = append(paths, selected...)
 	}
 	if err := hardenConfigCandidate(repository.checkout); err != nil {
-		prepared.cleanup(cli, ctx)
+		prepared.cleanup()
 		return nil, err
 	}
 	if len(paths) != 0 {
 		if err := cli.configGitRun(ctx, repository.checkout, append([]string{"add", "--all", "--"}, paths...)...); err != nil {
-			prepared.cleanup(cli, ctx)
+			prepared.cleanup()
 			return nil, fmt.Errorf("stage configuration change: %w", err)
 		}
 	}
 	staged, err := cli.configGitOutput(ctx, repository.checkout, "diff", "--cached", "--name-only")
 	if err != nil {
-		prepared.cleanup(cli, ctx)
+		prepared.cleanup()
 		return nil, err
 	}
 	if strings.TrimSpace(staged) != "" {
 		if _, err := cli.configGitInspectOutput(ctx, record.Checkout, "var", "GIT_AUTHOR_IDENT"); err != nil {
-			prepared.cleanup(cli, ctx)
+			prepared.cleanup()
 			return nil, errors.New("Git author identity is not configured; set user.name and user.email for the operator account")
 		}
 		message := request.message
@@ -263,7 +232,7 @@ func (cli *CLI) prepareConfigSyncPush(
 			message = "Remove owner-local SSH ports from versioned settings"
 		}
 		if err := cli.configGitRun(ctx, repository.checkout, "commit", "--quiet", "-m", message, "-m", configsync.WriterTrailer+": "+syncState.HostID); err != nil {
-			prepared.cleanup(cli, ctx)
+			prepared.cleanup()
 			return nil, fmt.Errorf("create configuration commit: %w", err)
 		}
 		prepared.createdCommit, prepared.pushRequired = true, true
@@ -272,17 +241,17 @@ func (cli *CLI) prepareConfigSyncPush(
 		ctx, repository.checkout, "rev-parse", "--verify", "HEAD",
 	)
 	if err != nil {
-		prepared.cleanup(cli, ctx)
+		prepared.cleanup()
 		return nil, err
 	}
 	prepared.candidate = strings.TrimSpace(prepared.candidate)
 	prepared.preview, err = configsync.BuildPlan(candidateOptions)
 	if err != nil {
-		prepared.cleanup(cli, ctx)
+		prepared.cleanup()
 		return nil, fmt.Errorf("validate exported candidate: %w", err)
 	}
 	if scalarEdit && configSyncMigratesLegacy(prepared.preview) {
-		prepared.cleanup(cli, ctx)
+		prepared.cleanup()
 		return nil, config.ErrLegacyGitSettingsMigration
 	}
 	// A receiving edit starts from a cache without differences; the rest of its
@@ -298,13 +267,13 @@ func (cli *CLI) prepareConfigSyncPush(
 		if err := prepared.preview.CheckScalarPublication(target, func(path string, content []byte) ([]byte, error) {
 			return cli.editGitScalars(path, content, request.authoring)
 		}); err != nil {
-			prepared.cleanup(cli, ctx)
+			prepared.cleanup()
 			return nil, err
 		}
 	}
 	prepared.repairPermissions, err = clonedConfigSourcePermissions(record.Checkout, false)
 	if err != nil {
-		prepared.cleanup(cli, ctx)
+		prepared.cleanup()
 		return nil, fmt.Errorf("inspect checkout permissions: %w", err)
 	}
 	return prepared, nil
@@ -387,9 +356,7 @@ func probeExportTarget(path string) error {
 	return probe.Close()
 }
 
-func (prepared *preparedConfigSyncPush) cleanup(cli *CLI, ctx context.Context) {
-	_ = cli
-	_ = ctx
+func (prepared *preparedConfigSyncPush) cleanup() {
 	if prepared == nil || prepared.repository == nil {
 		return
 	}
@@ -397,39 +364,25 @@ func (prepared *preparedConfigSyncPush) cleanup(cli *CLI, ctx context.Context) {
 	prepared.repository = nil
 }
 
-type configSyncPushAdapter struct {
-	cli      *CLI
-	prepared *preparedConfigSyncPush
-	plan     configsync.Plan
-}
-
-func (adapter *configSyncPushAdapter) Run(
-	ctx context.Context,
-	request domain.AdapterRequest,
-	_ io.Reader,
-) (domain.AdapterResult, string, error) {
-	if request.Adapter != "config-sync" || request.Action != "push-prepare" {
-		return domain.AdapterResult{}, "", errors.New(
-			"invalid configuration push adapter request",
-		)
-	}
-	prepared := adapter.prepared
-	head, err := adapter.cli.configGitOutput(
+// applyConfigSyncPush advances the registered checkout to the approved commit
+// and applies its settings; the caller pushes it.
+func (cli *CLI) applyConfigSyncPush(ctx context.Context, prepared *preparedConfigSyncPush) (configsync.Plan, error) {
+	head, err := cli.configGitOutput(
 		ctx, prepared.checkout, "rev-parse", "--verify", "HEAD",
 	)
 	if err != nil || strings.TrimSpace(head) != prepared.expectedHead {
-		return domain.AdapterResult{}, "", errors.New(
+		return configsync.Plan{}, errors.New(
 			"checkout HEAD changed after preview; rerun push",
 		)
 	}
 	record, registered, err := configsync.ReadSourceRecord(prepared.options.ConfigHome)
 	if err != nil || !registered || record.Checkout != prepared.checkout {
-		return domain.AdapterResult{}, "", errors.New("configuration source registration changed after preview")
+		return configsync.Plan{}, errors.New("configuration source registration changed after preview")
 	}
-	state := adapter.cli.inspectConfigGit(ctx, prepared.checkout)
+	state := cli.inspectConfigGit(ctx, prepared.checkout)
 	verifyConfigGitRegistration(record, &state)
 	if state.Problem != nil || state.Worktree != "clean" || state.Branch != prepared.branch || state.Upstream != prepared.upstream {
-		return domain.AdapterResult{}, "", errors.New("registered checkout or upstream changed after preview")
+		return configsync.Plan{}, errors.New("registered checkout or upstream changed after preview")
 	}
 	// Recheck local overrides before advancing the registered checkout. Apply
 	// repeats this exact check under the configuration lock before publishing.
@@ -438,34 +391,34 @@ func (adapter *configSyncPushAdapter) Run(
 	previewOptions.SourceIdentityRoot = prepared.checkout
 	preview, err := configsync.BuildPlan(previewOptions)
 	if err != nil || preview.Digest != prepared.preview.Digest {
-		return domain.AdapterResult{}, "", errors.New("configuration source or local settings changed after preview; rerun push")
+		return configsync.Plan{}, errors.New("configuration source or local settings changed after preview; rerun push")
 	}
-	if err := adapter.cli.fetchRegisteredConfigUpstream(
+	if err := cli.fetchRegisteredConfigUpstream(
 		ctx, prepared.checkout, prepared.remote, prepared.remoteURL,
 		prepared.expectedRemote,
 	); err != nil {
-		return domain.AdapterResult{}, "", err
+		return configsync.Plan{}, err
 	}
 	if prepared.candidate != prepared.expectedHead {
-		if err := adapter.cli.configGitRun(
+		if err := cli.configGitRun(
 			ctx, prepared.checkout, "fetch", "--quiet", "--no-tags", "--",
 			prepared.repository.checkout, prepared.candidate,
 		); err != nil {
-			return domain.AdapterResult{}, "", fmt.Errorf(
+			return configsync.Plan{}, fmt.Errorf(
 				"import prepared configuration commit: %w", err,
 			)
 		}
-		if err := adapter.cli.configGitRun(
+		if err := cli.configGitRun(
 			ctx, prepared.checkout, "merge", "--ff-only", "--no-edit",
 			prepared.candidate,
 		); err != nil {
-			return domain.AdapterResult{}, "", fmt.Errorf(
+			return configsync.Plan{}, fmt.Errorf(
 				"advance checkout to exported commit: %w", err,
 			)
 		}
 	}
 	if err := hardenClonedConfigSource(prepared.checkout); err != nil {
-		return domain.AdapterResult{}, "", fmt.Errorf(
+		return configsync.Plan{}, fmt.Errorf(
 			"protect exported configuration checkout: %w", err,
 		)
 	}
@@ -474,23 +427,17 @@ func (adapter *configSyncPushAdapter) Run(
 	options.SourceIdentityRoot = prepared.checkout
 	plan, err := configsync.BuildPlan(options)
 	if err != nil {
-		return domain.AdapterResult{}, "", fmt.Errorf(
+		return configsync.Plan{}, fmt.Errorf(
 			"revalidate exported configuration: %w", err,
 		)
 	}
 	if plan.Digest != prepared.preview.Digest {
-		return domain.AdapterResult{}, "", errors.New(
+		return configsync.Plan{}, errors.New(
 			"configuration source or live settings changed after preview; rerun push",
 		)
 	}
 	if err := configsync.Apply(plan); err != nil {
-		return domain.AdapterResult{}, "", err
+		return configsync.Plan{}, err
 	}
-	adapter.plan = plan
-	return domain.AdapterResult{
-		Schema: 1, OperationID: request.OperationID, Status: "ok",
-		Output: map[string]any{
-			"commit": plan.SourceCommit, "generation": plan.Generation,
-		},
-	}, "", nil
+	return plan, nil
 }

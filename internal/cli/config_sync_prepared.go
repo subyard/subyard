@@ -25,7 +25,7 @@ type configSyncExecution struct {
 	consumers         *configSyncConsumers
 	consumersApplied  bool
 	guard             func(context.Context) error
-	run               func(context.Context, *CLI, domain.AdapterRequest) (configsync.Plan, error)
+	run               func(context.Context, *CLI) (configsync.Plan, error)
 }
 
 // configSyncMetadata shows a skipped step with one state: nothing changes there,
@@ -114,7 +114,7 @@ func (prepared *preparedCommand) attachConfigSync(execution *configSyncExecution
 		applied := fresh
 		before, _ := cli.configSyncLocalYards(loaded)
 		if execution.changed() {
-			applied, err = execution.run(ctx, copyCLI, domain.AdapterRequest{OperationID: prepared.Plan.OperationID})
+			applied, err = execution.run(ctx, copyCLI)
 			if err != nil {
 				return domain.AdapterResult{}, configPreparedStale(err)
 			}
@@ -145,7 +145,7 @@ func (prepared *preparedCommand) prepareConfigSync(ctx context.Context, argument
 		case "pull":
 			return prepared.prepareConfigPull(ctx, arguments[1:])
 		case "push":
-			request, _, err := parseConfigSyncPushOptions(arguments[1:])
+			request, err := parseConfigSyncPushOptions(arguments[1:])
 			if err != nil {
 				return fmt.Errorf("%w: %v", errConfigUsage, err)
 			}
@@ -187,10 +187,8 @@ func (prepared *preparedCommand) prepareConfigSync(ctx context.Context, argument
 		return err
 	}
 	execution := &configSyncExecution{approved: plan, action: "config.sync"}
-	execution.run = func(ctx context.Context, _ *CLI, request domain.AdapterRequest) (configsync.Plan, error) {
-		request.Adapter, request.Action = "config-sync", "apply"
-		_, _, err := (configSyncAdapter{plan: execution.current}).Run(ctx, request, nil)
-		return execution.current, err
+	execution.run = func(context.Context, *CLI) (configsync.Plan, error) {
+		return execution.current, configsync.Apply(execution.current)
 	}
 	if materialize {
 		if err := prepared.prepareConfigSyncConsumers(ctx, execution); err != nil {
@@ -295,7 +293,7 @@ func (prepared *preparedCommand) prepareConfigPull(ctx context.Context, argument
 		release()
 		return err
 	}
-	prepared.closeResource = func() error { native.cleanup(cli, context.Background()); release(); return nil }
+	prepared.closeResource = func() error { native.cleanup(); release(); return nil }
 	// A checkout that is only ahead of its upstream stays at its own commit.
 	checkout, consequence := native.expectedHead, "fast-forward the registered configuration checkout"
 	if native.fastForward || native.setAside != "" {
@@ -332,12 +330,9 @@ func (prepared *preparedCommand) prepareConfigPull(ctx context.Context, argument
 		}
 		return cli.checkPreparedConfigGit(ctx, native.checkout, native.expectedHead, native.remote, native.remoteURL)
 	}
-	execution.run = func(ctx context.Context, copyCLI *CLI, request domain.AdapterRequest) (configsync.Plan, error) {
+	execution.run = func(ctx context.Context, copyCLI *CLI) (configsync.Plan, error) {
 		native.preview = execution.current
-		adapter := &configSyncPullAdapter{cli: copyCLI, prepared: native}
-		request.Adapter, request.Action = "config-sync", "pull"
-		_, _, err := adapter.Run(ctx, request, nil)
-		return adapter.plan, err
+		return copyCLI.applyConfigSyncPull(ctx, native)
 	}
 	if materialize {
 		if err := prepared.prepareConfigSyncConsumers(ctx, execution); err != nil {
@@ -356,7 +351,7 @@ func (prepared *preparedCommand) prepareConfigPush(ctx context.Context, request 
 		release()
 		return err
 	}
-	prepared.closeResource = func() error { native.cleanup(cli, context.Background()); release(); return nil }
+	prepared.closeResource = func() error { native.cleanup(); release(); return nil }
 	if len(request.authoring) != 0 && (native.createdCommit || native.preview.NeedsApply()) {
 		if err := cli.checkResourceConfigChanges(ctx, loaded, request.authoring); err != nil {
 			return err
@@ -404,7 +399,7 @@ func (prepared *preparedCommand) prepareConfigPush(ctx context.Context, request 
 		}
 		return cli.checkPreparedConfigGit(ctx, native.checkout, native.expectedHead, native.remote, native.remoteURL)
 	}
-	execution.run = func(ctx context.Context, copyCLI *CLI, adapterRequest domain.AdapterRequest) (configsync.Plan, error) {
+	execution.run = func(ctx context.Context, copyCLI *CLI) (configsync.Plan, error) {
 		unlock := func() {}
 		if len(request.authoring) != 0 && request.authoring[0].scope == config.ScopeYard {
 			var err error
@@ -418,28 +413,26 @@ func (prepared *preparedCommand) prepareConfigPush(ctx context.Context, request 
 			return configsync.Plan{}, err
 		}
 		native.preview = execution.current
-		adapter := &configSyncPushAdapter{cli: copyCLI, prepared: native}
-		adapterRequest.Adapter, adapterRequest.Action = "config-sync", "push-prepare"
-		_, _, err := adapter.Run(ctx, adapterRequest, nil)
+		plan, err := copyCLI.applyConfigSyncPush(ctx, native)
 		if err != nil {
-			return adapter.plan, err
+			return plan, err
 		}
-		if err := adapter.plan.VerifyPublished(); err != nil {
-			return adapter.plan, err
+		if err := plan.VerifyPublished(); err != nil {
+			return plan, err
 		}
-		if err := execution.consumers.apply(ctx, copyCLI, loaded, adapter.plan, copyCLI.options.Stdout); err != nil {
-			return adapter.plan, err
+		if err := execution.consumers.apply(ctx, copyCLI, loaded, plan, copyCLI.options.Stdout); err != nil {
+			return plan, err
 		}
 		if native.pushRequired {
 			head, err := copyCLI.configGitOutput(ctx, native.checkout, "rev-parse", "--verify", "HEAD")
-			if err != nil || strings.TrimSpace(head) != adapter.plan.SourceCommit {
-				return adapter.plan, fmt.Errorf("%w: checkout changed before push", domain.ErrPlanStale)
+			if err != nil || strings.TrimSpace(head) != plan.SourceCommit {
+				return plan, fmt.Errorf("%w: checkout changed before push", domain.ErrPlanStale)
 			}
 			if err := copyCLI.checkConfigGitPushTarget(ctx, native.checkout, native.remote, native.remoteURL); err != nil {
-				return adapter.plan, err
+				return plan, err
 			}
-			if err := copyCLI.configGitRun(ctx, native.checkout, "push", "--porcelain", "--", native.remote, adapter.plan.SourceCommit+":refs/heads/"+native.remoteBranch); err != nil {
-				return adapter.plan, fmt.Errorf("push failed without force: %w; local checkout remains ahead and can be retried with %s config sync push", err, copyCLI.options.Program)
+			if err := copyCLI.configGitRun(ctx, native.checkout, "push", "--porcelain", "--", native.remote, plan.SourceCommit+":refs/heads/"+native.remoteBranch); err != nil {
+				return plan, fmt.Errorf("push failed without force: %w; local checkout remains ahead and can be retried with %s config sync push", err, copyCLI.options.Program)
 			}
 		}
 		execution.consumersApplied = true
@@ -447,9 +440,9 @@ func (prepared *preparedCommand) prepareConfigPush(ctx context.Context, request 
 			fmt.Fprintf(copyCLI.options.Stdout, "config sync push: received %s\n", configCommitCount(native.received))
 		}
 		if native.received == 0 || native.pushRequired {
-			fmt.Fprintf(copyCLI.options.Stdout, "config sync push: pushed %s\n", adapter.plan.SourceCommit)
+			fmt.Fprintf(copyCLI.options.Stdout, "config sync push: pushed %s\n", plan.SourceCommit)
 		}
-		return adapter.plan, nil
+		return plan, nil
 	}
 	if request.materialize {
 		if err := prepared.prepareConfigSyncConsumers(ctx, execution); err != nil {
@@ -510,7 +503,7 @@ func (cli *CLI) configRegistrationGuard(loaded config.Loaded) (func(context.Cont
 
 func (prepared *preparedCommand) prepareConfigConnect(ctx context.Context, arguments []string) error {
 	cli, loaded := prepared.CLI, prepared.Loaded
-	request, _, err := cli.parseConfigSourceConnect(arguments)
+	request, err := cli.parseConfigSourceConnect(arguments)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errConfigUsage, err)
 	}
@@ -546,15 +539,13 @@ func (prepared *preparedCommand) prepareConfigConnect(ctx context.Context, argum
 		}
 		return nil
 	}
-	execution.run = func(ctx context.Context, copyCLI *CLI, request domain.AdapterRequest) (configsync.Plan, error) {
+	execution.run = func(ctx context.Context, copyCLI *CLI) (configsync.Plan, error) {
 		native.preview = execution.current
-		adapter := &configSourceConnectAdapter{cli: copyCLI, prepared: native}
-		request.Adapter, request.Action = "config-source", "connect"
-		_, _, err := adapter.Run(ctx, request, nil)
+		plan, err := copyCLI.connectConfigSource(ctx, native)
 		if err == nil {
 			fmt.Fprintf(copyCLI.options.Stdout, "config sync: connected %s\n", native.checkout)
 		}
-		return adapter.plan, err
+		return plan, err
 	}
 	if request.materialize {
 		if err := prepared.prepareConfigSyncConsumers(ctx, execution); err != nil {
