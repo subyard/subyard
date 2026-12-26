@@ -46,9 +46,19 @@ class Identity(unittest.TestCase):
             def account(user): return SimpleNamespace(pw_uid=1001, pw_gid=1002, pw_dir='/home/'+user)
             with patch.object(m, 'DIRECTORY', directory), patch.object(m, 'MARKER', marker), patch.object(m, 'manager', manager), patch.object(m, 'run', run), patch.object(m.pwd, 'getpwnam', account), patch.object(m.grp, 'getgrgid', return_value=SimpleNamespace(gr_name='old')):
                 with patch.object(m.authority, 'load', side_effect=FileNotFoundError):
+                    for unstable in ('failed', 'activating'):
+                        states[-1] = unstable
+                        with self.assertRaisesRegex(ValueError, 'requires stable owner services'): m.execute('identity-observe', 'source', 'old', 'new', manifest)
+                    states[-1] = 'active'
                     recipe = m.execute('identity-observe', 'source', 'old', 'new', manifest)
                 journal = dict(phase='prepared',plan={})
                 with patch.object(m.authority, 'load', return_value=(journal, recipe)):
+                    for changed in ('activating', 'deactivating', 'failed'):
+                        states[-1] = changed
+                        self.assertEqual(m.execute('identity-observe', 'source', 'old', 'new', manifest), recipe)
+                    enabled[-1] = 'disabled'
+                    with self.assertRaisesRegex(ValueError, 'service intent changed'): m.execute('identity-apply', 'source', 'old', 'new', manifest)
+                    enabled[-1] = 'enabled'
                     m.execute('identity-apply', 'source', 'old', 'new', manifest)
                     self.assertEqual(states, ['inactive']*3)
                     journal['phase'] = 'account-ready'
@@ -84,14 +94,8 @@ class Identity(unittest.TestCase):
         with patch.object(m, 'DIRECTORY', Path('/units')):
             with patch.object(m, 'run', return_value=fields % m.UNITS[1]):
                 self.assertEqual(m.manager(m.UNITS[1])['ActiveState'], 'inactive')
-            with patch.object(m, 'run', return_value=fields % m.UNITS[0]), self.assertRaises(ValueError):
-                m.manager(m.UNITS[0])
-
-    def test_service_waiting_to_restart_is_failed(self):
-        fields = 'LoadState=loaded\nActiveState=activating\nSubState=%s\nUnitFileState=enabled\nFragmentPath=/units/%s\nDropInPaths=\n'
-        for substate in ('auto-restart', 'auto-restart-queued'):
-            with self.subTest(substate), patch.object(m, 'DIRECTORY', Path('/units')), patch.object(m, 'run', return_value=fields % (substate, m.UNITS[0])):
-                self.assertEqual(m.manager(m.UNITS[0])['ActiveState'], 'failed')
+            with patch.object(m, 'run', return_value=fields % m.UNITS[0]):
+                self.assertEqual(m.manager(m.UNITS[0])['ActiveState'], 'activating')
 
     def test_stopping_a_failed_unit_clears_its_failed_state(self):
         state = {'value': 'failed'}; calls = []

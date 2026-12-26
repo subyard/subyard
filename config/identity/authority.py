@@ -55,21 +55,3 @@ def load(source, name, path=JOURNAL, machine=Path('/etc/machine-id'), owner=0, r
     if plan['old']['uid'] != plan['new']['uid'] or plan['old']['gid'] != plan['new']['gid'] or plan['new']['home'] != '/home/'+plan['new']['user']:
         raise ValueError('identity numeric ownership changed')
     return value, recipe
-
-
-def rebooted(value, root=Path('/')):
-    """Only a native boot change permits enabled owned services to restart.
-
-    It never changes the approved active intent or permits changed unit bytes.
-    """
-    before=value['plan'].get('boot')
-    if before is None:return False
-    after=(root/'proc/sys/kernel/random/boot_id').read_text().strip()
-    pattern='[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
-    if not re.fullmatch(pattern,before) or not re.fullmatch(pattern,after):
-        raise ValueError('native boot identity unavailable')
-    return before!=after
-
-
-def active_allowed(active,expected,enabled,restarted=False):
-    return active in ('inactive',expected) or (restarted and (active=='failed' or enabled=='enabled' and active=='active'))

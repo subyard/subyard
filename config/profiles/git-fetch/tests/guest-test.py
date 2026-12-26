@@ -37,7 +37,7 @@ class GuestTests(unittest.TestCase):
         self.timer[0] = 'failed'
         self.assertEqual(runtime.startup(), {'state': 'drift'})
 
-    def test_identity_requiesces_enabled_timer_only_after_verified_reboot(self):
+    def test_identity_requiesces_units_in_any_active_state_and_keeps_intent(self):
         runtime=self.runtime(stopped=True)
         runtime.apply()
         target=dict(user='fixture_next',uid=runtime.uid,gid=runtime.gid,home='/home/fixture_next',group='fixture_next')
@@ -45,13 +45,14 @@ class GuestTests(unittest.TestCase):
         self.assertEqual(recipe['manager'][guest.TIMER],['inactive','enabled'])
         self.timer[0]='active'
         self.service[0]='failed' # Old login may be gone at a pending account cut.
-        with self.assertRaises(ValueError):runtime.identity_check(recipe,'quiesce')
-        runtime.identity_rebooted=True
         fd,lock=self.custody_lock()
         guest.ordinary_custody(runtime,fd,lock)
         runtime.identity_apply(recipe,'quiesce')
         self.assertEqual(self.timer,['inactive','enabled'])
         self.assertEqual(recipe['manager'][guest.TIMER],['inactive','enabled'])
+        self.timer[1]='disabled'
+        with self.assertRaises(ValueError):runtime.identity_check(recipe,'quiesce')
+        self.timer[1]='enabled'
         (self.units/guest.SERVICE).write_text('foreign')
         with self.assertRaises(ValueError):runtime.identity_check(recipe,'quiesce')
 

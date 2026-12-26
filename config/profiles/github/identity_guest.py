@@ -101,4 +101,4 @@ def main(arguments):
         print(json.dumps(dict(phase=None,recipe=observe(old_user,extra[0],source))))
         return
     check(recipe,journal['phase'],apply=action=='identity-apply')
-    print(json.dumps(dict(phase=journal['phase'],recipe=recipe,rebooted=authority.rebooted(journal))))
+    print(json.dumps(dict(phase=journal['phase'],recipe=recipe)))

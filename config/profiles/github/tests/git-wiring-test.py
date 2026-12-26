@@ -23,14 +23,11 @@ identity_spec.loader.exec_module(identity)
 
 
 class WiringTest(unittest.TestCase):
-    def test_identity_reboot_fact_is_separate_from_approved_recipe(self):
+    def test_identity_observation_returns_the_approved_recipe(self):
         recipe={'source':'bound-source'}
-        journal={'phase':'home','plan':{'boot':'original'}}
-        with patch.object(identity.authority,'load',return_value=(journal,recipe)), patch.object(identity.authority,'rebooted',return_value=True) as rebooted, patch.object(identity,'check'), contextlib.redirect_stdout(io.StringIO()) as output:
+        with patch.object(identity.authority,'load',return_value=(dict(phase='home'),recipe)), patch.object(identity,'check'), contextlib.redirect_stdout(io.StringIO()) as output:
             identity.main(['identity-observe','old','new','bound-source'])
-        rebooted.assert_called_once_with(journal)
-        self.assertEqual(json.loads(output.getvalue()),dict(phase='home',recipe=recipe,rebooted=True))
-        self.assertNotIn('rebooted',recipe)
+        self.assertEqual(json.loads(output.getvalue()),dict(phase='home',recipe=recipe))
 
     def test_identity_rebind_preserves_unrelated_git_configuration_and_retries(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary:

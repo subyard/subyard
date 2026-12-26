@@ -55,13 +55,10 @@ def full_runtime():
 
 
 def manager(name):
-    values = dict(line.split('=', 1) for line in run('systemctl', 'show', name, '--property=LoadState,ActiveState,SubState,UnitFileState,FragmentPath,DropInPaths,User,Group,Environment').splitlines() if '=' in line)
-    # A failed service waiting for Restart= has failed; its next start cannot succeed either.
-    # systemd shows auto-restart-queued for some milliseconds before each attempt.
-    if values.get('ActiveState') == 'activating' and values.get('SubState') in ('auto-restart', 'auto-restart-queued'): values['ActiveState'] = 'failed'
+    values = dict(line.split('=', 1) for line in run('systemctl', 'show', name, '--property=LoadState,ActiveState,UnitFileState,FragmentPath,DropInPaths,User,Group,Environment').splitlines() if '=' in line)
     # Discovery is a timer-driven oneshot: a run in progress says nothing about intent.
     if name == UNITS[1] and values.get('ActiveState') in ('activating', 'deactivating'): values['ActiveState'] = 'inactive'
-    if values.get('LoadState') != 'loaded' or values.get('FragmentPath') != str(DIRECTORY/name) or any(Path(path).parent not in TYPE_DROPINS for path in values.get('DropInPaths', '').split()) or values.get('ActiveState') not in ('active', 'inactive', 'failed') or values.get('UnitFileState') not in ('enabled', 'disabled', 'static'):
+    if values.get('LoadState') != 'loaded' or values.get('FragmentPath') != str(DIRECTORY/name) or any(Path(path).parent not in TYPE_DROPINS for path in values.get('DropInPaths', '').split()) or values.get('UnitFileState') not in ('enabled', 'disabled', 'static'):
         raise ValueError('unsafe Orca identity manager envelope')
     return values
 
@@ -126,7 +123,6 @@ def contract_digest(manifest, data):
 def execute(mode, source, user, target_user, manifest):
     try:
         journal, recipe = authority.load(source, 'orca'); phase = journal['phase']
-        restarted=authority.rebooted(journal)
         original, target = recipe['original'], recipe['target']
     except FileNotFoundError:
         if mode != 'identity-observe': raise
@@ -134,7 +130,6 @@ def execute(mode, source, user, target_user, manifest):
         original = dict(user=user, uid=account.pw_uid, gid=account.pw_gid, home=account.pw_dir, group=grp.getgrgid(account.pw_gid).gr_name)
         target = dict(original, user=target_user, group=target_user, home='/home/'+target_user)
         phase = None
-        restarted=False
     if user != original['user'] or target_user != target['user']: raise ValueError('Orca identity account scope changed')
     observed = manifest['observation']
     installed = observed['state'] != 'absent'
@@ -170,7 +165,7 @@ def execute(mode, source, user, target_user, manifest):
         markers = [sha(old_marker), sha(new_marker)]
     immutable = {name: sha(value) for name, value in zip(manifest['files'], data) if name != str(DIRECTORY/UNITS[0])}
     states = [manager(name) for name in services]
-    if phase is None and any(row['ActiveState']=='failed' for row in states):raise ValueError('Orca identity requires stable owner services')
+    if phase is None and any(row['ActiveState'] not in ('active','inactive') for row in states):raise ValueError('Orca identity requires stable owner services')
     for row in states[:len(rebound)]:
         allowed = (original,) if phase is None else (original, target)
         if not any(row.get('User') == account['user'] and row.get('Group') == account['group'] and 'HOME='+account['home'] in row.get('Environment', '').split() for account in allowed):
@@ -181,7 +176,8 @@ def execute(mode, source, user, target_user, manifest):
         if immutable != recipe['immutable'] or [sha(value) for value in before] != recipe['before'] or [sha(value) for value in after] != recipe['after'] or markers != recipe['marker']:
             raise ValueError('Orca identity source changed')
         for row, expected in zip(states, recipe['manager']):
-            if row['UnitFileState'] != expected['UnitFileState'] or not authority.active_allowed(row['ActiveState'],expected['ActiveState'],expected['UnitFileState'],restarted): raise ValueError('Orca identity service intent changed')
+            # The rename stops these units and a reboot can fail them: the active state is restored, never compared.
+            if row['UnitFileState'] != expected['UnitFileState']: raise ValueError('Orca identity service intent changed')
     if mode == 'identity-observe': return recipe
     if phase in ('prepared', 'quiesced', 'home', 'account'):
         for name in reversed(services): stop(name)

@@ -92,17 +92,9 @@ def run(arguments):
         if digest(before) not in (captured['before'],captured['after']) or digest(unit_bytes)!=captured['unit'] or digest(read(engine,0o700))!=captured['engine']:
             raise ValueError('broker identity artifacts changed')
         if captured['installed']:
-            fields=dict(line.split('=',1) for line in manager(unit,'show','--property=ActiveState,SubState,UnitFileState,FragmentPath').splitlines() if '=' in line)
-            expected=captured['manager']
-            active=fields.get('ActiveState')
-            allowed=active in (expected.get('ActiveState'),'inactive')
-            # The host broker survives a guest reboot, but its SSH child may
-            # fail while the guest is down. Only the protected guest journal's
-            # boot change permits that exact owned service to be re-quiesced.
-            # systemd shows auto-restart-queued for some milliseconds before each attempt.
-            if not allowed and result.get('rebooted') is True and expected.get('ActiveState')=='active':
-                allowed=active=='failed' or (active=='activating' and fields.get('SubState') in ('auto-restart', 'auto-restart-queued'))
-            if fields.get('FragmentPath')!=str(unit_path) or fields.get('UnitFileState')!=expected.get('UnitFileState') or not allowed:
+            fields=dict(line.split('=',1) for line in manager(unit,'show','--property=UnitFileState,FragmentPath').splitlines() if '=' in line)
+            # The rename stops the service and a reboot can fail it: its active state is restored, never compared.
+            if fields.get('FragmentPath')!=str(unit_path) or fields.get('UnitFileState')!=captured['manager'].get('UnitFileState'):
                 raise ValueError('broker identity manager changed')
     if action=='identity-observe':
         print(json.dumps(recipe));return
@@ -128,8 +120,10 @@ def run(arguments):
             finally:os.close(descriptor)
         finally:
             if os.path.exists(temporary):os.unlink(temporary)
-    if captured['manager']['ActiveState']=='active':manager(unit,'start')
+    expected=captured['manager']
+    manager(unit,'start' if expected['ActiveState']=='active' else 'stop')
 
     fields=dict(line.split('=',1) for line in manager(unit,'show','--property=ActiveState,UnitFileState,FragmentPath').splitlines() if '=' in line)
-    if fields != captured['manager'] or digest(read(path,0o600))!=captured['after']:
+    restored=(fields.get('ActiveState')=='active')==(expected['ActiveState']=='active')
+    if not restored or any(fields.get(key)!=expected[key] for key in ('UnitFileState','FragmentPath')) or digest(read(path,0o600))!=captured['after']:
         raise ValueError('broker identity restoration failed')
