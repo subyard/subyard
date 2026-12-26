@@ -19,6 +19,7 @@ internal/
   ├── application/operation             prepared-operation lifecycle and exact plans
   ├── application/owners                owner inventories, yard routes and project resolution
   ├── application/hosts                 owner host registration and rename
+  ├── application/settings              configuration repository, targets, apply, sync, authoring and repair
   ├── application/yards                 yard identity, rename and rename adoption
   ├── application/projects              project selection, admission, copy, export and removal
   ├── application/sessions              yard shell, logs and usage, and SSH-agent grants
@@ -29,6 +30,7 @@ internal/
   ├── application/lifecycle             start and stop of a yard
   ├── application/profiles              profile changes, provision, integrations and owner services
   ├── application/resources             resource operations, public ingress and startup activation
+  ├── guestconfig                       vocabulary of the config files Subyard writes in a yard
   ├── releasegate                       yard-scoped release gate verdict and recovery advice
   ├── application, credential           routing/reconciliation and credential DAG policy
   ├── ownerapi                          typed owner queries and session preparation
@@ -712,7 +714,7 @@ Private configuration Git transport is separate: it uses the operator's Git and 
 configuration, not this gate. A configuration command that plans and applies against an SSH remote
 shares one OpenSSH control master per endpoint through `GIT_SSH_COMMAND`: Git's first connection
 starts it in a private temporary directory, and it persists until the prepared command closes
-(`internal/cli/config_git_ssh.go`). Each master reports its own PID over its socket after the Git
+(`internal/adapters/hostruntime/config_git_ssh.go`). Each master reports its own PID over its socket after the Git
 command that started it; it is pinned by a pidfd and accepted only as this user's process with the
 exact `ssh: <socket> [mux]` title. A watchdog, the engine re-run as the hidden
 `_config-git-ssh-watchdog` verb, reads a pipe whose only writer is the CLI process and pins each
