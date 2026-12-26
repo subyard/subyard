@@ -216,10 +216,10 @@ func shippedManifest(t *testing.T) command.Manifest {
 // it to a child or a prepared command.
 func TestAdmissionIsReadOnlyByTheGate(t *testing.T) {
 	allowed := map[string][]string{
-		"gateRecord":   {"yard_gate_verdict.go:gateAdmission", "yard_gate_verdict.go:gateSkipped", "cli.go:Handle"},
+		"gateRecord":   {"yard_gate_verdict.go:gateAdmission", "yard_gate_verdict.go:gateSkipped", "rpc_methods_operations.go:executeOperation"},
 		"gateDeclared": {"yard_gate_verdict.go:setGateSubject", "yard_gate_verdict.go:gateSubject"},
-		"gatePlanned":  {"yard_gate_verdict.go:bindGate", "cli.go:Handle"},
-		"gateAdmitted": {"admission.go:admitReleaseGate", "admission.go:admitTeardownGate", "admission.go:admitTeardownInvocation", "admission.go:admitRPCOperation", "invocation.go:run", "invocation.go:internalEntry", "invocation.go:earlyStage", "invocation.go:gateStage", "invocation.go:scopeStage", "cli.go:Handle", "cli.go:runReleaseTransitionYardCommand", "registered_yard_migration.go:finishRegisteredInitMigrations", "yard_gate_verdict.go:gateAdmission", "yard_scoped_gate.go:guardEffects", "resource_commands.go:runResourceCommand"},
+		"gatePlanned":  {"yard_gate_verdict.go:bindGate", "rpc_methods_operations.go:executeOperation"},
+		"gateAdmitted": {"admission.go:admitReleaseGate", "admission.go:admitTeardownGate", "admission.go:admitTeardownInvocation", "admission.go:admitRPCOperation", "invocation.go:run", "invocation.go:internalEntry", "invocation.go:earlyStage", "invocation.go:gateStage", "invocation.go:scopeStage", "rpc_methods_operations.go:executeOperation", "cli.go:runReleaseTransitionYardCommand", "registered_yard_migration.go:finishRegisteredInitMigrations", "yard_gate_verdict.go:gateAdmission", "yard_scoped_gate.go:guardEffects", "resource_commands.go:runResourceCommand"},
 	}
 	files, err := filepath.Glob(filepath.Join(repositoryRoot(t), "internal/cli/*.go"))
 	if err != nil {

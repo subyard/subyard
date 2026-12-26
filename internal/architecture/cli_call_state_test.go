@@ -16,7 +16,6 @@ var callAdmissionWriters = map[string][]string{
 	"admission.go:admitReleaseGate":                               {"gateAdmitted"},
 	"admission.go:admitTeardownGate":                              {"gateAdmitted"},
 	"admission.go:admitTeardownInvocation":                        {"allowResetYard", "gateAdmitted"},
-	"cli.go:Handle":                                               {"gateAdmitted"},
 	"invocation.go:admitStage":                                    {"suppressAudit", "yardStateDispatch"},
 	"invocation.go:earlyStage":                                    {"gateAdmitted", "localMetadataDiagnostics"},
 	"invocation.go:gateStage":                                     {"gateAdmitted", "registeredInitMigrated"},
@@ -26,6 +25,7 @@ var callAdmissionWriters = map[string][]string{
 	"invocation.go:scopeStage":                                    {"gateAdmitted"},
 	"invocation.go:selectServiceStage":                            {"serviceExpectedOwner", "serviceRemote", "serviceSelection", "suppressAudit"},
 	"registered_yard_migration.go:finishRegisteredInitMigrations": {"gateAdmitted", "profileOfferSuppressed"},
+	"rpc_methods_operations.go:executeOperation":                  {"gateAdmitted"},
 	"teardown_command.go:runFullTeardownRecovery":                 {"fullTeardownRecovery"},
 }
 
@@ -34,7 +34,6 @@ var callAdmissionWriters = map[string][]string{
 // shrinks: such a value belongs in the admission, a child's construction or
 // the prepared command.
 var callParameterWritersAfterAdmission = map[string][]string{
-	"prepared_command.go:prepareCommand":      {"serviceSelection"},
 	"prepared_command.go:prepareOrdinaryInit": {"initDefaultIsolation"},
 }
 

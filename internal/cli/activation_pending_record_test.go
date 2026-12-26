@@ -23,9 +23,14 @@ func TestActivationPendingRecordBindsExactFacts(t *testing.T) {
 	if err := writeActivationPendingRecord(home, record); err != nil {
 		t.Fatal(err)
 	}
-	path, _ := activationPendingRecordPath(home, "named", "sample-runtime")
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+	path := filepath.Join(home, "activation-pending/v1/named/sample-runtime.json")
+	if info, err := os.Stat(path); err != nil || info.Mode() != 0o600 {
 		t.Fatalf("record mode: %v %v", info, err)
+	}
+	// Another release reads this record, so its bytes are frozen.
+	if payload, err := os.ReadFile(path); err != nil || string(payload) != `{"schemaVersion":1,"yard":"named","project":"subyard-named","instance":"yard-named","owner":"sample-runtime","actual":"`+
+		record.Actual+`","desired":"`+record.Desired+`","inputs":"inputs-1","message":"yard named: sample-runtime failed"}`+"\n" {
+		t.Fatalf("record bytes: %s %v", payload, err)
 	}
 	stored, found, err := pendingActivation(home, record)
 	if err != nil || !found || stored.Message != record.Message {
