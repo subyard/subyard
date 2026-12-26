@@ -88,9 +88,10 @@ class Identity(unittest.TestCase):
                 m.manager(m.UNITS[0])
 
     def test_service_waiting_to_restart_is_failed(self):
-        fields = 'LoadState=loaded\nActiveState=activating\nSubState=auto-restart\nUnitFileState=enabled\nFragmentPath=/units/%s\nDropInPaths=\n'
-        with patch.object(m, 'DIRECTORY', Path('/units')), patch.object(m, 'run', return_value=fields % m.UNITS[0]):
-            self.assertEqual(m.manager(m.UNITS[0])['ActiveState'], 'failed')
+        fields = 'LoadState=loaded\nActiveState=activating\nSubState=%s\nUnitFileState=enabled\nFragmentPath=/units/%s\nDropInPaths=\n'
+        for substate in ('auto-restart', 'auto-restart-queued'):
+            with self.subTest(substate), patch.object(m, 'DIRECTORY', Path('/units')), patch.object(m, 'run', return_value=fields % (substate, m.UNITS[0])):
+                self.assertEqual(m.manager(m.UNITS[0])['ActiveState'], 'failed')
 
     def test_stopping_a_failed_unit_clears_its_failed_state(self):
         state = {'value': 'failed'}; calls = []

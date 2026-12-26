@@ -1200,9 +1200,10 @@ for path, value in (
             with patch.object(guest,'systemctl',return_value='\n'.join(key+'='+value for key,value in fields.items())):
                 observed=guest.Runtime.manager(runtime,guest.COLLECTOR)
             self.assertEqual(observed['NoNewPrivileges'],'no')
-            fields.update(ActiveState='activating',SubState='auto-restart',NoNewPrivileges='yes')
-            with patch.object(guest,'systemctl',return_value='\n'.join(key+'='+value for key,value in fields.items())):
-                self.assertEqual(guest.Runtime.manager(runtime,guest.COLLECTOR)['ActiveState'],'failed')
+            for substate in ('auto-restart','auto-restart-queued'):
+                fields.update(ActiveState='activating',SubState=substate,NoNewPrivileges='yes')
+                with patch.object(guest,'systemctl',return_value='\n'.join(key+'='+value for key,value in fields.items())):
+                    self.assertEqual(guest.Runtime.manager(runtime,guest.COLLECTOR)['ActiveState'],'failed')
 
     def test_unit_failure_projection_reports_predicates_without_private_native_fields(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as name:
