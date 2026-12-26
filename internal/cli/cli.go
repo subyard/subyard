@@ -2907,7 +2907,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if err != nil {
 			// Clients plan setup exactly, so a refused plan is a refused attempt.
 			operationCLI.recordSetupRefusal(definition, request, false, operationLoaded.Context.YardName, "preparation_failed", err)
-			return nil, preparationRPCError(definition, err)
+			return nil, handler.planRefusal(definition, err)
 		}
 		keep := false
 		defer func() {
