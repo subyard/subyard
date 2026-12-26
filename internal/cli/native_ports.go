@@ -54,8 +54,8 @@ type NativePorts interface {
 	// LockSSHAgent ends the SSH-agent grant of a yard name.
 	LockSSHAgent(ctx context.Context, dataHome, yard string) error
 	// SSHAgentGrants keeps the SSH-agent grant of a yard. dispatcher runs its
-	// worker; an unlock reads the key passphrase from the given streams.
-	SSHAgentGrants(yard domain.Context, dispatcher string, environment []string, stdin io.Reader, stdout, stderr io.Writer) sessions.SSHAgentGrants
+	// worker; an unlock reads the key passphrase from the operator's terminal.
+	SSHAgentGrants(yard domain.Context, dispatcher string, environment []string) sessions.SSHAgentGrants
 	// Terminal runs host programs on the operator's streams.
 	Terminal(environment []string, directory string, stdin io.Reader, stdout, stderr io.Writer) sessions.Terminal
 	// StatusFacts reads the resource, integration, security and space facts of a yard.

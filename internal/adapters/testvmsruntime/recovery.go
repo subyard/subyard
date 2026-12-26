@@ -179,7 +179,7 @@ func (runtime *Runtime) RecoverExpectedSlot(
 				if err := runtime.handleQuarantineLocked(
 					ctx, store, startedSlot.SlotID, cause,
 				); err != nil {
-					_, finishErr := store.FinishRecovery(startedSlot.SlotID, err, "", "")
+					_, finishErr := store.FinishRecovery(startedSlot.SlotID, err, "")
 					return errors.Join(err, finishErr)
 				}
 				lifted := startedSlot.holdLifted
@@ -254,7 +254,7 @@ func (runtime *Runtime) completeRecovery(
 	startedAt := runtime.Now().UTC()
 	if startedSlot.holdLifted {
 		if err := runtime.recordHoldEnded(startedSlot, "manual"); err != nil {
-			_, finishErr := store.FinishRecovery(slotID, err, "", "")
+			_, finishErr := store.FinishRecovery(slotID, err, "")
 			return errors.Join(fmt.Errorf("persist hold end: %w", err), finishErr)
 		}
 	}
@@ -270,7 +270,7 @@ func (runtime *Runtime) completeRecovery(
 		Context:            leaseContextFromSlot(startedSlot),
 		agentClientID:      startedSlot.ClientID,
 	}); err != nil {
-		_, finishErr := store.FinishRecovery(slotID, err, "", "")
+		_, finishErr := store.FinishRecovery(slotID, err, "")
 		return errors.Join(fmt.Errorf("persist recovery start: %w", err), finishErr)
 	}
 	rebuildErr := runtime.rebuildSlotPair(ctx, startedSlot)
@@ -279,7 +279,7 @@ func (runtime *Runtime) completeRecovery(
 		duration = 0
 	}
 	if rebuildErr == nil {
-		finished, finishErr := store.FinishRecovery(slotID, nil, "", "")
+		finished, finishErr := store.FinishRecovery(slotID, nil, "")
 		if finishErr != nil {
 			rebuildErr = finishErr
 		} else if finished.State == SlotQuarantined {
@@ -341,14 +341,13 @@ func (runtime *Runtime) completeRecovery(
 		agentClientID:      current.ClientID,
 	})
 	if eventErr != nil {
-		_, finishErr := store.FinishRecovery(slotID, rebuildErr, "", "")
+		_, finishErr := store.FinishRecovery(slotID, rebuildErr, "")
 		return errors.Join(rebuildErr, eventErr, finishErr)
 	}
 	finished, finishErr := store.FinishRecovery(
 		slotID,
 		rebuildErr,
 		failureEvent.EventID,
-		"",
 	)
 	if finishErr != nil {
 		return errors.Join(rebuildErr, finishErr)

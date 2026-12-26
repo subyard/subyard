@@ -424,7 +424,7 @@ func TestOwnerRPCNegotiatesAndDispatchesTypedQueries(t *testing.T) {
 			if negotiated.Version != 1 || negotiated.EngineVersion != Version {
 				t.Fatalf("negotiation=%#v", negotiated)
 			}
-			for _, capability := range []string{profileListCapability, settingsListCapability, hostSyncStatusCapability, sessionPrepareCapability, rpc.CapabilityOperationExactPlanV1, rpc.CapabilityOperationStepsV1} {
+			for _, capability := range []string{rpc.CapabilityProfileListV1, rpc.CapabilitySettingsListV1, rpc.CapabilityHostSyncStatusV1, rpc.CapabilitySessionPrepareV1, rpc.CapabilityOperationExactPlanV1, rpc.CapabilityOperationStepsV1} {
 				if !slices.Contains(negotiated.Capabilities, capability) {
 					t.Fatalf("capability missing: %s", capability)
 				}

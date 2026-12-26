@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 )
@@ -55,13 +56,13 @@ func (runtime *Runtime) inspectConfigLayoutRollback(ctx context.Context, target 
 	if !requiresCache {
 		return nil, nil
 	}
-	var output boundedResponseBuffer
+	output := childwork.BoundedOutput{Limit: maximumCandidateResponseBytes + 1}
 	metadataErr := runtime.runVerifiedCandidate(ctx, target, request.RuntimeRoot, []string{"--command-options", "config"}, nil, &output, "")
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	local, git := false, false
-	if target.commandManifestBound && metadataErr == nil && output.Len() <= maximumCandidateResponseBytes {
+	if target.commandManifestBound && metadataErr == nil && len(output.Bytes()) <= maximumCandidateResponseBytes {
 		for _, option := range strings.Fields(output.String()) {
 			local = local || option == "--local"
 			git = git || option == "--git"

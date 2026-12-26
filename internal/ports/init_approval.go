@@ -12,13 +12,7 @@ type InitApproval struct {
 	// LegacyIntegrations is the fingerprint of the first integration adoption; ""
 	// permits none.
 	LegacyIntegrations string
-	// Profile and ProvisionProfile are the selected profile and the one that a
-	// profile command provisions.
-	Profile, ProvisionProfile string
-	// ResourceCommand and ResourceArguments continue with a resource after init.
-	ResourceCommand   string
-	ResourceArguments []string
-	Reset             ResetApproval
+	Reset              ResetApproval
 }
 
 // InitPlan is a plan that its platform prepared and alone can read.

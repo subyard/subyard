@@ -11,6 +11,7 @@ import (
 	"io"
 	"slices"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 )
@@ -151,7 +152,7 @@ func (runtime *Runtime) invokeVerifiedRecoveryTransition(
 	if err != nil {
 		return releasetransition.RecoveryProcessResponse{}, err
 	}
-	var stdout boundedResponseBuffer
+	stdout := childwork.BoundedOutput{Limit: maximumCandidateResponseBytes + 1}
 	processRuntime := *runtime
 	if capabilityProbe {
 		// An older owner may reject the optional probe before V1 fallback.

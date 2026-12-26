@@ -3606,7 +3606,7 @@ Unknown fields, unsupported versions, unsafe relative paths and duplicate consum
   they cannot hang or reset the polling budget.
   Core polls transient owners concurrently once per second under one deadline and stops polling an owner
   once it is ready or has stable drift. Cancellation kills each probe's process group, with
-  up to one additional second for output drain. Lifecycle-only cleanup declarations cannot
+  up to two additional seconds for output drain. Lifecycle-only cleanup declarations cannot
   opt in; infrastructure needs its own owning readiness contract.
 - `managed_paths` declares owned `data`/`operator` paths for teardown assessment, with optional
   `{yard}` substitution; the hook still owns physical cleanup and ownership checks. Teardown and

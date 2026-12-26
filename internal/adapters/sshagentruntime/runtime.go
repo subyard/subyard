@@ -45,10 +45,8 @@ type Config struct {
 type Status = domain.SSHAgentStatus
 
 type Manager struct {
-	Config         Config
-	Stdin          io.Reader
-	Stdout, Stderr io.Writer
-	Environment    []string
+	Config      Config
+	Environment []string
 }
 
 type daemonConfig struct {

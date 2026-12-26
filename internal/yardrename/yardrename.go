@@ -548,7 +548,7 @@ func replaceSettingsFile(configHome, path string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	return config.CompareAndSwapLocalSettingsAt(root, relative, config.BindPersistentSnapshot(current), content, nil, nil, nil)
+	return config.CompareAndSwapLocalSettingsAt(root, relative, config.BindPersistentSnapshot(current), content)
 }
 
 func (engine Engine) forward(ctx context.Context, plan Plan) error {

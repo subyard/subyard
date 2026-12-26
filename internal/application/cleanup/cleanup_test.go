@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/setup"
@@ -196,6 +198,27 @@ func TestCleanupCheckpointIsPrivateAndYardScoped(t *testing.T) {
 	}
 	if _, err := ReadJournal(path); err == nil {
 		t.Fatal("shared unsafe checkpoint accepted")
+	}
+}
+
+func TestRetirementReaderRefusesAFIFO(t *testing.T) {
+	yard := domain.Context{IncusProject: "one", YardInstanceName: "yard", Paths: domain.RuntimePaths{DataHome: testkit.TempDir(t)}}
+	path := RetirementPath(yard)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { _, err := ReadRetirement(yard); result <- err }()
+	select {
+	case err := <-result:
+		if err == nil || err.Error() != "unsafe hard cleanup retirement receipt" {
+			t.Fatalf("FIFO receipt: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("reading a FIFO receipt waits for a writer")
 	}
 }
 

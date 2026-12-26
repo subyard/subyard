@@ -281,7 +281,7 @@ func (runtime *Runtime) inspectGoSourceAdmission(ctx context.Context, root, conf
 		return proof, releasetransition.ErrProtectedStoreStale
 	}
 	phase = "legacy history"
-	legacy, err := migration.InspectSourceHistory(ctx, migration.ReleaseOptions{RuntimeRoot: root, ConfigHome: configHome, Version: verified.version, RegistryPath: filepath.Join(verified.candidate.root, "config", "release-transition.json")})
+	legacy, err := migration.InspectSourceHistory(ctx, migration.ReleaseOptions{ConfigHome: configHome})
 	if err != nil {
 		return proof, err
 	}

@@ -140,26 +140,18 @@ type Runtime struct {
 	// LegacyIntegrationFingerprint binds the reviewed initial adoption until its
 	// first inventory publication. Retries with established evidence ignore it.
 	LegacyIntegrationFingerprint string
-	// LaunchEnvironment retains unresolved caller inputs separately from yard settings.
-	LaunchEnvironment []string
-	// InitProfile preserves the explicitly selected profile.
-	InitProfile string
-	// ProvisionProfile retains composed provisioning selection.
-	ProvisionProfile string
-	// ResourceCommand and ResourceArguments retain validated resource bring-up.
-	ResourceCommand   string
-	ResourceArguments []string
-	Stdin             io.Reader
-	Stdout            io.Writer
-	Stderr            io.Writer
-	Incus             IncusReader
-	ConfigWriter      ports.InstanceConfigWriter
-	Executor          ports.InstanceExecutor
-	Yard              domain.Context
-	PowerYards        []domain.Context
-	SRVPool           string
-	SRVVolume         string
-	HostDeviceRoot    string
+
+	Stdin          io.Reader
+	Stdout         io.Writer
+	Stderr         io.Writer
+	Incus          IncusReader
+	ConfigWriter   ports.InstanceConfigWriter
+	Executor       ports.InstanceExecutor
+	Yard           domain.Context
+	PowerYards     []domain.Context
+	SRVPool        string
+	SRVVolume      string
+	HostDeviceRoot string
 	// ProcRoot replaces /proc for the host's user namespace map when supplied.
 	ProcRoot      string
 	NetworkPolicy YardNetworkPolicy
@@ -1196,8 +1188,6 @@ func (runtime Runtime) WithInitApproval(approval ports.InitApproval) Runtime {
 	runtime.ApprovedPersist = approval.Persist
 	runtime.AdoptLegacyIntegrations = approval.LegacyIntegrations != ""
 	runtime.LegacyIntegrationFingerprint = approval.LegacyIntegrations
-	runtime.InitProfile, runtime.ProvisionProfile = approval.Profile, approval.ProvisionProfile
-	runtime.ResourceCommand, runtime.ResourceArguments = approval.ResourceCommand, slices.Clone(approval.ResourceArguments)
 	runtime.TeardownResources, runtime.TeardownArtifacts = slices.Clone(approval.Reset.Resources), approval.Reset.Artifacts
 	runtime.TeardownServices = approval.Reset.Services
 	return runtime
@@ -1536,18 +1526,17 @@ func (runtime Runtime) testVMBackend(desired domain.DesiredPower) (*testvmsrunti
 		return nil, err
 	}
 	return &testvmsruntime.Backend{
-		RepositoryRoot:        runtime.RepositoryRoot,
-		LogicalRepositoryRoot: runtime.LogicalRepositoryRoot,
-		DataHome:              runtime.Yard.Paths.DataHome,
-		ConfigHome:            runtime.Yard.Paths.ConfigHome,
-		Dispatcher:            environment["SUBYARD_DISPATCHER_PATH"],
-		Project:               runtime.Yard.IncusProject,
-		Instance:              runtime.Yard.YardInstanceName,
-		YardName:              runtime.Yard.YardName,
-		DesiredPower:          desired,
-		HostMemory:            extras["SUBYARD_EXTRAS_HOST_MEMORY"] == "1",
-		Environment:           environment,
-		Output:                runtime.Stderr,
+		RepositoryRoot: runtime.RepositoryRoot,
+		DataHome:       runtime.Yard.Paths.DataHome,
+		ConfigHome:     runtime.Yard.Paths.ConfigHome,
+		Dispatcher:     environment["SUBYARD_DISPATCHER_PATH"],
+		Project:        runtime.Yard.IncusProject,
+		Instance:       runtime.Yard.YardInstanceName,
+		YardName:       runtime.Yard.YardName,
+		DesiredPower:   desired,
+		HostMemory:     extras["SUBYARD_EXTRAS_HOST_MEMORY"] == "1",
+		Environment:    environment,
+		Output:         runtime.Stderr,
 		Start: func(ctx context.Context) error {
 			return runtime.withNetworkStart(ctx, func() error {
 				return runtime.runScript(ctx, runtime.Stderr,
@@ -2559,9 +2548,9 @@ func (runtime Runtime) observeProfileServices(ctx context.Context, postApply boo
 	if state.InstanceFound && strings.EqualFold(state.Instance.Status, "stopped") && instanceIntentionallyStopped(state.Instance) {
 		environment["SUBYARD_PROFILE_STOPPED"] = "1"
 	}
-	output := &profileRuntimeBoundedBuffer{limit: 256}
+	output := &childwork.BoundedOutput{Limit: 256}
 	err = runtime.runScriptEnvironment(ctx, output, environment, "profile-services.sh", "--check")
-	return profileServiceObservation(output.String(), output.exceeded, err)
+	return profileServiceObservation(output.String(), output.Overflow, err)
 }
 
 func profileServiceObservation(output string, exceeded bool, err error) (ports.ReconcileStageObservation, error) {
@@ -2619,9 +2608,9 @@ func (runtime Runtime) ProfileServicePostApplyConverged(ctx context.Context, nam
 
 func (runtime Runtime) scopedProfileServiceObservation(ctx context.Context, name string, environment map[string]string) (ports.ReconcileStageObservation, error) {
 	ctx = readOnlyProbeContext(ctx)
-	output := &profileRuntimeBoundedBuffer{limit: 256}
+	output := &childwork.BoundedOutput{Limit: 256}
 	err := runtime.runScriptEnvironment(ctx, output, environment, "profile-services.sh", "--check", name)
-	return profileServiceObservation(output.String(), output.exceeded, err)
+	return profileServiceObservation(output.String(), output.Overflow, err)
 }
 
 func (runtime Runtime) ApplyProfileService(ctx context.Context, name string, artifacts []ports.TeardownArtifact) error {
