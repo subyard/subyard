@@ -172,8 +172,8 @@
 - `yard -Y YARD emu down` and `emu revoke` for a yard on another host now work. Before, they stopped
   with `exact resource mutations require a v2 native plan`.
 - `yard herdr sync` and `yard orca sync` now show their steps and check the result. They still ask for
-  no confirmation. If something else changes the projects during `orca sync`, it can stop with a stale
-  plan; repeat it.
+  no confirmation. If the project list changes while `orca sync` runs, it can stop and ask you to run it
+  again.
 
 ### Yard RPC: apps of a yard and their clients
 
