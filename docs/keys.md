@@ -99,7 +99,10 @@ A profile can also exclude source paths through its shipped
 A credential whose consumer belonged to a removed profile, such as `staging-env`, `qa-secrets` and
 `qa-pool` of the removed `openclaw`, stays encrypted in the ledger. It still syncs, rotates and is
 listed, but no command writes its file any more, and new credentials cannot use the consumer. A file
-written earlier stays until `yard keys delete` or `yard keys revoke` removes it with the credential.
+written earlier stays until `yard keys delete` or `yard keys revoke` removes it with the credential;
+the file of an exclusive credential also goes when the credential is assigned to another yard. `yard keys
+move` refuses such a credential, because Subyard can no longer stop what uses it on the old yard. Add the
+value again with `--consumer none`, then delete the old credential.
 
 ## Merge and recovery rules
 

@@ -19,7 +19,6 @@ import (
 
 	"github.com/Subyard/Subyard/internal/credential"
 	"github.com/Subyard/Subyard/internal/domain"
-	"github.com/Subyard/Subyard/internal/profile"
 )
 
 type Prepared struct {
@@ -997,7 +996,7 @@ func (runtime *Runtime) materializationChanged(ctx context.Context, zone string)
 			if !mapped {
 				continue
 			}
-			if head.State != "active" {
+			if runtime.removesConsumerFile(head) {
 				if _, err := os.Lstat(destination); err == nil {
 					changed = true
 				} else if !errors.Is(err, os.ErrNotExist) {
@@ -2645,7 +2644,7 @@ func (runtime *Runtime) materializeCredential(ctx context.Context, scope ledgerS
 	if err != nil || !mapped {
 		return err
 	}
-	if head.State != "active" {
+	if runtime.removesConsumerFile(head) {
 		if err := os.Remove(destination); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -2714,18 +2713,25 @@ func (runtime *Runtime) materializeCredential(ctx context.Context, scope ledgerS
 }
 
 // materializedPath is where the head's consumer file is written or removed. An
-// active credential of a removed profile maps to none, so it stays encrypted.
+// active credential of a removed profile maps to none, so it stays encrypted,
+// unless it is assigned to another yard: then its file here still has to go.
 func (runtime *Runtime) materializedPath(head domain.CredentialMetadata) (string, bool, error) {
 	path, mapped, err := runtime.consumerPath(head.Consumer, head.Zone)
-	if head.State == "active" && runtime.retiredConsumer(head.Consumer) {
+	if err != nil || !mapped || head.State != "active" || !runtime.retiredConsumer(head.Consumer) {
+		return path, mapped, err
+	}
+	if _, err := runtime.Identity(); err != nil {
 		return "", false, err
 	}
-	return path, mapped, err
+	return path, head.Exclusive && !runtime.ownAssignment(head.AssignedYard), nil
 }
 
-func (runtime *Runtime) retiredConsumer(name string) bool {
-	return slices.ContainsFunc(runtime.retiredConsumers, func(consumer profile.Consumer) bool { return consumer.ID == name })
+// removesConsumerFile reports whether the head's mapped file is only removed.
+func (runtime *Runtime) removesConsumerFile(head domain.CredentialMetadata) bool {
+	return head.State != "active" || runtime.retiredConsumer(head.Consumer)
 }
+
+func (runtime *Runtime) retiredConsumer(name string) bool { return runtime.retiredOwners[name] != "" }
 
 // checkNewConsumer refuses a consumer that a new credential cannot use.
 func (runtime *Runtime) checkNewConsumer(consumer, zone string) error {
@@ -3135,6 +3141,7 @@ type materializationFact struct {
 	Scope       ledgerScope
 	Head        domain.CredentialMetadata
 	Destination string
+	Remove      bool
 }
 
 func (runtime *Runtime) materializationSnapshot(ctx context.Context, zone string) ([]materializationFact, error) {
@@ -3156,7 +3163,7 @@ func (runtime *Runtime) materializationSnapshot(ctx context.Context, zone string
 				if !mapped {
 					continue
 				}
-				facts = append(facts, materializationFact{scope, head, path})
+				facts = append(facts, materializationFact{scope, head, path, runtime.removesConsumerFile(head)})
 			}
 		}
 	}
@@ -3178,9 +3185,9 @@ func (prepared Prepared) withMaterializationPlan(facts []materializationFact) Pr
 		decision = domain.StepSkip
 	}
 	for i, fact := range facts {
-		desired := "mapped consumer absent"
-		if fact.Head.State == "active" {
-			desired = "authorized active revision materialized with mode 0600"
+		desired := "authorized active revision materialized with mode 0600"
+		if fact.Remove {
+			desired = "mapped consumer absent"
 		}
 		prepared.Steps = append(prepared.Steps, domain.OperationStep{ID: fmt.Sprintf("consumer-%d", i), Target: "credential/" + fact.Head.CredentialID + "/consumer/" + fact.Head.Consumer + "/zone/" + fact.Head.Zone, Observed: "revision " + fact.Head.RevisionID + " state " + fact.Head.State, Desired: desired, Decision: decision, Preconditions: []string{"captured ledger and owner consumer mapping remain unchanged"}, Verify: "native consumer ownership, permissions and materialization checks succeed", Consequence: "materialize the approved credential consumer " + fact.Head.Consumer + " in zone " + fact.Head.Zone})
 	}
