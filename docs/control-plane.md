@@ -572,7 +572,7 @@ owns this:
   every two minutes. If root needed a prompt while an operation executed, it is withdrawn when the last
   operation ends, whoever obtained it.
 - `yard rpc --root-password` is the same session for a client that sends the password itself, also over
-  SSH (`internal/cli/root_password.go`). Both processes are protected before `input.ready`. `sudo` starts
+  SSH (`internal/cli/root_password.go`). The leader protects itself before `input.ready`. `sudo` starts
   this engine as its askpass program, which protects itself, asks its parent through a socket and
   answers only the marker that `SUDO_PROMPT` gives to the password prompt, or the fixed text of
   `sudo-rs`. The option `-p` would put the marker on every question of the host's policy. The parent

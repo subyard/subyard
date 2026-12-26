@@ -242,7 +242,7 @@ func inMemory(t *testing.T, process int, text string) bool {
 	return false
 }
 
-// While the password exists, nothing of this account reads the processes that have it.
+// While the password exists, nothing of this account reads the engine that has it.
 // The operation starts after it is gone, and its children read the engine again.
 func TestRootPasswordIsGoneBeforeTheOperation(t *testing.T) {
 	client, host := startPasswordClient(t, passwordStep)
@@ -257,10 +257,8 @@ func TestRootPasswordIsGoneBeforeTheOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, process := range []int{host.command.Process.Pid, leader} {
-		if found := readable(process); found != nil {
-			t.Errorf("process %d is readable: %v", process, found)
-		}
+	if found := readable(leader); found != nil {
+		t.Errorf("the engine is readable: %v", found)
 	}
 	if err := os.Remove(hold); err != nil {
 		t.Fatal(err)

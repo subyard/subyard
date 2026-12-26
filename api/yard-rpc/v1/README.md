@@ -414,7 +414,9 @@ or returns a link.
 - The password answers only the password prompt of `sudo`, once. A host that also asks for a
   one-time code or another question refuses with `root-authorization-failed`; run the operation in
   a terminal there. The owner cannot tell this from a wrong password. Where a PAM rule itself asks
-  with the text `Password:`, the password answers that question.
+  with the text `Password:`, or the host's `sudo` policy sets `passprompt_override`, which gives
+  every question the text of the password prompt, the password answers the first question, also
+  one for a one-time code.
 - For another try plan again. A host that counts failures (`pam_faillock`) can count one wrong
   password twice and lock the account sooner than the user expects: never repeat by itself.
 - Closing the input cancels the operation at any time, unlike in a session. After

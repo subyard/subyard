@@ -95,11 +95,6 @@ func (cli *CLI) serveInRootSession(ctx context.Context, yard, form string) int {
 	environment := maps.Clone(cli.baseEnv)
 	if form == rootPasswordForm {
 		delete(environment, envAskpass) // No dialog of this host's desktop.
-		// The password passes on this process's standard input too.
-		if err := protectProcess(); err != nil {
-			cli.errorf("protect the password from memory dumps: %v", err)
-			return 1
-		}
 	}
 	arguments := []string{"rpc", form}
 	if yard != "" {
@@ -301,8 +296,16 @@ func (session *rootSession) ask(ctx context.Context, cli *CLI, diagnostics io.Wr
 		err = errors.New("no confirmed operation is running")
 	}
 	next := "start the session with a safe askpass program in " + envAskpass
-	if err == nil && session.takesPassword && session.password == nil {
-		err, next = errors.New("no password came with the confirmation"), "plan the operation again and confirm it with the administrator password"
+	failed, unanswered := "the password was wrong, the dialog was cancelled,", "the password dialog was not answered"
+	retry, answer := "repeat the command and authorize its root steps", "repeat the command and answer the password dialog"
+	// Nobody saw a dialog in rpc --root-password; its migration child has no askpass program.
+	if session.takesPassword || session.askpass == "" {
+		next = "plan the operation again and confirm it with the administrator password"
+		failed, unanswered = "the password was wrong, the host asked for more than a password,", "the host did not answer"
+		retry, answer = next, next
+		if session.password == nil {
+			err = errors.New("no unused password came with the confirmation")
+		}
 	}
 	if err != nil {
 		return &rootAuthorizationError{
@@ -326,13 +329,13 @@ func (session *rootSession) ask(ctx context.Context, cli *CLI, diagnostics io.Wr
 		return stopped()
 	case err != nil && asking.Err() != nil:
 		return session.refuse(cli.operationID(), &rootAuthorizationError{
-			code: rootAuthorizationTimedOut, next: "repeat the command and answer the password dialog",
-			err: fmt.Errorf("authorize root steps for %s: the password dialog was not answered within %s", operation, rootAskTimeout),
+			code: rootAuthorizationTimedOut, next: answer,
+			err: fmt.Errorf("authorize root steps for %s: %s within %s", operation, unanswered, rootAskTimeout),
 		})
 	case err != nil:
 		return session.refuse(cli.operationID(), &rootAuthorizationError{
-			code: rootAuthorizationFailed, next: "repeat the command and authorize its root steps",
-			err: fmt.Errorf("authorize root steps for %s: the password was wrong, the dialog was cancelled, the host asked for more than a password, or this account may not use sudo: %w", operation, err),
+			code: rootAuthorizationFailed, next: retry,
+			err: fmt.Errorf("authorize root steps for %s: %s or this account may not use sudo: %w", operation, failed, err),
 		})
 	}
 	if !cli.sudoAvailableWithoutPrompt(ctx) {

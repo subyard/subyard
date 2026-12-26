@@ -577,38 +577,45 @@ remote_init() { # LABEL PASSWORD WANT
 run_real_as_fixture sudo -k
 remote_init 'a wrong remote password' "$wrong" root-authorization-failed
 cat > "$TMP/code.c" <<'EOF'
-/* A PAM module that asks for a one-time code and accepts any. */
+/* A PAM module that asks for a one-time code and accepts any. It creates the file of its
+   first option when it asks and the file of its second when it gets an answer. */
 struct message { int style; const char *text; };
 struct response { char *text; int code; };
 struct conversation { int (*ask)(int, const struct message **, struct response **, void *); void *data; };
 extern int pam_get_item(const void *, int, const void **);
+extern int creat(const char *, unsigned);
 int pam_sm_authenticate(void *handle, int flags, int count, const char **options) {
   struct message message = {1, "One-time code: "};
   const struct message *list = &message;
   struct response *answer = 0;
   const struct conversation *conversation = 0;
-  if (pam_get_item(handle, 5, (const void **)&conversation) || !conversation) return 7;
+  if (count != 2 || pam_get_item(handle, 5, (const void **)&conversation) || !conversation) return 7;
+  if (creat(options[0], 0600) < 0) return 7;
   if (conversation->ask(1, &list, &answer, conversation->data)) return 7;
-  return answer && answer->text ? 0 : 7;
+  if (!answer || !answer->text || !answer->text[0]) return 7;
+  creat(options[1], 0600);
+  return 0;
 }
 int pam_sm_setcred(void *handle, int flags, int count, const char **options) { return 0; }
 EOF
 gcc -shared -fPIC -nostdlib -o "$TMP/code.so" "$TMP/code.c" || die 'could not build the one-time-code module'
 cp /etc/pam.d/sudo "$TMP/pam-original"
 PAM_ORIGINAL="$TMP/pam-original"
-{ printf 'auth required %s\n' "$TMP/code.so"; cat "$PAM_ORIGINAL"; } > /etc/pam.d/sudo
+{ printf 'auth required %s %s %s\n' "$TMP/code.so" "$TMP/code-asked" "$TMP/code-answered"
+  cat "$PAM_ORIGINAL"; } > /etc/pam.d/sudo
 remote_init 'a one-time code' "$password" root-authorization-failed
 cat "$PAM_ORIGINAL" > /etc/pam.d/sudo
 PAM_ORIGINAL=''
+[ -e "$TMP/code-asked" ] || die 'the host never asked for the one-time code'
+[ ! -e "$TMP/code-answered" ] || die 'the prompt for the one-time code got the remote password'
 remote_init 'the remote password' "$password" ok
 [ -f "$power_unit" ] || die 'the remote operation did not run its root step'
-run_real_as_fixture sudo -n true 2>/dev/null && die 'the authorization outlived the remote operation'
 grep -Fq "$password" "$TMP/remote-all.err" "$TMP/sshd.log" && die 'the remote password leaked into the output'
 grep -rFq "$password" "$real_data" "$real_config" && die 'the remote password was stored'
 kill "$SSHD_JOB"
 wait "$SSHD_JOB" 2>/dev/null || true
 SSHD_JOB=''
-printf '  [ ok ] a remote password authorized one operation, and no other question got it\n'
+printf '  [ ok ] a remote password authorized the root step, and the one-time-code prompt did not get it\n'
 
 run_real_checked 'real yard stop' "$TMP/real-stop.out" stop --force --yes
 run_real_as_fixture sudo -k

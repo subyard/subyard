@@ -440,9 +440,12 @@ durable release/config authorization survives outer plan expiry/disconnect.
 
 A remote owner's root password uses the same stream in a form of its own, `yard rpc --root-password`, and
 admits what the RPC session admits. The engine holds it for one `sudo` authorization between the
-confirmation and the first change, unreadable for other processes of the account, answers only the
-password prompt and clears it before the operation starts any child. There is no root helper, no
-passwordless rule and no stored password.
+confirmation and the first change, answers only the password prompt and clears it before the operation
+starts any child. From `input.ready` until then no other process of the account can read the engine's
+memory or open its input. A process of the account that opened that input or attached a debugger
+before can still take the password, as it can replace the account's `sudo` or shell: the form does
+not defend against a hostile owner account. There is no root helper, no passwordless rule and no
+stored password.
 
 Protected input never enters an RPC frame, argument, environment, audit, log or error. `yard rpc
 --protected-input` carries one operation on one stream: the owner shows the exact plan, takes its
