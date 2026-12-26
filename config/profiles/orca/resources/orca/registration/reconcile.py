@@ -1250,8 +1250,13 @@ def reconcile(scan, rpc, state_dir, apply=True, deadline=None, host_name="", kno
             cleanup_repos = {_cleanup_target(repo) for repo in scoped_repos
                              if _local(repo) and repo["path"] not in desired_paths and verify_missing(scan, repo["path"])}
             cleanup_groups.intersection_update(group["id"] for group in scoped_groups if _local(group))
+            # Orca maintains these fields itself in serve mode since 1.4.323; the plan derives them
+            # from the folder of a wanted root, which stays bound through scope and rootMetadata.
+            derived = ("kind", "externalWorktreeVisibility")
+            wanted = lambda record: _local(record) and record.get("path") in desired_paths
             safe_records = lambda records: sorted(
-                [{key: record[key] for key in keys if key in record} for record in records],
+                [{key: record[key] for key in keys
+                  if key in record and not (key in derived and wanted(record))} for record in records],
                 key=lambda record: record["id"])
             catalog = {"scope": scope, "repos": safe_records(scoped_repos),
                        "groups": safe_records(scoped_groups), "attachments": attachments, "registration": state.data,
