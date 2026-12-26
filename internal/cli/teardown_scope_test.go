@@ -513,6 +513,23 @@ func TestFullTeardownOwnsPendingActivationRecords(t *testing.T) {
 	}
 }
 
+// The producer check that teardown runs with refuses a runtime root that is
+// missing or is no sealed release, so nothing there counts as created by Subyard.
+func TestTeardownRefusesAnUnknownLegacyProducer(t *testing.T) {
+	fixture := newFixture(t)
+	fixture.Write("unknown-runtime/current/bin/yard", "#!/bin/sh\n", 0o700)
+	provenance := fixture.New(Options{}).teardown().Provenance
+	for _, name := range []string{"missing-runtime", "unknown-runtime"} {
+		root := filepath.Join(fixture.Root, name)
+		if err := provenance.VerifyLegacySource(t.Context(), root); err == nil {
+			t.Errorf("%s is accepted as the creator of unmarked projects", name)
+		}
+		if _, err := provenance.ProducerEvidence(t.Context(), root); err == nil {
+			t.Errorf("%s is accepted as the producer of host services", name)
+		}
+	}
+}
+
 // Full teardown runs from its retained runtime copy: the network policy
 // loads the yards it removes from there, not from the original repository
 // root, which may be gone.
