@@ -338,7 +338,12 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 	case rpc.MethodOperationPlan:
 		return handler.planOperation(ctx, call)
 	case rpc.MethodOperationExecute:
-		return handler.executeOperation(ctx, call, emit)
+		result, err := handler.executeOperation(ctx, call, emit)
+		var fault *rpc.Error
+		if err != nil && !errors.As(err, &fault) && rpc.FaultOf(ctx, err).Code == rpc.CodeInternal {
+			err = operationRPCError(rpc.CodeOperationFailed, err)
+		}
+		return result, err
 	case rpc.MethodProjectCopyFinalize:
 		return handler.finalizeProjectCopy(ctx, call)
 	case rpc.MethodOperationDiscard, rpc.MethodProjectCopyAbort:

@@ -65,6 +65,8 @@ ignore it, and older owners omit it, in which case clients keep their fixed text
 for the error `code`. A relay built before error data existed drops `data` from
 the errors it forwards, so a client behind it also falls back to that fixed text.
 
+An `operation.execute` that fails without a more specific code answers `operation_failed`;
+engines before contract revision 7 answer `internal` with the same message.
 The owner keeps each failed request's full local error text with its request
 ID, operation ID, method and code; `yard logs --rpc` on the owner shows them.
 Clients may keep their own log of the failures they show generically; it must
