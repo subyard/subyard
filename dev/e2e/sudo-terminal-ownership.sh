@@ -523,8 +523,26 @@ incus info "$REAL_INSTANCE" --project "$REAL_PROJECT" >/dev/null 2>&1 \
   || die 'real yard init did not create its isolated instance'
 printf '  [ ok ] real yard init accepted the password and completed\n'
 
-# A client without a terminal on another computer: the password goes over SSH to one operation.
-printf '  [ .. ] checking the password of a remote client\n'
+run_real_checked 'real yard stop' "$TMP/real-stop.out" stop --force --yes
+run_real_as_fixture sudo -k
+run_real_checked 'real yard start' "$TMP/real-start.out" start --yes
+grep -Fq 'started' "$TMP/real-start.out" || die 'real lifecycle start did not complete'
+grep -Eq "$SUDO_PROMPT_PATTERN" "$TMP/real-start.out" \
+  && die 'inactive NetworkManager caused an unnecessary lifecycle sudo prompt'
+incus exec "$REAL_INSTANCE" --project "$REAL_PROJECT" -- rm -f -- /var/lib/subyard-sudo-smoke
+run_real_checked 'second real yard stop' "$TMP/real-restop.out" stop --force --yes
+run_real_as_fixture sudo -k
+run_real_checked 'real stopped-yard provision' "$TMP/real-provision.out" \
+  provision sudo-smoke --yes
+grep -Fq 'provisioned sudo-smoke' "$TMP/real-provision.out" \
+  || die 'real stopped-yard provision did not complete'
+grep -Eq "$SUDO_PROMPT_PATTERN" "$TMP/real-provision.out" \
+  && die 'inactive NetworkManager caused an unnecessary provision sudo prompt'
+printf '  [ ok ] real lifecycle and stopped-yard provision completed without an unneeded prompt\n'
+
+# A client without a terminal on another computer: the password goes over SSH to one operation,
+# the real teardown. The first section checks the prompts of a teardown in a terminal.
+printf '  [ .. ] running real yard teardown with the password of a remote client\n'
 for command in gcc sshd; do
   PATH="$PATH:/usr/sbin" command -v "$command" >/dev/null 2>&1 && continue
   package="${command/sshd/openssh-server}"
@@ -558,24 +576,22 @@ for _ in $(seq 50); do
   ss -H -ltn "sport = :$ssh_port" | grep >/dev/null . && break
   sleep 0.1
 done
-power_unit=/etc/systemd/system/subyard-power-reconcile.service
-[ -f "$power_unit" ] || die 'real yard init installed no boot reconciler'
-rm -f -- "$power_unit" # The next init needs root to install it again.
-remote_init() { # LABEL PASSWORD WANT
+remote_teardown() { # LABEL PASSWORD WANT
   local ended
   printf '%s' "$2" > "$TMP/remote-password"
-  if ! ended="$(timeout --kill-after=5s 10m python3 "$ROOT/dev/e2e/root-password-client.py" "$TMP/remote-password" -- \
+  if ! ended="$(timeout --kill-after=5s 10m python3 "$ROOT/dev/e2e/root-password-client.py" "$TMP/remote-password" teardown -- \
     ssh -F /dev/null -T -p "$ssh_port" -i "$TMP/client-key" -o IdentitiesOnly=yes -o BatchMode=yes \
     -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$TMP/known_hosts" "$FIXTURE_USER@127.0.0.1" \
     2>"$TMP/remote.err")" || [ "$ended" != "$3" ]; then
     sed "s/$password/[redacted]/g" "$TMP/remote.err" "$TMP/sshd.log" | tail -n 120 >&2
     die "$1 ended with '$ended', not with '$3'"
   fi
-  cat "$TMP/remote.err" >> "$TMP/remote-all.err"
-  if [ "$3" != ok ] && [ -e "$power_unit" ]; then die "$1 changed the host"; fi
+  grep -Fq -- "$2" "$TMP/remote.err" "$TMP/sshd.log" && die "$1 leaked the password into the output"
+  grep -rFqs -- "$2" "$real_data" "$real_config" && die "$1 stored the password"
+  [ "$3" = ok ] || incus info "$REAL_INSTANCE" --project "$REAL_PROJECT" >/dev/null 2>&1 || die "$1 changed the host"
 }
 run_real_as_fixture sudo -k
-remote_init 'a wrong remote password' "$wrong" root-authorization-failed
+remote_teardown 'a wrong remote password' "$wrong" root-authorization-failed
 cat > "$TMP/code.c" <<'EOF'
 /* A PAM module that asks for a one-time code and accepts any. It creates the file of its
    first option when it asks and the file of its second when it gets an answer. */
@@ -603,42 +619,16 @@ cp /etc/pam.d/sudo "$TMP/pam-original"
 PAM_ORIGINAL="$TMP/pam-original"
 { printf 'auth required %s %s %s\n' "$TMP/code.so" "$TMP/code-asked" "$TMP/code-answered"
   cat "$PAM_ORIGINAL"; } > /etc/pam.d/sudo
-remote_init 'a one-time code' "$password" root-authorization-failed
+remote_teardown 'a one-time code' "$password" root-authorization-failed
 cat "$PAM_ORIGINAL" > /etc/pam.d/sudo
 PAM_ORIGINAL=''
 [ -e "$TMP/code-asked" ] || die 'the host never asked for the one-time code'
 [ ! -e "$TMP/code-answered" ] || die 'the prompt for the one-time code got the remote password'
-remote_init 'the remote password' "$password" ok
-[ -f "$power_unit" ] || die 'the remote operation did not run its root step'
-grep -Fq "$password" "$TMP/remote-all.err" "$TMP/sshd.log" && die 'the remote password leaked into the output'
-grep -rFq "$password" "$real_data" "$real_config" && die 'the remote password was stored'
+remote_teardown 'the remote password' "$password" ok
 kill "$SSHD_JOB"
 wait "$SSHD_JOB" 2>/dev/null || true
 SSHD_JOB=''
-printf '  [ ok ] a remote password authorized the root step, and the one-time-code prompt did not get it\n'
-
-run_real_checked 'real yard stop' "$TMP/real-stop.out" stop --force --yes
-run_real_as_fixture sudo -k
-run_real_checked 'real yard start' "$TMP/real-start.out" start --yes
-grep -Fq 'started' "$TMP/real-start.out" || die 'real lifecycle start did not complete'
-grep -Eq "$SUDO_PROMPT_PATTERN" "$TMP/real-start.out" \
-  && die 'inactive NetworkManager caused an unnecessary lifecycle sudo prompt'
-incus exec "$REAL_INSTANCE" --project "$REAL_PROJECT" -- rm -f -- /var/lib/subyard-sudo-smoke
-run_real_checked 'second real yard stop' "$TMP/real-restop.out" stop --force --yes
-run_real_as_fixture sudo -k
-run_real_checked 'real stopped-yard provision' "$TMP/real-provision.out" \
-  provision sudo-smoke --yes
-grep -Fq 'provisioned sudo-smoke' "$TMP/real-provision.out" \
-  || die 'real stopped-yard provision did not complete'
-grep -Eq "$SUDO_PROMPT_PATTERN" "$TMP/real-provision.out" \
-  && die 'inactive NetworkManager caused an unnecessary provision sudo prompt'
-printf '  [ ok ] real lifecycle and stopped-yard provision completed without an unneeded prompt\n'
-
-real_teardown_output="$TMP/real-teardown.out"
-run_real_pty 'running real yard teardown with password-required sudo' "$real_teardown_output" \
-  teardown --yes
-grep -Eq "$SUDO_PROMPT_PATTERN" "$real_teardown_output" \
-  || die 'real yard teardown did not show the standard sudo prompt'
+# Only the root step of the teardown deletes the instance and the project.
 incus project show "$REAL_PROJECT" >/dev/null 2>&1 \
   && die 'real yard teardown left its isolated project'
 incus storage show default --project default >/dev/null 2>&1 \
@@ -648,6 +638,7 @@ incus network show incusbr0 --project default >/dev/null 2>&1 \
 REAL_PROJECT=''
 REAL_INSTANCE=''
 REAL_VOLUME=''
+printf '  [ ok ] a remote password authorized the root step, and the one-time-code prompt did not get it\n'
 printf '  [ ok ] real teardown completed and preserved shared Incus infrastructure\n'
 
 password=''
