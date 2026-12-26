@@ -27,20 +27,34 @@ import (
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
-func TestComponentRegistryIncludesProfileActivationOwner(t *testing.T) {
-	cliFixture := newFixture(t, withWorkingDir(""))
-	root, environment := cliFixture.Root, cliFixture.Environment
-	writeRuntimeProfileFixture(t, root)
-	program := cliFixture.New(Options{RepositoryRoot: root, Environment: environment, Stdout: io.Discard, Stderr: io.Discard})
-	var owners []string
-	for _, owner := range program.nonConfigActivationReconcilers(releasetransition.ProcessRequest{}) {
-		owners = append(owners, owner.ID())
-	}
-	if !slices.Contains(owners, "sample-runtime") {
-		t.Fatal("owning profile activation registration missing", owners)
-	}
-	if !slices.Contains(owners, "installation-runtime-v1") {
-		t.Fatal("candidate does not own runtime installation enrollment", owners)
+// Owners are observed and reconciled in this order, also when an interrupted
+// update resumes. A new owner needs a deliberate place in it.
+func TestActivationOwnersKeepTheirOrder(t *testing.T) {
+	core := []string{"materialized-config", "installation-runtime-v1", "core-guest-runtime", "key-tools-runtime", "test-vm-broker",
+		"host-network-guard", "host-power", "retired-leftovers", "legacy-settings", "renamed-settings"}
+	for _, runtimes := range [][]string{nil, {"another-runtime", "sample-runtime"}} {
+		cliFixture := newFixture(t, withWorkingDir(""))
+		root := cliFixture.Root
+		if runtimes != nil {
+			writeRuntimeProfileFixture(t, root)
+			writeConfigCommandFile(t, filepath.Join(root, "config/profiles/zeta/runtime.sh"), "#!/bin/sh\n", 0o700)
+			writeConfigCommandFile(t, filepath.Join(root, "config/profiles/zeta/profile.json"), `{"schema_version":1,"runtime":{"activation_id":"another-runtime","handler":"runtime.sh"}}`)
+		}
+		program := cliFixture.New(Options{RepositoryRoot: root, Environment: cliFixture.Environment, Stdout: io.Discard, Stderr: io.Discard})
+		ids := func(owners []releasetransition.V2ActivationReconciler) (result []string) {
+			for _, owner := range owners {
+				result = append(result, owner.ID())
+			}
+			return result
+		}
+		want := slices.Concat([]string{"yard-ids"}, runtimes, core)
+		if got := ids(program.releaseTransitionReconcilers(releasetransition.ProcessRequest{})); !slices.Equal(got, want) {
+			t.Errorf("owners %q, want %q", got, want)
+		}
+		want = slices.DeleteFunc(want, func(id string) bool { return id == "materialized-config" })
+		if got := ids(program.nonConfigActivationReconcilers(releasetransition.ProcessRequest{})); !slices.Equal(got, want) {
+			t.Errorf("owners without materialized config %q, want %q", got, want)
+		}
 	}
 }
 

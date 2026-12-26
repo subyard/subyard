@@ -21,20 +21,28 @@ func (owner interruptedRenamedSettings) Reconcile(ctx context.Context, links rel
 	return errors.New("interrupted after atomic copy")
 }
 
+// renamedSettingsFixture declares a synthetic profile that renames a setting and
+// introduces a preset setting.
+func renamedSettingsFixture(t *testing.T) (*CLI, string) {
+	t.Helper()
+	f := newFixture(t, withWorkingDir(""))
+	if err := os.MkdirAll(filepath.Join(f.Root, "config/profiles/sample"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeCLIFile(t, filepath.Join(f.Root, "config/profiles/sample/renamed-settings.json"), `{"schema_version":1,"settings":[{"from":"RESOURCE_OLD_PORT","to":"RESOURCE_NEW_PORT"}],"introduced":["SAMPLE_ADDED_PORT"]}`, 0o600)
+	writeCLIFile(t, filepath.Join(f.Root, "config/profiles/sample/profile.json"), `{"schema_version":1,"selected_provision_only":true,"settings":[{"name":"SAMPLE_ADDED_PORT","type":"port","scopes":["shipped","yard"],"application":"yard-init","minimum":1,"maximum":65535}]}`, 0o600)
+	writeCLIFile(t, filepath.Join(f.Root, "config/profiles/sample/yard.env"), "ENVIRONMENT_PROFILES=sample\nSAMPLE_ADDED_PORT=443\n", 0o600)
+	home := environmentValue(f.Environment, "SUBYARD_CONFIG_HOME")
+	return f.New(Options{RepositoryRoot: f.Root, Environment: f.Environment, Stdout: &strings.Builder{}, Stderr: &strings.Builder{}}), home
+}
+
 // A synthetic profile renames a setting and introduces a preset setting; each
 // activation copies the former value and adds the preset value in yards that
 // select it, and leaves other yards and values assigned in any layer alone.
 func TestRenamedSettingsTransitionCopiesFormerValueOnce(t *testing.T) {
 	for _, fault := range []string{"uninterrupted", "after-copy"} {
 		t.Run(fault, func(t *testing.T) {
-			f := newFixture(t, withWorkingDir(""))
-			if err := os.MkdirAll(filepath.Join(f.Root, "config/profiles/sample"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			writeCLIFile(t, filepath.Join(f.Root, "config/profiles/sample/renamed-settings.json"), `{"schema_version":1,"settings":[{"from":"RESOURCE_OLD_PORT","to":"RESOURCE_NEW_PORT"}],"introduced":["SAMPLE_ADDED_PORT"]}`, 0o600)
-			writeCLIFile(t, filepath.Join(f.Root, "config/profiles/sample/profile.json"), `{"schema_version":1,"selected_provision_only":true,"settings":[{"name":"SAMPLE_ADDED_PORT","type":"port","scopes":["shipped","yard"],"application":"yard-init","minimum":1,"maximum":65535}]}`, 0o600)
-			writeCLIFile(t, filepath.Join(f.Root, "config/profiles/sample/yard.env"), "ENVIRONMENT_PROFILES=sample\nSAMPLE_ADDED_PORT=443\n", 0o600)
-			home := environmentValue(f.Environment, "SUBYARD_CONFIG_HOME")
+			cli, home := renamedSettingsFixture(t)
 			yards := map[string]string{
 				"selected": "ENVIRONMENT_PROFILES=sample\nRESOURCE_OLD_PORT=51821\n",
 				"explicit": "ENVIRONMENT_PROFILES=sample\nRESOURCE_OLD_PORT=51821\nRESOURCE_NEW_PORT=51822\nSAMPLE_ADDED_PORT=8443\n",
@@ -52,7 +60,6 @@ func TestRenamedSettingsTransitionCopiesFormerValueOnce(t *testing.T) {
 				}
 				writeCLIFile(t, filepath.Join(home, "yards", name, "config.env"), content, 0o600)
 			}
-			cli := f.New(Options{RepositoryRoot: f.Root, Environment: f.Environment, Stdout: &strings.Builder{}, Stderr: &strings.Builder{}})
 			var owner releasetransition.V2ActivationReconciler = &renamedSettingsActivation{cli: cli, home: home}
 			if fault == "after-copy" {
 				owner = interruptedRenamedSettings{&renamedSettingsActivation{cli: cli, home: home}}

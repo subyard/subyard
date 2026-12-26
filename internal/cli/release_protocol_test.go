@@ -54,6 +54,25 @@ func TestReleaseTransitionRejectsUnknownProtocolBeforeAuthorization(t *testing.T
 	}
 }
 
+// A controller of another release reads these answers, so their bytes are frozen.
+func TestReleaseTransitionCapabilityAnswersAreFrozen(t *testing.T) {
+	fixture := newFixture(t, withWorkingDir(""))
+	writeRuntimeProfileFixture(t, fixture.Root)
+	for mode, want := range map[string]string{
+		`"capabilities"`:                            `{"schemaVersion":2,"activationReconciliationOwned":false,"capabilities":{"contract":"activation-only-replacement-v1","processSchema":2,"journalSchema":2,"receiptSchema":1}}`,
+		`"lifecycle-capabilities"`:                  `{"schemaVersion":2,"activationReconciliationOwned":false,"capabilities":{"contract":"activation-only-replacement-v2","processSchema":2,"journalSchema":2,"receiptSchema":2}}`,
+		`"rollback-source-activation-capabilities"`: `{"schemaVersion":2,"activationReconciliationOwned":false,"capabilities":{"contract":"rollback-source-activation-v1","processSchema":2,"journalSchema":2,"receiptSchema":0}}`,
+		`"runtime-activation-capabilities"`:         `{"schemaVersion":2,"activationReconciliationOwned":false,"activationOwners":["core-guest-runtime","host-network-guard","host-power","installation-runtime-v1","key-tools-runtime","legacy-settings","renamed-settings","retired-leftovers","sample-runtime","test-vm-broker","yard-ids"]}`,
+	} {
+		var stdout, stderr bytes.Buffer
+		program := fixture.New(Options{RepositoryRoot: fixture.Root, Environment: fixture.Environment,
+			Stdin: strings.NewReader(`{"schemaVersion":2,"mode":` + mode + `}`), Stdout: &stdout, Stderr: &stderr})
+		if code := program.runReleaseTransition(context.Background(), nil); code != 0 || stdout.String() != want+"\n" || stderr.Len() != 0 {
+			t.Errorf("%s: code=%d stdout=%s stderr=%s", mode, code, stdout.String(), stderr.String())
+		}
+	}
+}
+
 func operationContextProtocolRequest(t *testing.T, home string) string {
 	t.Helper()
 	payload, err := json.Marshal(releasetransition.ProcessRequest{
