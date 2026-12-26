@@ -68,6 +68,10 @@ removed() {
 copy_kept() {
   yard -Y "$NAME" start --yes || die 'cannot start the yard after cleanup --hard'
   [ "$(in_yard cat /srv/workspaces/copy/src/file)" = kept ] || die 'cleanup --hard lost a project file'
+  local volumes
+  volumes="$(incus query '/1.0/storage-pools/default/volumes?recursion=1&all-projects=true' | jq -r '.[].name')" || die 'cannot read the volumes'
+  ! grep -E '^(subyard-cleanup|cleanup-restore)-' <<< "$volumes" >&2 || die 'cleanup --hard left a backup volume'
+  ! compgen -G "$SUBYARD_HOME/cleanup/*/journal.json" >&2 || die 'cleanup --hard left its journal'
 }
 all_removed() {
   ! incus project show "subyard-$NAME" >/dev/null 2>&1 || die 'full removal left the project'
@@ -97,9 +101,14 @@ else
   git -C "$STATE/copy" init -q
   printf 'kept\n' > "$STATE/copy/file"
   yard -Y "$NAME" sync "$STATE/copy" --name copy --yes
-  walk cleanup-hard present copy_kept -Y "$NAME" cleanup --hard --yes
+  walk cleanup-hard removed copy_kept -Y "$NAME" cleanup --hard --yes
+  [ -z "$failed" ] || die 'cleanup --hard did not finish; its journal refuses the full removal'
   # Full removal stops the operator's user services, as in full-uninstall.sh.
-  sudo -n loginctl enable-linger "$(id -un)"
+  if [ ! -e "/var/lib/systemd/linger/$(id -un)" ]; then
+    systemctl is-active --quiet "user@$(id -u).service" || user_manager="user@$(id -u).service"
+    lingering="$(id -un)"
+    sudo -n loginctl enable-linger "$lingering"
+  fi
   sudo -n systemctl start "user@$(id -u).service"
   XDG_RUNTIME_DIR="/run/user/$(id -u)"
   export XDG_RUNTIME_DIR

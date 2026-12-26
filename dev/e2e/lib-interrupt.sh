@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # Shared fixture of interrupt-stop.sh and interrupt-walk.sh. The caller sets ROOT and LANE and, once
-# it has one, launcher. A test-vms service that the lane installs is named by service_yard.
+# it has one, launcher. A test-vms service that the lane installs is named by service_yard,
+# an account whose linger it enabled by lingering, and a user manager it started by user_manager.
 RUN_ID="${SUBYARD_E2E_RUN_ID:?run through dev/agent-e2e.sh}"
 [ "${SUBYARD_E2E_VM:-}" = 1 ] || exit 2
 [ -f "$ROOT/.subyard-acceptance/candidate.json" ] || exit 2
@@ -8,7 +9,7 @@ STATE="$(mktemp -d /var/tmp/subyard-interrupt.XXXXXX)"
 printf '%s\n' "$RUN_ID" > "$STATE/.fixture-run"
 NAME="${STATE##*.}"
 NAME="stop-${NAME,,}"
-launcher='' service_yard=''
+launcher='' service_yard='' lingering='' user_manager=''
 die() { printf '%s: %s\n' "$LANE" "$*" >&2; exit 1; }
 incus() { sudo -n /usr/bin/incus "$@"; }
 native_owner() {
@@ -30,6 +31,8 @@ cleanup() {
     if [ -f "$SUBYARD_CONFIG_HOME/yards/$NAME/config.env" ]; then yard -Y "$NAME" teardown --yes || cleanup_exit=3; fi
     [ -z "$service_yard" ] || yard service remove test-vms --yes || cleanup_exit=3
   fi
+  [ -z "$lingering" ] || sudo -n loginctl disable-linger "$lingering" || cleanup_exit=3
+  [ -z "$user_manager" ] || sudo -n systemctl stop "$user_manager" || cleanup_exit=3
   if [ "$cleanup_exit" = 0 ] && [ ! -L "$STATE" ] && [ "$(cat "$STATE/.fixture-run" 2>/dev/null)" = "$RUN_ID" ]; then
     sudo -n find "$STATE" -depth -delete || cleanup_exit=3
   fi
