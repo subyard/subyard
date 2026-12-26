@@ -54,16 +54,12 @@ type Service struct {
 
 // Prepare returns the native assessment of one resource invocation.
 func (service *Service) Prepare(ctx context.Context, loaded config.Loaded, definition resource.Definition, arguments []string) ([]byte, error) {
-	return service.PrepareMode(ctx, loaded, definition, arguments, "prepare", nil)
+	return service.PrepareMode(ctx, loaded, definition, arguments, "prepare", PrepareTimeout, nil)
 }
 
-// PrepareMode is Prepare for another read-only mode; native adds the facts that
-// the handler compares with.
-func (service *Service) PrepareMode(ctx context.Context, loaded config.Loaded, definition resource.Definition, arguments []string, mode string, native map[string]string) ([]byte, error) {
-	return service.prepareMode(ctx, loaded, definition, arguments, mode, PrepareTimeout, native)
-}
-
-func (service *Service) prepareMode(
+// PrepareMode is Prepare for another read-only mode or timeout; native adds the
+// facts that the handler compares with.
+func (service *Service) PrepareMode(
 	ctx context.Context,
 	loaded config.Loaded,
 	definition resource.Definition,

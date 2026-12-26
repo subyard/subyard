@@ -262,7 +262,16 @@ func TestResourceIngressClearsOnlySelectedVerifiedUDPRoute(t *testing.T) {
 	if err := ingress.clearStaleUDP(context.Background()); err == nil || !strings.Contains(err.Error(), "not found") || len(cleared) != 0 {
 		t.Fatalf("missing selected endpoint passed recovery: cleaned=%v err=%v", cleared, err)
 	}
-	ingress.Port = 42000
+	for _, invalid := range []struct {
+		address string
+		port    int
+	}{{"owner", 42000}, {"0.0.0.0", 42000}, {"10.20.30.40", 0}, {"10.20.30.40", 65536}} {
+		ingress.Address, ingress.Port = invalid.address, invalid.port
+		if err := ingress.clearStaleUDP(context.Background()); err == nil || err.Error() != "public UDP resource endpoint is invalid" || len(cleared) != 0 {
+			t.Fatalf("endpoint %+v passed recovery: cleaned=%v err=%v", invalid, cleared, err)
+		}
+	}
+	ingress.Address, ingress.Port = "10.20.30.40", 42000
 	host.snapshot.Yards[0].InstanceInfo.Devices["other"]["nat"] = "false"
 	if err := ingress.clearStaleUDP(context.Background()); err == nil || len(cleared) != 0 {
 		t.Fatalf("drifted owned route passed recovery: cleaned=%v err=%v", cleared, err)
@@ -272,6 +281,10 @@ func TestResourceIngressClearsOnlySelectedVerifiedUDPRoute(t *testing.T) {
 	service.ClearStaleUDP = func(context.Context, netip.AddrPort) error { return failure }
 	if err := ingress.clearStaleUDP(context.Background()); !errors.Is(err, failure) {
 		t.Fatalf("cleanup failure did not block activation: %v", err)
+	}
+	service.ClearStaleUDP = nil
+	if err := ingress.clearStaleUDP(context.Background()); err == nil || err.Error() != "public UDP conntrack cleaner is unavailable" {
+		t.Fatalf("missing cleaner did not block activation: %v", err)
 	}
 }
 
@@ -347,6 +360,10 @@ func TestOrphanIngressPlanClosesOnlyDeselectedOwnedRoute(t *testing.T) {
 	delete(instance.LocalDevices, contract.Device)
 	if _, err := planOrphanIngress(yard, &instance, nil, "", definitions); err == nil {
 		t.Fatal("inherited route was accepted")
+	}
+	delete(instance.LocalConfig, contract.OwnershipKey())
+	if _, err := planOrphanIngress(yard, &instance, nil, "", definitions); err == nil || !strings.HasSuffix(err.Error(), "is inherited or unowned") {
+		t.Fatalf("unowned route was accepted: %v", err)
 	}
 	delete(instance.Devices, contract.Device)
 	instance.LocalConfig[contract.OwnershipKey()] = "v1:pending:" + strings.Repeat("a", 64)

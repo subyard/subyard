@@ -17,7 +17,13 @@ import (
 )
 
 func TestInfrastructureServiceOperationBinding(t *testing.T) {
-	for _, kind := range []string{"same", "changed", "source", "malformed", "stopped"} {
+	refused := map[string]struct{ payload, want string }{
+		"malformed":   {`{"schema_version":1,"binding":"unsafe"}`, "invalid service operation binding"},
+		"not hex":     {fmt.Sprintf(`{"schema_version":1,"binding":%q}`, strings.Repeat("z", 64)), "invalid service operation binding"},
+		"unsafe fact": {fmt.Sprintf(`{"schema_version":1,"binding":%q,"facts":["escape \u001b[2J"]}`, strings.Repeat("a", 64)), "unsafe service operation fact"},
+		"unavailable": {"", "service operation binding unavailable"},
+	}
+	for _, kind := range []string{"same", "changed", "source", "malformed", "not hex", "unsafe fact", "unavailable", "stopped"} {
 		t.Run(kind, func(t *testing.T) {
 			fixture := newFixture(t, withWorkingDir(""), withCommands("config/profiles/synthetic-service/binding.sh"))
 			root := fixture.Root
@@ -34,7 +40,7 @@ func TestInfrastructureServiceOperationBinding(t *testing.T) {
 			handler := fixture.Exec().Path("config/profiles/synthetic-service/binding.sh")
 			valid := fmt.Sprintf(`{"schema_version":1,"binding":%q,"facts":["synthetic-allocation generation=3 epoch=4"]}`, strings.Repeat("a", 64))
 			fixture.Write(payload, valid, 0o600)
-			fixture.Exec().On(testkit.Match{Tool: "config/profiles/synthetic-service/binding.sh", Args: []string{"--project", "subyard", "--instance", "yard"}}, testkit.Reply{Script: "IFS= read -r value < " + shellquote.Word(payload) + " || :\nprintf '%s' \"$value\""}).
+			fixture.Exec().On(testkit.Match{Tool: "config/profiles/synthetic-service/binding.sh", Args: []string{"--project", "subyard", "--instance", "yard"}}, testkit.Reply{Script: "IFS= read -r value < " + shellquote.Word(payload) + " || :\n[ -n \"$value\" ] || return 1\nprintf '%s' \"$value\""}).
 				On(testkit.Match{Tool: "config/profiles/synthetic-service/binding.sh", Args: []string{"--project", "subyard", "--instance", "yard", "--apply-binding", strings.Repeat("a", 64)}}, testkit.Reply{})
 			selection.Definition.InfrastructureService.BindingHandler = "binding.sh"
 			applied := 0
@@ -42,13 +48,14 @@ func TestInfrastructureServiceOperationBinding(t *testing.T) {
 				applied++
 				return domain.AdapterResult{Status: "ok"}, nil
 			}}
-			if kind == "malformed" {
-				fixture.Write(payload, `{"schema_version":1,"binding":"unsafe"}`, 0o600)
+			refusal, isRefused := refused[kind]
+			if isRefused {
+				fixture.Write(payload, refusal.payload, 0o600)
 			}
 			err := prepared.bindServiceOperation(context.Background(), selection)
-			if kind == "malformed" {
-				if err == nil {
-					t.Fatal("malformed binding accepted")
+			if isRefused {
+				if err == nil || err.Error() != refusal.want {
+					t.Fatalf("binding refusal = %v, want %q", err, refusal.want)
 				}
 				fixture.Exec().AssertCalls(testkit.Call{Tool: "config/profiles/synthetic-service/binding.sh", Args: []string{"--project", "subyard", "--instance", "yard"}})
 				return

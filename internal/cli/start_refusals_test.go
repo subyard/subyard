@@ -80,15 +80,60 @@ func TestStartRefusesAStartupScopeChangedAfterThePlan(t *testing.T) {
 	}
 }
 
+// setHandler makes the relay's handler give another assessment when condition holds.
+func (relay relayStart) setHandler(t *testing.T, condition, from, to string) {
+	t.Helper()
+	body, err := os.ReadFile(relay.definition.HandlerPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := strings.Replace(`{"schema":"yard.resource-action-assessment.v1","action":"up","changed":true,"consequences":["activate sample relay"]}`, from, to, 1)
+	before, after, _ := strings.Cut(string(body), "case ")
+	testkit.WriteFile(t, relay.definition.HandlerPath(), []byte(before+"if "+condition+"; then printf '%s\\n' '"+other+"'; exit 0; fi\ncase "+after), 0o700)
+}
+
+// What changes while the yard starts leaves it started, but its resource and
+// the public route of that resource are not activated.
 func TestStartReportsAPendingResourceActivation(t *testing.T) {
+	const prepare = `[ "$SUBYARD_RESOURCE_MODE" = prepare ]`
+	for _, test := range []struct {
+		drift  string
+		change func(*testing.T, relayStart)
+		want   string
+	}{
+		{"intent", func(_ *testing.T, relay relayStart) { relay.setIntent(resources.StartupEnabled) }, ""},
+		{"activation", func(t *testing.T, relay relayStart) { relay.setHandler(t, prepare, "true", "false") }, ""},
+		{"consequences", func(t *testing.T, relay relayStart) {
+			relay.setHandler(t, prepare, "activate sample relay", "remove data")
+		}, ": startup resource consequences changed"},
+	} {
+		t.Run(test.drift, func(t *testing.T) {
+			relay := relayStartFixture(t, resources.StartupPending, nil)
+			runner := &testkit.ScriptedAdapter{Steps: []testkit.AdapterStep{{Result: domain.AdapterResult{Schema: 1, Status: "ok"}, Apply: func(domain.AdapterRequest) {
+				relay.setStatus(t, "Running")
+				test.change(t, relay)
+			}}}}
+			relay.expectStart(t, relay.native, func() {}, func(program *CLI) { program.options.AdapterRunner = runner },
+				"  [ ok ] yard-private started (desired=running)\n",
+				"yard started but resource activation is pending: operation plan is stale"+test.want)
+			if calls, err := os.ReadFile(relay.calls); err != nil || strings.Contains(string(calls), "apply up") {
+				t.Fatalf("a stale activation ran: %q, %v", calls, err)
+			}
+		})
+	}
+}
+
+// The recheck under the integration lock is the last one before the power change.
+func TestStartRefusesAnActivationChangedAfterThePlan(t *testing.T) {
 	relay := relayStartFixture(t, resources.StartupPending, nil)
-	runner := &testkit.ScriptedAdapter{Steps: []testkit.AdapterStep{{Result: domain.AdapterResult{Schema: 1, Status: "ok"}, Apply: func(domain.AdapterRequest) {
-		relay.setStatus(t, "Running")
-		relay.setIntent(resources.StartupEnabled)
-	}}}}
-	relay.expectStart(t, relay.native, func() {}, func(program *CLI) { program.options.AdapterRunner = runner },
-		"  [ ok ] yard-private started (desired=running)\n",
-		"yard started but resource activation is pending: operation plan is stale")
+	calls := shellquote.Word(relay.calls)
+	relay.setHandler(t, "grep -q planned "+calls+" && [ \"$(grep -c prepare-start "+calls+")\" = 2 ]", "activate sample relay", "remove data")
+	runner := &testkit.ScriptedAdapter{}
+	relay.expectStart(t, relay.native, func() { testkit.WriteFile(t, relay.calls, []byte("planned\n"), 0o600) },
+		func(program *CLI) { program.options.AdapterRunner = runner }, "", "operation plan is stale")
+	if len(runner.Requests) != 0 {
+		t.Fatalf("a stale start changed power: %+v", runner.Requests)
+	}
 }
 
 // networkIncus is an Incus port that carries the native network policy.

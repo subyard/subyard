@@ -899,20 +899,17 @@ func (prepared *preparedCommand) prepareLifecycle(ctx context.Context, _ *initBo
 		return err
 	}
 	var startup *resources.Startup
-	var startupScope string
+	startupScope := ""
 	if execution.Action == "start" {
-		startupScope, err = prepared.CLI.resourceService().StartupScope(ctx, prepared.Loaded)
+		startup, err = resources.PrepareStartup(ctx, func() *resources.Service { return prepared.CLI.resourceService() }, prepared.Loaded)
 		if err != nil {
 			return err
 		}
-		startup, err = prepared.CLI.resourceService().PrepareStartup(ctx, prepared.Loaded)
-		if err != nil {
-			return err
-		}
-		if startup != nil {
+		startupScope = startup.Scope
+		if startup.Pending() {
 			prepared.policy.Consequences = append(prepared.policy.Consequences, startup.Consequences...)
 			prepared.assess = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
-				if err := startup.Refresh(ctx, prepared.CLI.resourceService()); err != nil {
+				if err := startup.Refresh(ctx); err != nil {
 					return "", domain.ActionDelta{}, err
 				}
 				return "yard.start", domain.ActionDelta{Changed: true, Consequences: slices.Clone(prepared.policy.Consequences)}, nil
@@ -939,10 +936,9 @@ func (prepared *preparedCommand) prepareLifecycle(ctx context.Context, _ *initBo
 	}
 	prepared.executeNoOp = true
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
-		var activation lifecycle.Startup
-		if execution.Action == "start" {
-			activation = resources.StartupRun{Service: func() *resources.Service { return prepared.CLI.resourceService() },
-				Loaded: prepared.Loaded, Scope: startupScope, Startup: startup}
+		var activation lifecycle.Startup // stays nil for a stop
+		if startup != nil {
+			activation = startup
 		}
 		return prepared.CLI.yardLifecycle(prepared.Loaded).Execute(ctx, execution, activation,
 			prepared.CLI.lifecycleRun(execution.Action, orchestrator, prepared.Plan, diagnostics))

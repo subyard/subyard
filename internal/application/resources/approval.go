@@ -177,7 +177,7 @@ func (operation *Operation) inspect(ctx context.Context, mode string, plan resou
 		return resource.PrepareResult{}, err
 	}
 	service := operation.Service()
-	output, err := service.PrepareMode(ctx, operation.Loaded, operation.Definition, operation.Arguments, mode,
+	output, err := service.PrepareMode(ctx, operation.Loaded, operation.Definition, operation.Arguments, mode, PrepareTimeout,
 		map[string]string{"SUBYARD_RESOURCE_BINDING": plan.Binding, "SUBYARD_RESOURCE_STEPS": string(steps)})
 	if err != nil {
 		return resource.PrepareResult{}, err

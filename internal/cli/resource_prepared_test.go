@@ -19,6 +19,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/rpc"
+	"github.com/Subyard/Subyard/internal/shellquote"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
@@ -203,7 +204,7 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 				// Exercise the actual session launch sites, not just the helper.
 				testkit.WriteFile(t, definition.HandlerPath(), []byte("#!/bin/sh\n[ -z \"${SUBYARD_OWNER_LOCK_FD:-}\" ] || exit 71\nprintf '{}\\n'\n"), 0700)
 				if scenario == "session-prepare" {
-					_, err = program.resourceService().PrepareMode(context.Background(), loaded, definition, []string{"view"}, "prepare", nil)
+					_, err = program.resourceService().PrepareMode(context.Background(), loaded, definition, []string{"view"}, "prepare", resources.PrepareTimeout, nil)
 				} else {
 					runner := &resources.Operation{Action: resources.Action{Loaded: loaded, Definition: definition, Local: "view", Effect: domain.ActionSession},
 						Service: program.resourceService, Arguments: []string{"view"}}
@@ -243,7 +244,7 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 			}
 			defer release()
 			if scenario != "held" && scenario != "cancelled" {
-				if owner != nil || program.resourceService().ApplyEnvironment(loaded, definition, "", "", "")["SUBYARD_OWNER_LOCK_FD"] != "" {
+				if owner != nil {
 					t.Fatal("resource acquired or forwarded unrelated descriptor authority")
 				}
 				if scenario == "absent" {
@@ -264,6 +265,12 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 			expected, err := os.Stat(uninstall.OwnerLockPath(home))
 			if err != nil || !os.SameFile(actual, expected) {
 				t.Fatal("delegated descriptor is not the current exact-home inode", err)
+			}
+			if scenario == "held" {
+				testkit.WriteFile(t, definition.HandlerPath(), []byte("#!/bin/sh\n[ \"$SUBYARD_OWNER_LOCK_FD\" = 3 ] || exit 71\n[ /proc/self/fd/3 -ef "+shellquote.Word(uninstall.OwnerLockPath(home))+" ] || exit 72\nprintf '{}'\n"), 0700)
+				if output, err := program.resourceService().Prepare(context.Background(), loaded, definition, []string{"run"}); err != nil || string(output) != "{}" {
+					t.Fatalf("prepare child did not get the barrier on descriptor 3: %q, %v", output, err)
+				}
 			}
 			if scenario == "cancelled" {
 				if err := command.Start(); err != nil {

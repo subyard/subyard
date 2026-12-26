@@ -42,7 +42,6 @@ func handlerFailure(err error) error {
 	return err
 }
 
-// Prepare returns the bounded output of a read-only handler run.
 func (processes Processes) Prepare(ctx context.Context, call resource.HandlerCall) ([]byte, error) {
 	stdout := &childwork.BoundedOutput{Limit: resource.MaxPrepareOutputBytes}
 	stderr := &childwork.BoundedOutput{Limit: resource.MaxPrepareOutputBytes}
@@ -72,7 +71,6 @@ func (processes Processes) Prepare(ctx context.Context, call resource.HandlerCal
 	return slices.Clone(stdout.Bytes()), nil
 }
 
-// Probe runs a read-only handler, killed at once on cancellation.
 func (Processes) Probe(ctx context.Context, call resource.HandlerCall) error {
 	command := handlerCommand(exec.CommandContext(ctx, call.Path, call.Arguments...), call)
 	childwork.Probe(command)
@@ -86,8 +84,6 @@ func (Processes) Script(ctx context.Context, call resource.HandlerCall) error {
 	return handlerFailure(childwork.RunScript(ctx, handlerCommand(exec.Command(call.Path, call.Arguments...), call)))
 }
 
-// Session runs a handler on the operator's terminal. run is the handler's own
-// result; err says that the terminal could not be given or taken back.
 func (Processes) Session(ctx context.Context, call resource.HandlerCall) (run, err error) {
 	command := handlerCommand(exec.CommandContext(ctx, call.Path, call.Arguments...), call)
 	childwork.Probe(command)
@@ -103,9 +99,7 @@ func (Processes) Session(ctx context.Context, call resource.HandlerCall) (run, e
 	return run, err
 }
 
-// ServiceBinding runs the bounded bytes of a service handler that admit
-// accepts: observation and mutation execute the same opened file. A handler
-// that did not succeed is a resource.HandlerExit.
+// ServiceBinding admits and executes one opened, bounded file.
 func (Processes) ServiceBinding(ctx context.Context, path string, arguments, environment []string, output io.Writer, admit func([]byte) error) error {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
@@ -141,7 +135,6 @@ func (Processes) ServiceBinding(ctx context.Context, path string, arguments, env
 	return nil
 }
 
-// ClearStaleUDP removes the stale connection state of a public UDP endpoint.
 func (Processes) ClearStaleUDP(ctx context.Context, endpoint netip.AddrPort) error {
 	path, found := FindConntrack("", "/usr/sbin", "/sbin", "/usr/bin")
 	if !found {

@@ -190,6 +190,13 @@ func TestDeferredOrphanIngressRequiresNewAssessmentAfterIncusStage(t *testing.T)
 	if err := execution.finishDeferredOrphanIngress(context.Background(), program, io.Discard); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("newly visible orphan reused old consent: %v", err)
 	}
+	plan, err := program.resourceService().PrepareOrphanIngress(context.Background(), loaded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Apply(context.Background(), program.resourceService(), loaded, "init-test-operation"); err == nil || err.Error() != "owner Incus adapter cannot close owned resource ingress" {
+		t.Fatalf("an adapter without closure closed the route: %v", err)
+	}
 	if len(host.snapshot.Yards[0].InstanceInfo.LocalDevices) != 1 ||
 		host.snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] == "" {
 		t.Fatal("deferred assessment changed owned route before new approval")

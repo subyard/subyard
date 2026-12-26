@@ -19,81 +19,99 @@ import (
 
 const startupPrepareTimeout = 3 * time.Minute
 
-// A startup assessment is entirely owner-side while the VM is stopped. The
-// approved ingress shape is checked again after power changes, then the normal
-// resource runner performs guest checks and publishes the same route.
+// Startup is what one start of the yard does for its startup resource. The
+// assessment is entirely owner-side while the VM is stopped. The approved
+// ingress shape is checked again after power changes, then the normal resource
+// operation performs guest checks and publishes the same route.
 type Startup struct {
-	loaded       config.Loaded
-	definition   resource.Definition
+	service func() *Service
+	loaded  config.Loaded
+	// Scope identifies the captured startup resources and their intents, also
+	// without a pending activation. The rest describes the pending one.
+	Scope        string
 	Consequences []string
+	definition   resource.Definition
 	ingress      *Ingress
 	intent       *StartupIntent
 	localAction  string
 	assessment   resource.PrepareResult
-	scope        string
+	selection    string
 }
 
-// A nil startup has no pending native resource effects. Legacy assessments
-// remain executable through their dedicated path but cannot prove full steps.
+// PrepareStartup plans what follows a start of the yard. service gives the
+// resources with the current call state.
+func PrepareStartup(ctx context.Context, service func() *Service, loaded config.Loaded) (*Startup, error) {
+	scope, err := service().startupScope(ctx, loaded)
+	if err != nil {
+		return nil, err
+	}
+	startup := &Startup{service: service, loaded: loaded, Scope: scope}
+	return startup, startup.prepare(ctx)
+}
+
+// Pending says that a resource waits for this start.
+func (startup *Startup) Pending() bool { return startup != nil && startup.intent != nil }
+
+// StepsComplete is false for a legacy assessment, which remains executable
+// through its dedicated path but cannot prove full steps.
 func (startup *Startup) StepsComplete() bool {
-	return startup == nil || startup.assessment.Schema == resource.PrepareAssessmentSchemaV2
+	return !startup.Pending() || startup.assessment.Schema == resource.PrepareAssessmentSchemaV2
 }
 
-// PrepareStartup plans the activation that follows a start of the yard; nil
-// without a pending one.
-func (service *Service) PrepareStartup(ctx context.Context, loaded config.Loaded) (*Startup, error) {
+func (startup *Startup) prepare(ctx context.Context) error {
+	service, loaded := startup.service(), startup.loaded
 	definitions := service.SelectedStartup(loaded)
 	if len(definitions) == 0 {
-		return nil, nil
+		return nil
 	}
 	if len(definitions) > 1 {
-		return nil, errors.New("more than one startup resource is selected for this yard")
+		return errors.New("more than one startup resource is selected for this yard")
 	}
 	definition := definitions[0]
 	intent, err := service.PrepareStartupIntent(ctx, loaded, definition, definition.BringUp)
 	if err != nil || intent == nil {
-		return nil, err
+		return err
 	}
 	if intent.Before != StartupPending {
-		return nil, nil
+		return nil
 	}
 	if definition.Proxy == nil || definition.Proxy.AddressPolicy != resource.ProxyAddressOwnerIPv4UDP {
-		return nil, errors.New("startup resource requires public UDP ingress")
+		return errors.New("startup resource requires public UDP ingress")
 	}
-	output, err := service.PrepareMode(ctx, loaded, definition, []string{definition.BringUp}, "prepare-start", nil)
+	output, err := service.PrepareMode(ctx, loaded, definition, []string{definition.BringUp}, "prepare-start", PrepareTimeout, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	result, err := service.Registry.PrepareResult(service.Actions, definition.Command, definition.BringUp, output)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	assessment := result.Assessment
 	if !assessment.Changed {
-		return nil, errors.New("pending startup resource reported no activation")
+		return errors.New("pending startup resource reported no activation")
 	}
 	local, ok := LocalAction(definition, assessment.Action)
 	if !ok {
-		return nil, errors.New("startup resource returned an unknown action")
+		return errors.New("startup resource returned an unknown action")
 	}
 	ingress, err := service.PrepareIngress(ctx, loaded, definition, definition.BringUp)
 	if err != nil || ingress == nil {
-		return nil, err
+		return err
 	}
 	assessment = ingress.Augment(assessment)
 	for index, consequence := range assessment.Consequences {
 		assessment.Consequences[index] = strings.Replace(consequence, "update the stopped yard", "briefly restart the running yard after startup if the ACL changes", 1)
 	}
 	assessment = intent.Augment(assessment)
-	return &Startup{loaded: loaded, definition: definition, Consequences: assessment.Consequences,
-		ingress: ingress, intent: intent, localAction: local, assessment: result, scope: appoperation.StateDigest(definitions)}, nil
+	startup.definition, startup.Consequences, startup.ingress, startup.intent = definition, assessment.Consequences, ingress, intent
+	startup.localAction, startup.assessment, startup.selection = local, result, appoperation.StateDigest(definitions)
+	return nil
 }
 
-func (startup *Startup) Refresh(ctx context.Context, service *Service) error {
-	if startup == nil {
-		return nil
-	}
-	if appoperation.StateDigest(service.SelectedStartup(startup.loaded)) != startup.scope {
+// Refresh rechecks the captured activation.
+func (startup *Startup) Refresh(ctx context.Context) error {
+	service := startup.service()
+	if appoperation.StateDigest(service.SelectedStartup(startup.loaded)) != startup.selection {
 		return fmt.Errorf("%w: startup resource selection changed", domain.ErrPlanStale)
 	}
 	if err := startup.intent.Refresh(ctx, service); err != nil {
@@ -102,11 +120,11 @@ func (startup *Startup) Refresh(ctx context.Context, service *Service) error {
 	if err := startup.ingress.Refresh(ctx, service); err != nil {
 		return err
 	}
-	fresh, err := service.PrepareStartup(ctx, startup.loaded)
-	if err != nil {
+	fresh := &Startup{service: startup.service, loaded: startup.loaded}
+	if err := fresh.prepare(ctx); err != nil {
 		return err
 	}
-	if fresh == nil || fresh.localAction != startup.localAction ||
+	if !fresh.Pending() || fresh.localAction != startup.localAction ||
 		!slices.Equal(fresh.Consequences, startup.Consequences) ||
 		fresh.ingress.Preview.Before.Fingerprint != startup.ingress.Preview.Before.Fingerprint ||
 		fresh.ingress.Preview.After.Fingerprint != startup.ingress.Preview.After.Fingerprint ||
@@ -134,14 +152,13 @@ func sameStartupIngressEffects(before, after yardnetwork.IngressPreview) bool {
 	return true
 }
 
-func (startup *Startup) Apply(ctx context.Context, service *Service, operationID string) error {
-	if startup == nil {
-		return nil
-	}
+// Apply activates the resource in the started yard.
+func (startup *Startup) Apply(ctx context.Context, operationID string) error {
+	service := startup.service()
 	if err := startup.intent.Refresh(ctx, service); err != nil {
 		return err
 	}
-	output, err := service.prepareMode(ctx, startup.loaded, startup.definition,
+	output, err := service.PrepareMode(ctx, startup.loaded, startup.definition,
 		[]string{startup.definition.BringUp}, "prepare", startupPrepareTimeout, nil)
 	if err != nil {
 		return err
@@ -173,7 +190,7 @@ func (startup *Startup) Apply(ctx context.Context, service *Service, operationID
 		return fmt.Errorf("%w: startup ingress effects changed after yard start", domain.ErrPlanStale)
 	}
 	operation := &Operation{Action: Action{Loaded: startup.loaded, Definition: startup.definition, Local: local, Effect: assessment.Effect},
-		Service: func() *Service { return service }, Verb: startup.definition.BringUp, Arguments: []string{startup.definition.BringUp},
+		Service: startup.service, Verb: startup.definition.BringUp, Arguments: []string{startup.definition.BringUp},
 		Native: prepared, Ingress: ingress, Intent: startup.intent}
 	// The start owns the enclosing yard lock and its conditional steps; only the
 	// native postcondition is verified here.
@@ -197,7 +214,7 @@ func (startup *Startup) Apply(ctx context.Context, service *Service, operationID
 }
 
 func (startup *Startup) Binding() string {
-	if startup == nil {
+	if !startup.Pending() {
 		return ""
 	}
 	return appoperation.StateDigest(struct {
@@ -209,7 +226,7 @@ func (startup *Startup) Binding() string {
 }
 
 func (startup *Startup) Steps() []domain.OperationStep {
-	if startup == nil {
+	if !startup.Pending() {
 		return nil
 	}
 	steps := domain.CloneOperationSteps(startup.assessment.Steps)
@@ -226,7 +243,7 @@ func (startup *Startup) Steps() []domain.OperationStep {
 }
 
 // This captures the original pending set even when no activation is needed.
-func (service *Service) StartupScope(ctx context.Context, loaded config.Loaded) (string, error) {
+func (service *Service) startupScope(ctx context.Context, loaded config.Loaded) (string, error) {
 	definitions := service.SelectedStartup(loaded)
 	type selected struct {
 		Definition resource.Definition
@@ -248,38 +265,16 @@ func (service *Service) StartupScope(ctx context.Context, loaded config.Loaded) 
 	return appoperation.StateDigest(values), nil
 }
 
-// StartupRun activates, during one confirmed start, what its plan captured.
-type StartupRun struct {
-	Service func() *Service
-	Loaded  config.Loaded
-	// Scope is the captured StartupScope, and Startup nil without an activation.
-	Scope   string
-	Startup *Startup
-}
-
 // CheckScope refuses startup resources other than the captured ones.
-func (run StartupRun) CheckScope(ctx context.Context) error {
-	current, err := run.Service().StartupScope(ctx, run.Loaded)
-	if err == nil && current != run.Scope {
+func (startup *Startup) CheckScope(ctx context.Context) error {
+	current, err := startup.service().startupScope(ctx, startup.loaded)
+	if err == nil && current != startup.Scope {
 		err = fmt.Errorf("%w: startup resource scope changed", domain.ErrPlanStale)
 	}
 	return err
 }
 
-// Pending says that a resource waits for this start.
-func (run StartupRun) Pending() bool { return run.Startup != nil }
-
 // Lock holds the yard's integrations.
-func (run StartupRun) Lock(ctx context.Context) (func(), error) {
-	return run.Service().Hold(ctx, run.Loaded)
-}
-
-// Refresh rechecks the captured activation.
-func (run StartupRun) Refresh(ctx context.Context) error {
-	return run.Startup.Refresh(ctx, run.Service())
-}
-
-// Apply activates the resource in the started yard.
-func (run StartupRun) Apply(ctx context.Context, operationID string) error {
-	return run.Startup.Apply(ctx, run.Service(), operationID)
+func (startup *Startup) Lock(ctx context.Context) (func(), error) {
+	return startup.service().Hold(ctx, startup.loaded)
 }
