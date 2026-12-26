@@ -1163,7 +1163,7 @@ func (runtime *Runtime) RetireLegacySlot(ctx context.Context, store LeaseStore, 
 		return errors.New("complete legacy retirement identity is required")
 	}
 	return withFileLock(runtime.slotLifecycleLock(expected.SlotID), func() error {
-		if err := store.withLock(true, func(pool *LeasePool) error {
+		if err := store.withLock(func(pool *LeasePool) error {
 			slot, err := findSlot(pool, expected.SlotID)
 			if err != nil {
 				return err
@@ -1196,7 +1196,7 @@ func (runtime *Runtime) RetireLegacySlot(ctx context.Context, store LeaseStore, 
 		if cleanupErr != nil {
 			return errors.Join(cleanupErr, store.FinishDrain(expected.SlotID, cleanupErr))
 		}
-		return store.withLock(true, func(pool *LeasePool) error {
+		return store.withLock(func(pool *LeasePool) error {
 			slot, err := findSlot(pool, expected.SlotID)
 			if err != nil {
 				return err

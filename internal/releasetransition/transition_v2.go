@@ -78,8 +78,6 @@ func assessV2BlockedRollback(policy *domain.ActionRegistry) (domain.ActionAssess
 
 type V2Options struct {
 	ConfigHome                string
-	OperatorHome              string
-	CandidateConfigDir        string
 	MigrationCheckpoint       bool
 	SourceMigrationCheckpoint bool
 	Releases                  ReleasePair
@@ -247,7 +245,6 @@ type v2Observation struct {
 	checkpointAuthority     bool
 	checkpointConsent       bool
 	checkpointConversion    bool
-	checkpointCompaction    bool
 	journal                 *JournalRecord
 	journalSnapshot         ProtectedSnapshot
 	assessment              domain.ActionAssessment
@@ -1653,7 +1650,6 @@ func (transition *V2Transition) observe(ctx context.Context, goal Goal) (v2Obser
 	}
 	if checkpointConversion || checkpointCompaction {
 		observation.checkpointConversion = true
-		observation.checkpointCompaction = checkpointCompaction
 		observation.decisions = append(observation.decisions, RedactedDecision{
 			Resource: "migration-history.checkpoint", Scope: "migration-history",
 			Decision: DecisionTransform, Result: "compact-migration-history",

@@ -581,7 +581,7 @@ func completedSourceAuthoringFixture(t *testing.T, migrateLedger bool, extraAsse
 		}
 		actor := &processDriftReconciler{converged: true}
 		transition, err := releasetransition.NewV2Transition(releasetransition.V2Options{
-			ConfigHome: home, OperatorHome: f.cli.env["HOME"], CandidateConfigDir: filepath.Join(root, "config"), RegistryPayload: mustReadConfigFixture(t, filepath.Join(root, "config/release-transition.json")), ArtifactDigest: journal.ArtifactDigest,
+			ConfigHome: home, RegistryPayload: mustReadConfigFixture(t, filepath.Join(root, "config/release-transition.json")), ArtifactDigest: journal.ArtifactDigest,
 			Releases: releasetransition.ReleasePair{From: actual.Active, Previous: actual.Previous, Target: actual.Active}, MigrationCheckpoint: true, SourceMigrationCheckpoint: true,
 			NewTransactionID: func() releasetransition.TransactionID { return journal.Transaction },
 			Reconcilers:      []releasetransition.V2ActivationReconciler{actor},

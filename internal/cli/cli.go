@@ -374,17 +374,9 @@ func (cli *CLI) mutationGateReleaseOptions() (migration.ReleaseOptions, bool, er
 	}
 	runtimeRoot = uninstall.RuntimeRootOf(cli.options.RepositoryRoot, filepath.Clean(runtimeRoot))
 	return migration.ReleaseOptions{
-		RegistryPath:   filepath.Join(cli.options.RepositoryRoot, "config", "migrations.json"),
-		RepositoryRoot: cli.options.RepositoryRoot,
-		RuntimeRoot:    runtimeRoot,
-		ConfigHome:     configHome,
-		DataHome:       filepath.Clean(dataHome),
-		Version:        Version,
-		Executable:     cli.options.DispatcherPath,
-		Incus:          "incus",
-		Environment:    environmentList(cli.env, nil),
-		Diagnostics:    cli.options.Stderr,
-		Stderr:         cli.options.Stderr,
+		RuntimeRoot: runtimeRoot,
+		ConfigHome:  configHome,
+		DataHome:    filepath.Clean(dataHome),
 	}, true, nil
 }
 

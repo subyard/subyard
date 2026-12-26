@@ -2030,7 +2030,7 @@ func TestRuntimeSerializesQuarantineFencingBeforeRecovery(t *testing.T) {
 		_ context.Context, store LeaseStore, slot LeaseSlot,
 	) error {
 		close(recoveryStarted)
-		_, err := store.FinishRecovery(slot.SlotID, nil, "", "")
+		_, err := store.FinishRecovery(slot.SlotID, nil, "")
 		return err
 	}
 	fencingDone := make(chan error, 1)
@@ -2089,7 +2089,7 @@ func TestRuntimeRejectsStaleRecoveryBeforePhysicalRebuild(t *testing.T) {
 	if _, started, err := store.BeginScheduledRecovery(original.SlotID, true); err != nil || !started {
 		t.Fatalf("begin fixture recovery = %v, %v", started, err)
 	}
-	if _, err := store.FinishRecovery(original.SlotID, nil, "", ""); err != nil {
+	if _, err := store.FinishRecovery(original.SlotID, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	runner := &fakeRunner{}

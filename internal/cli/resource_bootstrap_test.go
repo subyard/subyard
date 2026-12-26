@@ -326,28 +326,6 @@ func TestResourceBootstrapPreservesProfilesAndInitializesAfterConsent(t *testing
 	}
 }
 
-func TestResourceBootstrapResumesResourceAfterPlatformRebuild(t *testing.T) {
-	fixture, _ := newBootstrapCommandFixture(t)
-	program := fixture.New(Options{
-		InitPlatform: newInitPlatformFixture()})
-	loaded, err := program.loadContext("default")
-	if err != nil {
-		t.Fatal(err)
-	}
-	definition, _ := program.resources.Lookup("demo")
-	bootstrap, err := program.setup().PrepareResourceBootstrap(context.Background(), loaded, definition, []string{"run", "--fixture-value", "two words"})
-	if err != nil || bootstrap == nil || bootstrap.Init == nil {
-		t.Fatalf("bootstrap=%#v err=%v", bootstrap, err)
-	}
-	// Applying bootstrap rebuilds the real adapter after acquiring sudo privileges.
-	program.options.InitPlatform = nil
-	bootstrap.Init.RebuildPlatform(program.setup())
-	runtime := nativeRuntime(bootstrap.Init.Platform)
-	if runtime.ResourceCommand != "demo" || !slices.Equal(runtime.ResourceArguments, []string{"run", "--fixture-value", "two words"}) {
-		t.Fatalf("retained adapter rebuild lost the outer resource command: %q, %q", runtime.ResourceCommand, runtime.ResourceArguments)
-	}
-}
-
 func TestResourceBootstrapKeepsGitOnlyYardSettingsAsFallback(t *testing.T) {
 	fixture, _ := newBootstrapCommandFixture(t)
 	root, environment := fixture.Root, fixture.Environment
@@ -407,13 +385,6 @@ func TestResourceBootstrapKeepsGitOnlyYardSettingsAsFallback(t *testing.T) {
 	}
 	if next.Environment["ENVIRONMENT_PROFILES"] != "existing fixture" || next.Environment["YARD_IMAGE"] != "cache:image" {
 		t.Fatalf("next command lost local selection or Git fallback: profiles=%q image=%q", next.Environment["ENVIRONMENT_PROFILES"], next.Environment["YARD_IMAGE"])
-	}
-	// Retained execution rebuilds the adapter after publishing the local selection.
-	program.options.InitPlatform = nil
-	bootstrap.Init.RebuildPlatform(program.setup())
-	runtime := nativeRuntime(bootstrap.Init.Platform)
-	if runtime.Yard.YardName != "cached" || runtime.ResourceCommand != "demo" || !slices.Equal(runtime.ResourceArguments, arguments) {
-		t.Fatalf("retained adapter rebuild lost the selected yard or outer resource arguments: %s, %q, %q", runtime.Yard.YardName, runtime.ResourceCommand, runtime.ResourceArguments)
 	}
 }
 

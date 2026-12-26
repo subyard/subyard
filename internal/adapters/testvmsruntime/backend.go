@@ -24,21 +24,20 @@ import (
 var sourceDigest string
 
 type Backend struct {
-	LogicalRepositoryRoot string
-	RepositoryRoot        string
-	DataHome              string
-	ConfigHome            string
-	Dispatcher            string
-	Project               string
-	Instance              string
-	YardName              string
-	DesiredPower          domain.DesiredPower
-	HostMemory            bool
-	Environment           map[string]string
-	Runner                CommandRunner
-	Output                io.Writer
-	Start                 func(context.Context) error
-	Stop                  func(context.Context) error
+	RepositoryRoot string
+	DataHome       string
+	ConfigHome     string
+	Dispatcher     string
+	Project        string
+	Instance       string
+	YardName       string
+	DesiredPower   domain.DesiredPower
+	HostMemory     bool
+	Environment    map[string]string
+	Runner         CommandRunner
+	Output         io.Writer
+	Start          func(context.Context) error
+	Stop           func(context.Context) error
 }
 
 type backendState struct {

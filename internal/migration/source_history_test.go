@@ -14,7 +14,7 @@ import (
 
 func TestSourceHistoryAbsenceSurvivesFirstSharedLock(t *testing.T) {
 	home := testkit.TempDir(t)
-	options := ReleaseOptions{ConfigHome: home, Version: "1.2.3"}
+	options := ReleaseOptions{ConfigHome: home}
 	before, err := InspectSourceHistory(context.Background(), options)
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +72,7 @@ func TestSourceHistoryBindsCommittedV1FilesAsAbsent(t *testing.T) {
 	// Pin the absent-history wire value independently of the on-disk committed history.
 	absent := fmt.Sprintf(`{%q:{"Present":false,"Digest":"","Device":0,"Inode":0,"Links":0,"Mode":0,"UID":0,"GID":0},%q:{"Present":false,"Digest":"","Device":0,"Inode":0,"Links":0,"Mode":0,"UID":0,"GID":0}}`, state, transactions)
 	want := fmt.Sprintf("%x", sha256.Sum256([]byte(absent)))
-	got, err := InspectSourceHistory(context.Background(), ReleaseOptions{ConfigHome: home, Version: "0.29.0"})
+	got, err := InspectSourceHistory(context.Background(), ReleaseOptions{ConfigHome: home})
 	if err != nil || string(got) != want {
 		t.Fatalf("committed V1 binding = %s, %v; want absent %s", got, err, want)
 	}

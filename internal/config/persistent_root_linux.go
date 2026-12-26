@@ -7,7 +7,6 @@ import (
 	"golang.org/x/sys/unix"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
@@ -17,15 +16,6 @@ type PersistentBinding struct {
 	Exists   bool                   `json:"exists"`
 	Digest   string                 `json:"digest"`
 	Identity PersistentFileIdentity `json:"identity"`
-}
-type PersistentPrecondition struct {
-	Relative string            `json:"relative"`
-	Binding  PersistentBinding `json:"binding"`
-}
-type PersistentDirectoryBinding struct {
-	Relative string                 `json:"relative"`
-	Identity PersistentFileIdentity `json:"identity"`
-	Entries  []string               `json:"entries"`
 }
 
 func BindPersistentSnapshot(s PersistentFileSnapshot) PersistentBinding {
@@ -95,64 +85,18 @@ func ReadPersistentSnapshotAt(root *os.File, relative string) (PersistentFileSna
 	defer unix.Close(fd)
 	return readPersistentSnapshotAt(fd, parts[len(parts)-1])
 }
-func ReadPersistentDirectoryAt(root *os.File, relative string) (PersistentDirectoryBinding, error) {
-	fd, err := openPersistentDirectoryAt(int(root.Fd()), relative)
-	if err != nil {
-		return PersistentDirectoryBinding{}, err
-	}
-	f := os.NewFile(uintptr(fd), relative)
-	defer f.Close()
-	var st unix.Stat_t
-	if err = unix.Fstat(fd, &st); err != nil {
-		return PersistentDirectoryBinding{}, err
-	}
-	entries, err := f.Readdirnames(-1)
-	if err != nil {
-		return PersistentDirectoryBinding{}, err
-	}
-	slices.Sort(entries)
-	return PersistentDirectoryBinding{relative, PersistentFileIdentity{Device: uint64(st.Dev), Inode: st.Ino, Mode: st.Mode, UID: st.Uid, GID: st.Gid, Links: uint64(st.Nlink)}, entries}, nil
-}
 
 // CompareAndSwapLocalSettingsAt borrows a pinned config-root FD whose exclusive
 // flock is owned by the caller. It never acquires/releases that lock or reopens
-// the root by path. Preconditions and target CAS share that exact root/lock.
+// the root by path.
 // Cooperating writers must use the same root lock; flock cannot fence arbitrary
-// external writers. The final precondition check narrows, but cannot remove, that
-// external race. Existing path-based callers retain their existing behavior.
-func CompareAndSwapLocalSettingsAt(root *os.File, relative string, expected PersistentBinding, desired []byte, files []PersistentPrecondition, directories []PersistentDirectoryBinding, excluded []string) error {
+// external writers. Existing path-based callers retain their existing behavior.
+func CompareAndSwapLocalSettingsAt(root *os.File, relative string, expected PersistentBinding, desired []byte) error {
 	if len(desired) > 8<<20 {
 		return errors.New("persistent setting content exceeds its size bound")
 	}
 	parts, err := rootParts(relative)
 	if err != nil {
-		return err
-	}
-	guard := func() error {
-		for _, p := range files {
-			s, e := ReadPersistentSnapshotAt(root, p.Relative)
-			if e != nil {
-				return e
-			}
-			if BindPersistentSnapshot(s) != p.Binding {
-				return ErrPersistentTargetStale
-			}
-		}
-		for _, d := range directories {
-			got, e := ReadPersistentDirectoryAt(root, d.Relative)
-			if e != nil {
-				return e
-			}
-			got.Entries = slices.DeleteFunc(got.Entries, func(name string) bool {
-				return slices.Contains(excluded, filepath.ToSlash(filepath.Join(d.Relative, name)))
-			})
-			if got.Identity != d.Identity || !slices.Equal(got.Entries, d.Entries) {
-				return ErrPersistentTargetStale
-			}
-		}
-		return nil
-	}
-	if err = guard(); err != nil {
 		return err
 	}
 	current, err := ReadPersistentSnapshotAt(root, relative)
@@ -162,12 +106,5 @@ func CompareAndSwapLocalSettingsAt(root *os.File, relative string, expected Pers
 	if BindPersistentSnapshot(current) != expected {
 		return ErrPersistentTargetStale
 	}
-	// Recheck all captured input bytes on the same pinned root immediately before
-	// pending publication, in addition to the CAS's exact target identity checks.
-	return compareAndSwapPersistentFileAt(int(root.Fd()), "<pinned configuration root>", parts, current, desired, guard, func(point string) error {
-		if point == "before-publish" {
-			return guard()
-		}
-		return nil
-	}, true)
+	return compareAndSwapPersistentFileAt(int(root.Fd()), "<pinned configuration root>", parts, current, desired, nil, nil, true)
 }

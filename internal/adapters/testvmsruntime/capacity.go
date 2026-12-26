@@ -322,7 +322,7 @@ func checkCapacity(memory MemoryCapacity, storage StorageCapacity, ram, disk, ra
 }
 
 func (runtime *Runtime) reserveEnvironment(ctx context.Context, store LeaseStore, grant LeaseGrant, build *BaseBuild) error {
-	return store.withLock(true, func(pool *LeasePool) error {
+	return store.withLock(func(pool *LeasePool) error {
 		slot, err := findSlot(pool, grant.SlotID)
 		if err != nil {
 			return err

@@ -202,11 +202,7 @@ func classicCrashFixtureAt(t *testing.T, root string, initialize bool) *crashFix
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidateConfig, err := filepath.Abs("../../config")
-	if err != nil {
-		t.Fatal(err)
-	}
-	options := rt.V2Options{OperatorHome: root, CandidateConfigDir: candidateConfig, ConfigHome: home, RegistryPayload: payload, Releases: rt.ReleasePair{From: "release-a", Target: "release-b"}, ArtifactDigest: crashPin("artifact"), ObserveLinks: func(context.Context) (rt.ReleaseLinks, error) { return links.Observe() }, ActivateLinks: func(_ context.Context, pair rt.ReleasePair) (rt.ReleaseLinks, error) { return links.Activate(pair) }, Reconcilers: []rt.V2ActivationReconciler{&crashActivation{path: filepath.Join(root, "activation"), trace: trace}}, VerifyAuthorization: func(plan rt.PlanToken, grant rt.Authorization) bool { return string(grant) == "grant:"+string(plan) }}
+	options := rt.V2Options{ConfigHome: home, RegistryPayload: payload, Releases: rt.ReleasePair{From: "release-a", Target: "release-b"}, ArtifactDigest: crashPin("artifact"), ObserveLinks: func(context.Context) (rt.ReleaseLinks, error) { return links.Observe() }, ActivateLinks: func(_ context.Context, pair rt.ReleasePair) (rt.ReleaseLinks, error) { return links.Activate(pair) }, Reconcilers: []rt.V2ActivationReconciler{&crashActivation{path: filepath.Join(root, "activation"), trace: trace}}, VerifyAuthorization: func(plan rt.PlanToken, grant rt.Authorization) bool { return string(grant) == "grant:"+string(plan) }}
 	return &crashFixture{target: "release-b", home: home, root: root, registry: payload, options: options, links: links, trace: trace, signature: crashDomainSignature}
 }
 

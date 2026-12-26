@@ -45,7 +45,7 @@ func (observer *stageObserver) ObserveStage(ctx context.Context, id ports.Reconc
 func (service *Service) BatchEligible(execution *Execution) bool {
 	runtime, ok := execution.Platform.(Platform)
 	return ok && runtime.ParallelReads() && service.ParallelReads &&
-		!service.ReleaseChild && execution.Mode == Reconcile && execution.Bootstrap == nil && execution.RequestedProfile == "" && execution.ResourceCommand == "" && execution.ProvisionProfile == "" && execution.Adoption == nil
+		!service.ReleaseChild && execution.Mode == Reconcile && execution.Bootstrap == nil && execution.RequestedProfile == "" && !execution.Continues && execution.Adoption == nil
 }
 
 func NewStageObserver(ctx context.Context, runtime Platform, yard domain.Context, diagnostics io.Writer, stages []application.ReconcileStage,
