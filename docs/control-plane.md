@@ -1575,9 +1575,9 @@ applies both to `yard update --rollback` and explicit older version selection, b
 preparation or release mutation. Independent registry, configuration, VM and profile findings
 remain visible. These blocking boundaries do not make incompatible history readable. A blocking
 declaration is not bypassed by selecting an older version or running bootstrap.
-Keep the newer release active, or restore a complete pre-upgrade backup into a clean
-installation of the older release. Restoring only
-release binaries is insufficient; restore the corresponding settings, history and yard state.
+Keep the newer release active. Returning to such an old release means a clean installation of it:
+Subyard makes no backup of the whole installation, and old release binaries cannot read the newer
+settings, history and yard state.
 Newer targets and same-release repair are unaffected. The target's verified version decides:
 a release declares boundaries only below itself, so an unversioned active build applies them too,
 and only a target whose version cannot be read refuses for every blocking boundary.
