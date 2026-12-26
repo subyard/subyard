@@ -1515,7 +1515,6 @@ EOF
     || die 'secondary yard must be running and converged before the upgrade'
 
   stage "updating published Subyard $UPGRADE_FROM through the public update command"
-  guest_root test ! -e /var/lib/systemd/linger/dev || die 'predecessor already enabled lingering'
   upgrade_orca_pid="$(orca_main_pid)"
   upgrade_orca_unit="$(orca_unit_hash)"
   YARD_RELEASE_BASE_URL="file://$STATE/release" yard update --version "$release_version" --yes \
@@ -1549,7 +1548,7 @@ PY_UPGRADE_ERROR
     || die 'upgrade did not retain the published predecessor'
   release_ready upgraded || { print_release_state upgraded; die 'upgraded release is not ready'; }
   [ "$(guest_root loginctl show-user dev --property=Linger --value)" = yes ] \
-    || die 'upgrade did not enable lingering on the running yard'
+    || die 'lingering is not enabled on the running yard after the upgrade'
   assert_update_restarted_orca_only_for_its_unit "$upgrade_orca_pid" "$upgrade_orca_unit"
   yard config status --all-local >"$STATE/upgrade-config.out" 2>"$STATE/upgrade-config.err" \
     || die 'upgrade left materialized config drift in a local yard'

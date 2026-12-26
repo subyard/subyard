@@ -1357,7 +1357,7 @@ Its retained missing checkout keeps a saved Claude chat, because terminal tabs o
 empty or with output, are not kept across a yard restart.
 This mode starts Orca on a converged published release with two local yards, changes the candidate's
 managed Claude defaults, then runs the public update command. It checks all-local config convergence, release
-readiness, lingering enabled without an Orca restart, Orca restart, a service restart on the next `up`,
+readiness, enabled lingering, an Orca restart only for a changed unit, Orca restart, a service restart on the next `up`,
 the saved client grant, endpoint and runtime JSON before cleanup.
 If the update command fails, the fixture reports its marked temporary state path and retains the
 test yards for diagnosis on the disposable VM. Clean up those exact yards and marked state after
