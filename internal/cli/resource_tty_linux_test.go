@@ -312,16 +312,7 @@ esac
 	done := make(chan int, 1)
 	go func() { done <- program.Run(ctx) }()
 	pidsPath := filepath.Join(root, "resource-cancel.pids")
-	deadline := time.Now().Add(3 * time.Second)
-	var pids []string
-	for time.Now().Before(deadline) {
-		value, readErr := os.ReadFile(pidsPath)
-		if readErr == nil {
-			pids = strings.Fields(string(value))
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	pids := awaitPublishedFields(pidsPath)
 	if len(pids) != 2 {
 		cancel()
 		t.Fatalf("resource handler did not publish parent and child pids: %q", pids)
@@ -337,7 +328,7 @@ esac
 		t.Fatal("cancelled resource command did not return")
 	}
 
-	deadline = time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		allStopped := true
 		for _, pid := range pids {
@@ -403,16 +394,7 @@ esac
 	done := make(chan int, 1)
 	go func() { done <- program.Run(ctx) }()
 	statePath := filepath.Join(root, "resource-session-cancel")
-	deadline := time.Now().Add(3 * time.Second)
-	var state []string
-	for time.Now().Before(deadline) {
-		value, readErr := os.ReadFile(statePath)
-		if readErr == nil {
-			state = strings.Fields(string(value))
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	state := awaitPublishedFields(statePath)
 	if len(state) != 4 || strings.Join(state[:2], " ") != "begin session" {
 		cancel()
 		t.Fatalf("session did not read input and publish child state: %q", state)
@@ -436,6 +418,17 @@ esac
 		t.Fatalf("foreground process group = %d, want caller group %d", restoredForeground, callerForeground)
 	}
 	assertNoLiveProcesses(t, pids)
+}
+
+// awaitPublishedFields waits for the complete line a handler writes to path: the
+// shell creates the file before it writes the line.
+func awaitPublishedFields(path string) []string {
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if value, err := os.ReadFile(path); err == nil && bytes.HasSuffix(value, []byte("\n")) {
+			return strings.Fields(string(value))
+		}
+	}
+	return nil
 }
 
 func assertNoLiveProcesses(t *testing.T, pids []string) {
@@ -504,16 +497,7 @@ esac
 			defer cancel()
 			done := make(chan int, 1)
 			go func() { done <- program.Run(ctx) }()
-			var pids []string
-			deadline := time.Now().Add(3 * time.Second)
-			for time.Now().Before(deadline) {
-				value, err := os.ReadFile(filepath.Join(root, "resource-interrupt.pids"))
-				if err == nil {
-					pids = strings.Fields(string(value))
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
+			pids := awaitPublishedFields(filepath.Join(root, "resource-interrupt.pids"))
 			if len(pids) != 2 {
 				t.Fatalf("session did not publish process IDs: %q", pids)
 			}
@@ -819,7 +803,8 @@ func runResourceTTYHelper(t *testing.T, helper ...string) {
 		case err := <-done:
 			t.Fatalf("resource terminal helper exited before interrupt: %v\n%s", err, output.String())
 		case <-ctx.Done():
-			t.Fatal("resource terminal helper never became ready")
+			<-done
+			t.Fatalf("resource terminal helper never became ready:\n%s", output.String())
 		}
 		if err := <-done; err != nil {
 			t.Fatalf("resource terminal helper failed: %v\n%s", err, output.String())
