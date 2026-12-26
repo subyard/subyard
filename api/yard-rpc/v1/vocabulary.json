@@ -367,6 +367,15 @@
       ],
       "deprecated": null
     },
+    "root-password-input-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace",
+        "owner-services"
+      ],
+      "deprecated": null
+    },
     "profile-setup-input-v1": {
       "since": 7,
       "stability": "stable",

@@ -23,6 +23,14 @@
   operation ends. Clients without the variable and commands in a terminal work as before. See
   [Root password dialog](../api/yard-rpc/v1/README.md#root-password-dialog).
 
+### Root password of a remote server from a desktop client
+
+- A client can now run one confirmed operation that needs root on a remote server whose account has a
+  password: it starts `yard rpc --root-password` over SSH and sends the password after the plan is
+  confirmed. Subyard uses it for that operation only and stores it nowhere. A server that also asks for
+  a one-time code still needs a terminal. See
+  [Root password of a remote owner](../api/yard-rpc/v1/README.md#root-password-of-a-remote-owner).
+
 ### Ctrl+C stops all work
 
 - Ctrl+C, SIGTERM and a closed terminal now stop everything a `yard` command started, on the host and

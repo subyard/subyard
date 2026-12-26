@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"golang.org/x/sys/unix"
 )
@@ -39,6 +39,7 @@ type protectedInput struct {
 	value  *bytes.Reader
 	obtain func() error     // asks the client for the value, once the operation is admitted
 	output *protectedOutput // set by an operation that returns a link and reads no value
+	root   *CLI             // set in rpc --root-password: the value is the password of its root session
 }
 
 func newProtectedInput(parent context.Context) *protectedInput {
@@ -121,6 +122,10 @@ func (input *protectedInput) receive(codec *rpc.Codec, size int) ([]byte, error)
 			input.refuse(rpc.CodeInvalidParams, "more input arrived than announced")
 			return
 		}
+		if input.root != nil {
+			input.refuse(rpc.CodeCancelled, "the client closed the input before the operation finished")
+			return
+		}
 		input.refuse(rpc.CodeCancelled, "the client closed the input before the value was stored")
 	}()
 	return value[:size], nil
@@ -132,7 +137,7 @@ func (input *protectedInput) receive(codec *rpc.Codec, size int) ([]byte, error)
 // does, so every release inspection comes before it. Tests make it fail.
 var protectProcess = func() error {
 	leaveTerminal()
-	return errors.Join(unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{}), unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0))
+	return forbidDumps()
 }
 
 // leaveTerminal leaves the client's process group, whose terminal would send
@@ -154,8 +159,9 @@ func leaveTerminal() {
 // serveProtectedInput runs one operation whose value follows its confirmation
 // on the same stream: plan, confirmed digest with a byte count, input.ready,
 // the raw bytes, one result. The bytes of a link go to the client instead, after
-// output.ready.
-func (cli *CLI) serveProtectedInput(ctx context.Context, handler *rpcHandler, session rpc.Handler) int {
+// output.ready. With rootPassword the stream runs any operation of a session, and
+// the value is optional: the password for its root steps.
+func (cli *CLI) serveProtectedInput(ctx context.Context, handler *rpcHandler, session rpc.Handler, rootPassword bool) int {
 	// A client that is gone must not end this process through SIGPIPE or
 	// SIGHUP in the middle of a write; the end of the input drops it in time.
 	signals := make(chan os.Signal, 1)
@@ -165,7 +171,12 @@ func (cli *CLI) serveProtectedInput(ctx context.Context, handler *rpcHandler, se
 	input := newProtectedInput(ctx)
 	defer input.cancel(nil)
 	defer context.AfterFunc(ctx, func() { input.refuse(rpc.CodeCancelled, "operation cancelled") })()
-	handler.input = input
+	handler.stream = input
+	if rootPassword {
+		input.root = cli
+	} else {
+		handler.input = input
+	}
 	// A value sent too early stays in the pipe until the process is protected.
 	codec := rpc.NewStreamCodec(cli.options.Stdin, cli.options.Stdout)
 	request, result, err := input.run(codec, handler, session)
@@ -217,18 +228,26 @@ func (input *protectedInput) run(codec *rpc.Codec, handler *rpcHandler, session 
 	})
 	defer expiry.Stop()
 	type bounds struct {
-		MaxBytes int `json:"maxBytes"`
+		Kind     string `json:"kind,omitempty"`
+		MaxBytes int    `json:"maxBytes"`
 	}
 	offer := struct {
 		appoperation.ExactPlan
 		Input  *bounds `json:"input,omitempty"`
 		Output *bounds `json:"output,omitempty"`
 	}{ExactPlan: exact}
-	if input.output != nil {
-		offer.Output = &bounds{protectedOutputLimit}
+	least := 1
+	switch {
+	case input.output != nil:
+		offer.Output = &bounds{MaxBytes: protectedOutputLimit}
 		defer input.output.close()
-	} else {
-		offer.Input = &bounds{protectedInputLimit}
+	case input.root == nil:
+		offer.Input = &bounds{MaxBytes: protectedInputLimit}
+	default:
+		least = 0
+		if state, _ := input.root.rootAuthorization(input.ctx); state == domain.RootAuthorizationPrompt {
+			offer.Input = &bounds{Kind: rootPasswordKind, MaxBytes: rootPasswordLimit}
+		}
 	}
 	if err := respond(rpc.Response{Type: "response", Result: offer}); err != nil {
 		return request, nil, err
@@ -249,17 +268,17 @@ func (input *protectedInput) run(codec *rpc.Codec, handler *rpcHandler, session 
 		return request, nil, &rpc.Error{Code: rpc.CodePlanNotFound, Message: "this stream plans one operation"}
 	case !confirmation.Confirmed:
 		return request, nil, &rpc.Error{Code: rpc.CodeConfirmationRequired, Message: "execute requires confirmed=true"}
-	case input.output != nil:
+	case offer.Input == nil:
 		if confirmation.InputBytes != 0 {
 			return request, nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "this operation takes no inputBytes"}
 		}
-	case confirmation.InputBytes < 1 || confirmation.InputBytes > protectedInputLimit:
-		return request, nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: fmt.Sprintf("inputBytes must be from 1 to %d", protectedInputLimit)}
+	case confirmation.InputBytes < least || confirmation.InputBytes > offer.Input.MaxBytes:
+		return request, nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: fmt.Sprintf("inputBytes must be from %d to %d", least, offer.Input.MaxBytes)}
 	}
 	release := func() {}
 	// operation.execute checks the digest and admits the operation first.
 	input.obtain = func() error {
-		if input.output != nil {
+		if confirmation.InputBytes == 0 {
 			expiry.Stop()
 			go input.watch(codec)
 			return nil
@@ -274,8 +293,12 @@ func (input *protectedInput) run(codec *rpc.Codec, handler *rpcHandler, session 
 		if err != nil {
 			return err
 		}
-		input.value = bytes.NewReader(value)
 		expiry.Stop()
+		if input.root != nil {
+			release, err = input.authorizeRoot(value, exact.Plan.Command)
+			return err
+		}
+		input.value = bytes.NewReader(value)
 		wait := time.AfterFunc(protectedInputLockWait, func() {
 			input.refuse(rpc.CodeDeadlineExceeded, "another change of this host is still running; nothing was stored")
 		})

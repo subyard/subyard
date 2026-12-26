@@ -43,8 +43,9 @@ bytes with the outcome message and release state, the next step and every cause
 with its resource and retry.
 A refusal with source `host` means that a step needs root on the owner host and did
 not get it: `root-authorization-unavailable` (this session cannot ask),
-`root-authorization-failed` (asked and not granted: a wrong password, a cancelled dialog
-or an account without the right, which `sudo` does not tell apart),
+`root-authorization-failed` (asked and not granted: a wrong password, a cancelled dialog,
+a host that asks for more than a password or an account without the right, which `sudo`
+does not tell apart),
 `root-authorization-timed-out` (nobody answered the dialog) or
 `root-authorization-not-session-wide` (granted, but not for the commands that use it, as
 with the policy `timestamp_timeout=0`).
@@ -259,7 +260,8 @@ without an authorization the operation fails there with a `host` refusal. A plan
 ### Root password dialog
 
 A client that runs on the owner's own computer can let the user type the `sudo` password
-into its dialog. An SSH session (`SSH_CONNECTION` is set) never opens one. The client
+into its dialog. An SSH session (`SSH_CONNECTION` is set) never opens one: its client sends the
+password with [one operation](#root-password-of-a-remote-owner). The client
 starts `yard rpc --stdio` with the variable of `sudo` itself: `SUDO_ASKPASS=/absolute/path`,
 a program that shows the dialog and prints the password.
 The program must be an executable regular file, or a link to one, that belongs to this
@@ -388,6 +390,38 @@ The stream admits no other form, and a session refuses these with
 or a request that the owner could not decode; it may quote the command and its arguments.
 Arguments are not protected: the label is stored unencrypted and synchronized, so the value must
 never be an argument.
+
+### Root password of a remote owner
+
+With capability `root-password-input-v1` a client sends the password for the root steps of one
+operation: start `yard rpc --root-password` beside the session, over the owner's pinned SSH
+connection or locally, without a terminal. The order, frames, waits and errors are those of the
+stream above. It plans what an ordinary session on that yard plans, and no form that reads a value
+or returns a link.
+
+- The plan has `input` with `kind: "root-password"` and `maxBytes` when this account needs a
+  password for root now. Whether the operation uses root is in `privilege`: with `root: "none"` do
+  not ask the user; a plan without `privilege` says nothing, so the password is the user's choice.
+  Without `input` nothing is asked and `inputBytes` is refused. Ask only after the plan and send
+  the bytes of the password without a line end.
+- `inputBytes` is optional. Without it the operation runs, and a step that needs root ends with
+  `root-authorization-unavailable`. A password that was sent can turn out to have been
+  unnecessary, as with `root: "conditional"`.
+- After `input.ready` the owner uses the password for one authorization before the operation
+  starts, clears it and stores it nowhere. The authorization ends with the operation, as after a
+  dialog. `invalid_params` and the `root-authorization-*` refusals at this point mean that nothing
+  was changed.
+- The password answers only the password prompt of `sudo`, once. A host that also asks for a
+  one-time code or another question refuses with `root-authorization-failed`; run the operation in
+  a terminal there. The owner cannot tell this from a wrong password. Where a PAM rule itself asks
+  with the text `Password:`, or the host's `sudo` policy sets `passprompt_override`, which gives
+  every question the text of the password prompt, the password answers the first question, also
+  one for a one-time code.
+- For another try plan again. A host that counts failures (`pam_faillock`) can count one wrong
+  password twice and lock the account sooner than the user expects: never repeat by itself.
+- Closing the input cancels the operation at any time, unlike in a session. After
+  `operation.execute` a lost connection means unknown: steps that completed stay done. Read the
+  current state and plan again.
 
 ## Repairs
 

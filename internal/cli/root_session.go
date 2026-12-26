@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -40,6 +41,10 @@ type rootSession struct {
 	askpass     string
 	environment []string
 	dialog      chan struct{} // held while a dialog is open
+	// takesPassword: the client sends the password itself (rpc --root-password), and askpass
+	// is this engine. password is there only while authorizeRoot uses it.
+	takesPassword bool
+	password      []byte
 
 	mu        sync.Mutex
 	executing int
@@ -57,22 +62,24 @@ func newRootSession(environment map[string]string) *rootSession {
 
 // askpassWanted reports whether this RPC server has to start its private session.
 // A client opts in by the variable that sudo itself reads. Over SSH it is only the
-// login profile of this host, whose dialog the client's user would not see.
-func (cli *CLI) askpassWanted() bool {
-	return cli.rootSession == nil && cli.baseEnv[envAskpass] != "" && cli.baseEnv["SSH_CONNECTION"] == "" && cli.effectiveUID() != 0
+// login profile of this host, whose dialog the client's user would not see. A
+// client that sends the password itself needs the session everywhere.
+func (cli *CLI) askpassWanted(rootPassword bool) bool {
+	return cli.rootSession == nil && cli.effectiveUID() != 0 &&
+		(rootPassword || cli.baseEnv[envAskpass] != "" && cli.baseEnv["SSH_CONNECTION"] == "")
 }
 
 // leadsRootSession reports whether serveInRootSession started this process. Otherwise
 // the variable came from elsewhere and may name a terminal of the operator.
-func (cli *CLI) leadsRootSession() bool {
+func (cli *CLI) leadsRootSession(rootPassword bool) bool {
 	leader, err := unix.Getsid(0)
-	return err == nil && leader == os.Getpid() && cli.baseEnv["SSH_CONNECTION"] == ""
+	return err == nil && leader == os.Getpid() && (rootPassword || cli.baseEnv["SSH_CONNECTION"] == "")
 }
 
 // serveInRootSession runs this RPC server again as the leader of a session on a
 // private terminal, with the same standard streams. This process owns the terminal:
 // when it is killed, the kernel hangs up the session, which then stops its work.
-func (cli *CLI) serveInRootSession(ctx context.Context, yard string) int {
+func (cli *CLI) serveInRootSession(ctx context.Context, yard, form string) int {
 	master, terminal, err := pty.Open()
 	if err != nil {
 		cli.errorf("open a private terminal for root steps: %v", err)
@@ -85,14 +92,18 @@ func (cli *CLI) serveInRootSession(ctx context.Context, yard string) int {
 	if cli.baseEnv["SSH_ASKPASS_REQUIRE"] == "" {
 		session["SSH_ASKPASS_REQUIRE"] = "prefer" // As without a terminal.
 	}
-	arguments := []string{"rpc", "--stdio"}
+	environment := maps.Clone(cli.baseEnv)
+	if form == rootPasswordForm {
+		delete(environment, envAskpass) // No dialog of this host's desktop.
+	}
+	arguments := []string{"rpc", form}
 	if yard != "" {
 		arguments = append([]string{"-Y", yard}, arguments...)
 	}
 	// /proc/self/exe remains this engine even if its installed file is replaced.
 	command := exec.Command("/proc/self/exe", arguments...)
 	command.Args[0] = cli.options.Program
-	command.Env = environmentList(cli.baseEnv, session)
+	command.Env = environmentList(environment, session)
 	command.Stdin, command.Stdout, command.Stderr = cli.options.Stdin, cli.options.Stdout, cli.options.Stderr
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	err = childwork.RunEngine(ctx, command)
@@ -150,6 +161,9 @@ func (session *rootSession) enter(path string) (leave func(), err error) {
 
 // program is the client's askpass program, if only this account and root can change it.
 func (session *rootSession) program() (string, error) {
+	if session.takesPassword {
+		return session.askpass, nil
+	}
 	if !filepath.IsAbs(session.askpass) {
 		return "", errors.New(envAskpass + " is not an absolute path")
 	}
@@ -281,9 +295,21 @@ func (session *rootSession) ask(ctx context.Context, cli *CLI, diagnostics io.Wr
 	if err == nil && !session.mayAsk(cli.env["SUBYARD_INTERNAL_MIGRATION_CHILD"] == "1") {
 		err = errors.New("no confirmed operation is running")
 	}
+	next := "start the session with a safe askpass program in " + envAskpass
+	failed, unanswered := "the password was wrong, the dialog was cancelled,", "the password dialog was not answered"
+	retry, answer := "repeat the command and authorize its root steps", "repeat the command and answer the password dialog"
+	// Nobody saw a dialog in rpc --root-password; its migration child has no askpass program.
+	if session.takesPassword || session.askpass == "" {
+		next = "plan the operation again and confirm it with the administrator password"
+		failed, unanswered = "the password was wrong, the host asked for more than a password,", "the host did not answer"
+		retry, answer = next, next
+		if session.password == nil {
+			err = errors.New("no unused password came with the confirmation")
+		}
+	}
 	if err != nil {
 		return &rootAuthorizationError{
-			code: rootAuthorizationUnavailable, next: "start the session with a safe askpass program in " + envAskpass,
+			code: rootAuthorizationUnavailable, next: next,
 			err: fmt.Errorf("root steps in %s need an authorization, and the session cannot ask for it: %w", operation, err),
 		}
 	}
@@ -293,19 +319,23 @@ func (session *rootSession) ask(ctx context.Context, cli *CLI, diagnostics io.Wr
 	// The askpass program may write anything, so nothing of its output is kept.
 	command := exec.CommandContext(asking, "sudo", "-A", "-v")
 	command.Env = environmentList(cli.env, map[string]string{envAskpass: program, "LC_ALL": "C"})
-	err = childwork.RunDialog(command)
+	if session.takesPassword {
+		err = session.runWithPassword(command)
+	} else {
+		err = childwork.RunDialog(command)
+	}
 	switch {
 	case ctx.Err() != nil:
 		return stopped()
 	case err != nil && asking.Err() != nil:
 		return session.refuse(cli.operationID(), &rootAuthorizationError{
-			code: rootAuthorizationTimedOut, next: "repeat the command and answer the password dialog",
-			err: fmt.Errorf("authorize root steps for %s: the password dialog was not answered within %s", operation, rootAskTimeout),
+			code: rootAuthorizationTimedOut, next: answer,
+			err: fmt.Errorf("authorize root steps for %s: %s within %s", operation, unanswered, rootAskTimeout),
 		})
 	case err != nil:
 		return session.refuse(cli.operationID(), &rootAuthorizationError{
-			code: rootAuthorizationFailed, next: "repeat the command and authorize its root steps",
-			err: fmt.Errorf("authorize root steps for %s: the password was wrong, the dialog was cancelled, or this account may not use sudo: %w", operation, err),
+			code: rootAuthorizationFailed, next: retry,
+			err: fmt.Errorf("authorize root steps for %s: %s or this account may not use sudo: %w", operation, failed, err),
 		})
 	}
 	if !cli.sudoAvailableWithoutPrompt(ctx) {

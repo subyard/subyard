@@ -47,7 +47,7 @@ func (fixture rootRPCStep) VerifyStage(ctx context.Context, stage ports.Reconcil
 	return fixture.CheckStage(ctx, stage)
 }
 
-// runRootTestServer is the engine of these tests: a real process behind `rpc --stdio`.
+// runRootTestServer is the engine of these tests: a real process behind `rpc`.
 func runRootTestServer(root string) int {
 	for name, value := range map[string]*time.Duration{"TEST_ASK": &rootAskTimeout, "TEST_REFRESH": &rootRefreshInterval} {
 		if text := os.Getenv(name); text != "" {
@@ -72,14 +72,17 @@ func runRootTestServer(root string) int {
 // a terminal, or for the parent process where there is no terminal.
 const fakeRootCommand = `#!/bin/bash
 stat=$(</proc/$$/stat); stat=(${stat##*) }); session=${stat[3]} terminal=${stat[4]}
+tr '\0' '\n' < /proc/$$/environ >> "$TEST_STATE/environment"
 echo "$*|parent=${stat[1]}|group=$((stat[2] == $$))|session=$session|terminal=$terminal" >> "$TEST_STATE/calls"
 ticket=$TEST_STATE/ticket.$session.$terminal
 [ "$terminal" != 0 ] || ticket=$TEST_STATE/ticket.parent.$PPID
 [ -z "$TEST_GLOBAL" ] || ticket=$TEST_STATE/ticket.global
 case "$*" in
   '-A -v') for try in 1 2 3; do
-      password=$("$SUDO_ASKPASS") && [ -n "$password" ] || exit 1
-      [ "$password" != secret ] || { [ -n "$TEST_FORGETS" ] || : > "$ticket"; exit 0; }
+      password=$("$SUDO_ASKPASS" "${TEST_QUESTION:-$SUDO_PROMPT}") && [ -n "$password" ] || exit 1
+      while [ -e "$TEST_STATE/hold" ]; do echo $session > "$TEST_STATE/held"; sleep 0.02; done
+      right=secret; [ ! -e "$TEST_STATE/password" ] || right=$(<"$TEST_STATE/password")
+      [ "$password" != "$right" ] || { [ -n "$TEST_FORGETS" ] || : > "$ticket"; exit 0; }
     done; exit 1 ;;
   -k) rm -f "$ticket" ;;
   '-n true' | '-n -v' | '-n -- '*) [ -e "$ticket" ] || exit 1
@@ -93,6 +96,7 @@ const stubbornDialog = `trap '' HUP INT TERM; echo $$ > "$TEST_STATE/dialog.new"
 
 type rootClient struct {
 	t       *testing.T
+	home    string
 	state   string
 	command *exec.Cmd
 	input   io.WriteCloser
@@ -103,32 +107,9 @@ type rootClient struct {
 // startRootClient starts a server without a controlling terminal, as a desktop client does.
 func startRootClient(t *testing.T, askpass string, environment ...string) *rootClient {
 	t.Helper()
-	if os.Geteuid() == 0 {
-		t.Skip("root needs no authorization")
-	}
-	fixture := newFixture(t, withWorkingDir(""))
-	// An operation that creates these ends its session.
-	if err := errors.Join(os.MkdirAll(fixture.DataHome, 0o700), os.MkdirAll(fixture.ConfigHome, 0o700)); err != nil {
-		t.Fatal(err)
-	}
-	client := &rootClient{t: t, state: testkit.TempDir(t)}
-	testkit.WriteFile(t, filepath.Join(fixture.Bin, "sudo"), []byte(fakeRootCommand), 0o700)
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	client.command = exec.Command(executable, "rpc", "--stdio")
-	client.command.Env = append(os.Environ(), fixture.Environment...)
-	client.command.Env = append(client.command.Env, "SSH_CONNECTION=", "PATH="+fixture.Bin+":"+os.Getenv("PATH"), testRootServer+"="+fixture.Root,
-		"TEST_STATE="+client.state, `TEST_STEP=sh -c 'sudo -n -- touch "$TEST_STATE/applied"'`)
-	if askpass != "" {
-		program := filepath.Join(fixture.Bin, "askpass")
-		testkit.WriteFile(t, program, []byte("#!/bin/bash\necho asked >> \"$TEST_STATE/asked\"\n"+askpass+"\n"), 0o700)
-		client.command.Env = append(client.command.Env, "SUDO_ASKPASS="+program)
-	}
-	client.command.Env = append(client.command.Env, environment...)
-	client.command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	client := newRootClient(t, "--stdio", askpass, environment...)
 	client.command.Stderr = os.Stderr
+	var err error
 	if client.input, err = client.command.StdinPipe(); err != nil {
 		t.Fatal(err)
 	}
@@ -142,6 +123,37 @@ func startRootClient(t *testing.T, askpass string, environment ...string) *rootC
 	client.codec = rpc.NewCodec(client.output, client.input)
 	client.send(rpc.Request{ID: "negotiate", Method: rpc.MethodRpcNegotiate, Params: json.RawMessage(`{}`)})
 	client.receive("negotiate")
+	return client
+}
+
+// newRootClient prepares the server process of one rpc form.
+func newRootClient(t *testing.T, form, askpass string, environment ...string) *rootClient {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root needs no authorization")
+	}
+	fixture := newFixture(t, withWorkingDir(""))
+	// An operation that creates these ends its session.
+	if err := errors.Join(os.MkdirAll(fixture.DataHome, 0o700), os.MkdirAll(fixture.ConfigHome, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	client := &rootClient{t: t, home: filepath.Dir(fixture.Home), state: testkit.TempDir(t)}
+	testkit.WriteFile(t, filepath.Join(fixture.Bin, "sudo"), []byte(fakeRootCommand), 0o700)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.command = exec.Command(executable, "rpc", form)
+	client.command.Env = append(os.Environ(), fixture.Environment...)
+	client.command.Env = append(client.command.Env, "SSH_CONNECTION=", "PATH="+fixture.Bin+":"+os.Getenv("PATH"), testRootServer+"="+fixture.Root,
+		"TEST_STATE="+client.state, `TEST_STEP=sh -c 'sudo -n -- touch "$TEST_STATE/applied"'`)
+	if askpass != "" {
+		program := filepath.Join(fixture.Bin, "askpass")
+		testkit.WriteFile(t, program, []byte("#!/bin/bash\necho asked >> \"$TEST_STATE/asked\"\n"+askpass+"\n"), 0o700)
+		client.command.Env = append(client.command.Env, "SUDO_ASKPASS="+program)
+	}
+	client.command.Env = append(client.command.Env, environment...)
+	client.command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	return client
 }
 
