@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Interrupt a yard command while it installs packages in a guest, then prove that nothing is left.
 
-usage: interrupt-command.py int|int-twice|term|hangup PROJECT INSTANCE LOG LEFTOVER_SECONDS -- COMMAND...
+usage: interrupt-command.py int|int-created|int-twice|term|hangup PROJECT INSTANCE LOG LEFTOVER_SECONDS -- COMMAND...
 The signal waits until dpkg has unpacked packages that it has not configured yet.
+int-created presses Ctrl+C when LOG.held exists: the first start of a created instance is held there.
 int-twice makes the guest work ignore TERM and presses Ctrl+C again when the command offers it, so
 that `incus exec` is killed instead of asked.
 LEFTOVER_SECONDS is 0 when the command itself must wait for all of its work.
@@ -83,7 +84,10 @@ def main():
     output = open(log, "wb")
     deadline = time.monotonic() + 1800
     while True:
-        if in_guest(project, instance, HOLD_PACKAGES) == "held":
+        if kind == "int-created":
+            if os.path.exists(log + ".held"):
+                break
+        elif in_guest(project, instance, HOLD_PACKAGES) == "held":
             break
         drain(terminal, output)
         done, status = os.waitpid(child, os.WNOHANG)

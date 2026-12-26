@@ -326,6 +326,14 @@
       ],
       "deprecated": null
     },
+    "network-status-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
     "host-check-v1": {
       "since": 7,
       "stability": "stable",
@@ -467,6 +475,9 @@
     },
     "host.sync.history": {
       "capability": "host-sync-history-v1"
+    },
+    "network.status": {
+      "capability": "network-status-v1"
     },
     "host.check": {
       "capability": "host-check-v1"

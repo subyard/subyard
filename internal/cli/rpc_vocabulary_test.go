@@ -39,6 +39,7 @@ var rpcFixturePayloadSchemas = map[string]string{
 	"resource-list": "resource-list.schema.json", "session-ssh": "session-prepare-ssh.schema.json",
 	"operation-execute": "core-results.schema.json#/$defs/execute", "operation-discard": "core-results.schema.json#/$defs/discard",
 	"incus-lifecycle": "incus-lifecycle.schema.json",
+	"network-status":  "network-status.schema.json",
 	"host-check":      "host-check.schema.json", "operation-execute-follow-ups": "core-results.schema.json#/$defs/execute",
 }
 

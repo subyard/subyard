@@ -111,7 +111,7 @@ func TestIdentityInspectionLeavesUnreachableIncusToOrdinaryInit(t *testing.T) {
 }
 
 func TestStoppedIdentityInspectionCapturesPrivateApprovalScope(t *testing.T) {
-	for _, scenario := range []string{"missing", "match", "mismatch", "foreign", "source", "desired", "uuid", "hint"} {
+	for _, scenario := range []string{"missing", "match", "mismatch", "recreated", "unstarted", "source", "desired", "uuid", "hint"} {
 		t.Run(scenario, func(t *testing.T) {
 			fixture := newFixture(t, withWorkingDir(""))
 			root := fixture.Root
@@ -132,6 +132,12 @@ func TestStoppedIdentityInspectionCapturesPrivateApprovalScope(t *testing.T) {
 			key := loaded.Context.IncusProject + "/" + loaded.Context.YardInstanceName
 			uuid := "11111111-1111-1111-1111-111111111111"
 			native.Instances[key] = ports.InstanceInfo{Name: loaded.Context.YardInstanceName, Status: "Stopped", Config: map[string]string{"volatile.uuid": uuid}}
+			if scenario == "unstarted" || scenario == "mismatch" { // an init interrupted before the first start
+				maps.Copy(native.Instances[key].Config, map[string]string{"user.subyard.managed": "true", "user.subyard.initialized": "false"})
+			}
+			if scenario == "mismatch" { // a copied yard has no power state either, but its init had finished
+				native.Instances[key].Config["user.subyard.ever_initialized"] = "true"
+			}
 			runtime := cli.initPlatform(loaded, nil).(reconcileruntime.Runtime)
 			source, _, err := runtime.DeveloperIdentityObservationBinding(context.Background())
 			if err != nil {
@@ -143,10 +149,10 @@ func TestStoppedIdentityInspectionCapturesPrivateApprovalScope(t *testing.T) {
 			}
 			hint := config.AppliedIdentityHint{Schema: 1, Yard: loaded.Context.YardName, UUID: uuid, Source: source, Release: release, User: loaded.Context.DevUser, UID: loaded.Context.DevUID}
 			if scenario != "missing" {
-				if scenario != "match" {
+				if scenario != "match" && scenario != "recreated" {
 					hint.User = "old-developer"
 				}
-				if scenario == "foreign" {
+				if scenario == "recreated" { // a hint of the instance that teardown deleted
 					hint.UUID = "22222222-2222-2222-2222-222222222222"
 				}
 				if err := config.PublishAppliedIdentityHint(loaded.Context.Paths.ConfigHome, hint, config.PersistentFileSnapshot{}); err != nil {
@@ -155,18 +161,12 @@ func TestStoppedIdentityInspectionCapturesPrivateApprovalScope(t *testing.T) {
 			}
 			prepared := &preparedCommand{CLI: admitPreparedFixture(cli), Loaded: loaded}
 			handled, err := prepared.prepareStoppedIdentityInspection(context.Background(), nil)
-			if scenario == "foreign" {
-				if !errors.Is(err, domain.ErrPlanStale) {
-					t.Fatal("foreign hint accepted", err)
-				}
-				return
-			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if scenario == "match" {
+			if scenario == "match" || scenario == "unstarted" {
 				if handled {
-					t.Fatal("matching hint booted converged stopped yard")
+					t.Fatal("inspection booted a yard without accounts to inspect")
 				}
 				return
 			}
@@ -199,7 +199,7 @@ func TestStoppedIdentityInspectionCapturesPrivateApprovalScope(t *testing.T) {
 				}
 			}
 			_, _, err = prepared.refresh(context.Background())
-			if scenario == "missing" || scenario == "mismatch" {
+			if scenario == "missing" || scenario == "mismatch" || scenario == "recreated" {
 				if err != nil {
 					t.Fatal(err)
 				}

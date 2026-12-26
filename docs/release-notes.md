@@ -19,6 +19,12 @@
 - During the update from an older release, that release still drives the update: after Ctrl+C the
   prompt can return up to about 20 seconds before the work has ended, and other commands wait for it.
 
+### `yard init` after an interrupted init
+
+- `yard init` now continues when an earlier one was interrupted while it created the instance, before the
+  yard's first start. Before, it failed with `operation plan is stale`, or, if the yard had been removed
+  with `yard teardown` before, with `applied identity hint belongs to another native yard`.
+
 ### Installation without `jq`
 
 - The installer no longer needs `jq`. The first `yard init` installs `jq`, `git` and `curl` if they
@@ -154,6 +160,11 @@
   only after the confirmation and never enters Yard RPC. See
   [Setup from a desktop client](github.md#setup-from-a-desktop-client). Terminal setup is unchanged.
 - `profile.list` describes the fields that such a setup needs. The host needs this release.
+
+### Yard RPC: network state
+
+- `network.status` returns whether yards are isolated, the links and ports between them, the host and
+  LAN services that stay open to them, whether the policy is applied, and the yards that could not be checked with the reason.
 
 ### Faster commands
 
