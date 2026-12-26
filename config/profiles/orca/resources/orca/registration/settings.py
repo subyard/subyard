@@ -358,8 +358,8 @@ def _reset_pass(rpc, state):
 RESTART_WARNING = ("Warning: saved Claude chats may still run Git without approval until Orca restarts; "
                    "run yard orca restart")
 INCOMPLETE_WARNING = ("Warning: Orca could not finish resetting saved Claude chats from Full access; they may "
-                      "still run Git without approval. Switch each such chat's mode from Full access to Ask in an "
-                      "Orca client, then run yard orca sync.")
+                      "still run Git without approval. If a chat still has Full access, switch it to Ask in an Orca "
+                      "client, then run yard orca sync.")
 RECOVERED_WARNING = ("Warning: the saved Claude chat reset state was unreadable and was rewritten; every saved "
                      "Claude chat is treated as possibly reset in the running Orca, so Orca needs one restart")
 

@@ -808,8 +808,8 @@ chat_reset_complete() {
 
 CHAT_RESET_UP_DESIRED='no-saved-claude-chat-awaits-orca-restart'
 CHAT_RESET_SYNC_DESIRED='saved-claude-chat-reset-retried-or-awaits-orca-restart'
-CHAT_RESET_CONSEQUENCE='reset saved Claude chats from Full access to the default permission mode once, before and after restarting Orca once; the restart ends agents and terminals in the service, and a reset chat that keeps running leaves Full access with its next message'
-CHAT_RESET_SYNC_CONSEQUENCE='retry resetting saved Claude chats from Full access to the default permission mode once; a needed Orca restart is left to orca restart or orca up'
+CHAT_RESET_CONSEQUENCE='reset saved Claude chats from Full access to the default permission mode once, before and after restarting Orca once; the restart ends agents and terminals in the service, and a reset chat that keeps running leaves Full access with its next message; when Orca lets only a person change the mode, switch each such chat to Ask in an Orca client'
+CHAT_RESET_SYNC_CONSEQUENCE='retry resetting saved Claude chats from Full access to the default permission mode once; a needed Orca restart is left to orca restart or orca up; when Orca lets only a person change the mode, switch each such chat to Ask in an Orca client'
 
 # Add the chat-permissions step. Up and restart converge "no reset awaits a restart"; sync only
 # retries the pass. After apply, an incomplete reset (for example an incomplete Session History
@@ -1384,7 +1384,7 @@ orca_findings() {
     esac
     case "$ORCA_OBS_SETTINGS" in
       *\ reset=restart-pending) printf "$finding" chat-reset 'Saved Claude chats may run Git without approval until Orca restarts' 'orca restart' ;;
-      *\ reset=incomplete|*\ reset=unreadable) printf "$finding" chat-reset 'Saved Claude chat reset from Full access is incomplete' 'orca sync' ;;
+      *\ reset=incomplete|*\ reset=unreadable) printf "$finding" chat-reset 'Saved Claude chat reset from Full access is incomplete; first switch any chat that still has Full access to Ask in an Orca client' 'orca sync' ;;
     esac
     [ "$ORCA_OBS_REGISTRATION" != incomplete ] || printf "$finding" registration 'Checkout registration is incomplete' 'orca sync'
   }
@@ -1454,7 +1454,7 @@ cmd_status() {
         warn "saved Claude chats may still run Git without approval until Orca restarts; run '$(yard_cmd_hint) orca restart'" ;;
       reset=unknown)
         warn "saved Claude chat reset state is unknown; they may still run Git without approval; run '$(yard_cmd_hint) init' or '$(yard_cmd_hint) orca up'" ;;
-      *) warn "saved Claude chat reset from Full access is incomplete; they may still run Git without approval; run '$(yard_cmd_hint) orca sync'" ;;
+      *) warn "saved Claude chat reset from Full access is incomplete; they may still run Git without approval; if a chat still has Full access, switch it to Ask in an Orca client, then run '$(yard_cmd_hint) orca sync'" ;;
     esac
     if [ "$ORCA_OBS_REGISTRATION" != unavailable ]; then
       report="$ORCA_OBS_REPORT"

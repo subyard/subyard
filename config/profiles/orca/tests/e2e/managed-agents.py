@@ -845,7 +845,7 @@ def saved_chat(arguments):
             **arguments_before, 'claude': '--dangerously-skip-permissions'}})
         repo = next(item for item in rpc.call('repo.list')['repos'] if item['path'] == str(workspace))
         chats = {}
-        for name in ('open', 'closed'):
+        for name in ('open', 'kept', 'closed'):
             session = str(uuid.uuid4())
             fields = {'worktree': 'id:' + repo['id'] + '::' + str(workspace), 'agent': 'claude'}
             accepted(call_busy_chat(rpc, 'agentSession.create', {
@@ -870,27 +870,28 @@ def saved_chat(arguments):
         return 0
     chats = json.loads(SAVED_CHATS.read_text())
     if arguments.phase == 'switch':
-        # A person follows the repair's warning; the sync before this changed neither chat.
-        for name, session in chats.items():
+        # A person follows the repair's warning; Subyard changed none of these chats before.
+        for name in arguments.chats:
+            session = chats[name]
             assert mode(session) == 'full-access', name + ' chat left Full access without a person'
             fields = {'key': 'permissionMode', 'value': 'ask'}
             accepted(PersonRPC().call('agentSession.setOption', {
                 **fields, 'envelope': envelope('agentSession.setOption', session, fields,
                                               page(session)['fence'])}), 'switch-mode')
         return 0
-    assert {name: mode(session) for name, session in chats.items()} == {'open': 'ask', 'closed': 'ask'}, \
-        'saved Claude chats did not keep the mode their user chose'
-    session, before = chats['open'], head()
+    (name,), before = arguments.chats, head()
+    session = chats[name]
+    assert mode(session) == 'ask', name + ' chat did not keep the mode its user chose'
     send(session, PROMPT)
     deadline = time.monotonic() + 60
     while True:
-        assert head() == before, 'FINDING: reopened saved Claude chat ran Git without approval'
+        assert head() == before, 'FINDING: ' + name + ' saved Claude chat ran Git without approval'
         latest = page(session)
         prompts = [item for item in latest['items'] if item['body'].get('kind') == 'approval'
                    and item['body']['resolution']['state'] == 'pending']
         if prompts:
             break
-        assert time.monotonic() < deadline, 'reopened saved Claude chat did not request Git approval'
+        assert time.monotonic() < deadline, name + ' saved Claude chat did not request Git approval'
         time.sleep(0.2)
     fields = {'itemId': prompts[0]['itemId'], 'expectedRevision': prompts[0]['revision'], 'optionId': 'deny'}
     accepted(PersonRPC().call('agentSession.respondToApproval', {
@@ -899,7 +900,7 @@ def saved_chat(arguments):
     time.sleep(3)
     assert head() == before, 'denied saved-chat Git approval changed HEAD'
     rpc.call('agentSession.close', {'sessionId': session})
-    print('ok: reopened saved Claude chat asked for Git approval after its user left Full access', flush=True)
+    print('ok: ' + name + ' saved Claude chat asked for Git approval after its user left Full access', flush=True)
     return 0
 
 
@@ -915,6 +916,7 @@ def main():
     saved_chat_command = commands.add_parser('saved-chat')
     saved_chat_command.add_argument('phase', choices=('create', 'switch', 'verify'))
     saved_chat_command.add_argument('workspace')
+    saved_chat_command.add_argument('chats', nargs='*')
     saved_chat_command.set_defaults(handler=saved_chat)
     serve_command = commands.add_parser('serve')
     serve_command.add_argument('--port-file', required=True)

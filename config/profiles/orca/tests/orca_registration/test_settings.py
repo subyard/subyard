@@ -516,7 +516,7 @@ class ChatPermissionMigrationTests(unittest.TestCase):
             self.assertEqual({"version": 1, "reset": [], "dirty": None, "complete": False}, self.saved())
         code, output, errors = self.run_main(rpc)
         self.assertEqual((0, ""), (code, output))
-        self.assertIn("Switch each such chat's mode from Full access to Ask in an Orca client", errors)
+        self.assertIn("If a chat still has Full access, switch it to Ask in an Orca client", errors)
         self.assertNotIn("until Orca restarts", errors)
         rpc.chats["a"]["mode"] = rpc.chats["b"]["mode"] = "ask"
         self.assertEqual(("complete", 0, False), self.reset(rpc))
@@ -702,8 +702,8 @@ class ChatPermissionMigrationTests(unittest.TestCase):
     def test_apply_failure_warns_and_check_never_wedges(self):
         rpc = ChatRPC(full("chat"), tabs=[tab("chat")], refuse={"chat"})
         incomplete = ("Warning: Orca could not finish resetting saved Claude chats from Full access; "
-                      "they may still run Git without approval. Switch each such chat's mode from Full "
-                      "access to Ask in an Orca client, then run yard orca sync.\n")
+                      "they may still run Git without approval. If a chat still has Full access, switch "
+                      "it to Ask in an Orca client, then run yard orca sync.\n")
         restart = ("Warning: saved Claude chats may still run Git without approval until Orca "
                    "restarts; run yard orca restart\n")
         # Orca may have applied a refused write: the restart stays pending, and the refused chat

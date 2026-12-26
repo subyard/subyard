@@ -195,8 +195,8 @@ install_person_client() {
     /tmp/orca_person.py --mode 0644
   link="$(yard orca pair --yes | tail -n1)"
   case "$link" in orca://pair\?code=*) ;; *) die 'Orca did not return a pairing link for the test client' ;; esac
-  guest_root install -m 0600 -o dev -g dev /dev/null /tmp/subyard-orca-person.pairing
-  printf '%s\n' "$link" | guest_root sh -c 'cat >/tmp/subyard-orca-person.pairing'
+  printf '%s\n' "$link" | guest_dev sh -c 'umask 077; cat >/tmp/subyard-orca-person.pairing' \
+    || die 'the pairing link of the test client could not be saved'
 }
 
 print_bootstrap_service_diagnostics() {

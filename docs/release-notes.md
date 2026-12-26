@@ -11,7 +11,9 @@
 - Orca now lets only a person change a chat's permission mode. If Subyard warns that saved Claude chats
   still have Full access, switch each of them to Ask in Orca Desktop or mobile, then run `yard orca sync`.
 - `yard orca down` also stops the separate terminal host that this Orca starts.
-- After `yard update --rollback` the new Orca package stays installed and keeps working.
+- After `yard update --rollback` the new Orca package stays installed and keeps working. If a saved
+  Claude chat still has Full access then, each `yard orca up` and `yard orca restart` of Subyard 0.42.1
+  restarts Orca again until you switch that chat to Ask.
 
 ### Root password from a desktop client
 

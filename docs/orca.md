@@ -304,16 +304,18 @@ Orca saves each chat's permission mode when the chat is created, so chats saved 
 default keep Full access. The pinned Orca changes a chat's permission mode only for a person using
 Orca Desktop or mobile, so Subyard cannot reset such a chat there: the repair changes nothing,
 warns, and does not ask for a restart. Switch each such chat from Full access to **Ask** in an Orca
-client, then run `yard orca sync`; the warning ends once no unreset chat has Full access.
+client, then run `yard orca sync`; the warning ends once no unreset chat has Full access. The
+switch needs no Orca restart: it applies at the latest with the chat's next message, and a turn
+that is already running may finish with Full access.
 On an older Orca that is still installed, Subyard's launch-default repair resets each of
 those saved Claude chats once, including running chats and ones whose tab is closed, to Orca's
 default mode and reports how many it reset. A chat process that started with Full access keeps
 it until Orca replaces it, so any reset attempt, including one whose result is lost, requires one
 Orca restart. The `orca up` and `yard orca restart` plans show this as a saved Claude chat
 reset step: they reset chats that still need it, restart Orca once, which ends running agents
-and terminals in the service, and finish the reset in the new Orca. The pinned Orca keeps
-chats running through that restart and replaces a reset chat's Claude process with the chat's
-next message, so a turn that is already running finishes with Full access. `yard orca sync` retries
+and terminals in the service, and finish the reset in the new Orca. An Orca that keeps chats
+running through that restart, such as 1.4.291, replaces a reset chat's Claude process with the
+chat's next message, so a turn that is already running finishes with Full access. `yard orca sync` retries
 the reset but never restarts Orca; while a restart is needed it succeeds with a warning naming
 `yard orca restart` and `orca up`. Until the reset completes, the repair and `yard orca status`
 warn that saved Claude chats may still run Git without approval. If an `orca up` plan showed
