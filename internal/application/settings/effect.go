@@ -1,4 +1,4 @@
-package cli
+package settings
 
 import (
 	"fmt"
@@ -13,23 +13,23 @@ import (
 // maxEffectYards bounds the yards that one plan line names.
 const maxEffectYards = 8
 
-// withConfigEffect adds to a plan line when the authored settings take effect.
+// WithEffect adds to a plan line when the authored settings take effect.
 // All requests of one plan share a scope. A long batch gets shorter text, so
 // that the line stays within the bound of a plan step.
-func (cli *CLI) withConfigEffect(consequence string, loaded config.Loaded, requests []configAuthoringRequest) string {
+func (service *Service) WithEffect(consequence string, loaded config.Loaded, requests []Request) string {
 	names := map[config.SettingApplication][]string{}
 	for _, request := range requests {
-		if definition, ok := loaded.Catalog.LookupSetting(request.name); ok {
-			names[definition.Application] = append(names[definition.Application], request.name)
+		if definition, ok := loaded.Catalog.LookupSetting(request.Name); ok {
+			names[definition.Application] = append(names[definition.Application], request.Name)
 		}
 	}
 	yards := loaded.Context.YardName
-	if requests[0].scope != config.ScopeYard && !slices.ContainsFunc(requests, func(request configAuthoringRequest) bool {
-		return request.name != config.ProfileAddSetting && request.name != config.ProfileRemoveSetting
+	if requests[0].Scope != config.ScopeYard && !slices.ContainsFunc(requests, func(request Request) bool {
+		return request.Name != config.ProfileAddSetting && request.Name != config.ProfileRemoveSetting
 	}) {
 		yards = "default" // other yards do not take these from the shared and host levels
-	} else if requests[0].scope != config.ScopeYard && len(names[config.SettingConfigApply])+len(names[config.SettingYardInit]) != 0 {
-		local, complete := cli.configSyncLocalYards(loaded)
+	} else if requests[0].Scope != config.ScopeYard && len(names[config.SettingConfigApply])+len(names[config.SettingYardInit]) != 0 {
+		local, complete := service.LocalYards(loaded)
 		yards = strings.Join(slices.Sorted(maps.Keys(local)), ", ")
 		if !complete {
 			yards = "each local yard"

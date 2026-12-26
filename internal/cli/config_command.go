@@ -291,7 +291,7 @@ func (cli *CLI) runConfigSync(
 		RepositoryRoot: cli.options.RepositoryRoot,
 		OperatorHome:   loaded.Context.Paths.OperatorHome,
 		Environment:    cli.baseEnv, FileSettings: config.SyncableFileMappings(loaded),
-		Adopt: adopt, YardInUse: cli.configSyncYardInUse(loaded),
+		Adopt: adopt, YardInUse: cli.settingsService().YardInUse(loaded),
 	}
 	plan, err := configsync.BuildPlan(options)
 	if err != nil {
@@ -394,36 +394,6 @@ func configSyncDigestTransition(change configsync.Change) string {
 	return short(change.BeforeDigest) + "->" + short(change.AfterDigest)
 }
 
-func (cli *CLI) configSyncYardInUse(loaded config.Loaded) configsync.YardUseProbe {
-	return func(name string) (string, bool, error) {
-		projectRoot := filepath.Join(
-			loaded.Context.Paths.ConfigHome, "yards", name, "projects",
-		)
-		entries, err := os.ReadDir(projectRoot)
-		if err == nil && len(entries) != 0 {
-			return "project state exists", true, nil
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return "", false, err
-		}
-		target, err := cli.loadInventoryLoaded(name, loaded)
-		if err != nil {
-			return "", false, err
-		}
-		incus, _ := cli.statusPorts()
-		_, err = incus.Instance(
-			context.Background(), target.Context.IncusProject, target.Context.YardInstanceName,
-		)
-		if err == nil {
-			return "managed Incus yard exists", true, nil
-		}
-		if errors.Is(err, ports.ErrInstanceNotFound) {
-			return "", false, nil
-		}
-		return "", false, err
-	}
-}
-
 func (cli *CLI) writeConfigSyncFollowups(
 	loaded config.Loaded,
 	plan configsync.Plan,
@@ -491,7 +461,7 @@ func (cli *CLI) writeConfigSyncFollowups(
 	}
 	if needsInit {
 		names := sortedSet(initYards)
-		after, _ := cli.configSyncLocalYards(loaded)
+		after, _ := cli.settingsService().LocalYards(loaded)
 		if initAll {
 			names = slices.DeleteFunc(slices.Sorted(maps.Keys(after)), func(name string) bool {
 				_, scoped := initYards[name]
@@ -542,24 +512,6 @@ func initSettingsChanged(before, after config.Loaded) bool {
 		}
 	}
 	return false
-}
-
-// configSyncLocalYards loads the local yards; complete is false when others may
-// exist.
-func (cli *CLI) configSyncLocalYards(loaded config.Loaded) (result map[string]config.Loaded, complete bool) {
-	names, err := config.YardNames(
-		loaded.Context.Paths.ConfigHome,
-	)
-	complete, result = err == nil, map[string]config.Loaded{}
-	for _, name := range names {
-		target, err := cli.loadInventoryLoaded(name, loaded)
-		if err != nil {
-			complete = false
-		} else if target.Context.AccessKind != domain.AccessRemote {
-			result[name] = target
-		}
-	}
-	return result, complete
 }
 
 func configSyncPathYard(path string) (string, bool) {

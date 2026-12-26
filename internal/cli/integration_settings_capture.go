@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -19,9 +20,9 @@ type integrationSettingsCapture struct {
 	identityChanged bool
 }
 
-func (cli *CLI) prepareIntegrationSettingsCaptures(ctx context.Context, loaded config.Loaded, prospective *configProspective, requests ...configAuthoringRequest) ([]integrationSettingsCapture, error) {
+func (cli *CLI) prepareIntegrationSettingsCaptures(ctx context.Context, loaded config.Loaded, prospective *configProspective, requests ...settings.Request) ([]integrationSettingsCapture, error) {
 	names := []string{loaded.Context.YardName}
-	if requests[0].scope != config.ScopeYard {
+	if requests[0].Scope != config.ScopeYard {
 		var err error
 		names, err = config.YardNames(loaded.Context.Paths.ConfigHome)
 		if err != nil {
@@ -60,7 +61,7 @@ func (cli *CLI) prepareIntegrationSettingsCaptures(ctx context.Context, loaded c
 		var changed []string
 		identityChanged := false
 		for _, request := range requests {
-			setting := request.name
+			setting := request.Name
 			if !loaded.Catalog.IntegrationInitSetting(setting) || before.Environment[setting] == after.Environment[setting] {
 				continue
 			}

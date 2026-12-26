@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/shellquote"
@@ -433,14 +434,14 @@ func TestListRemovalCommandsAcceptAnUnknownName(t *testing.T) {
 }
 
 func TestGitAuthoringMessageNamesEachAction(t *testing.T) {
-	request := func(action, name string) configAuthoringRequest {
-		return configAuthoringRequest{action: action, name: name, scope: config.ScopeShared}
+	request := func(action, name string) settings.Request {
+		return settings.Request{Action: action, Name: name, Scope: config.ScopeShared}
 	}
-	for want, requests := range map[string][]configAuthoringRequest{
+	for want, requests := range map[string][]settings.Request{
 		"set A, B in shared settings":       {request("set", "A"), request("set", "B")},
 		"unset A, set B in shared settings": {request("unset", "A"), request("set", "B")},
 	} {
-		if got := configGitAuthoringMessage(requests); got != want {
+		if got := settings.GitAuthoringMessage(requests); got != want {
 			t.Errorf("message = %q, want %q", got, want)
 		}
 	}

@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/resource"
 )
 
@@ -30,7 +30,7 @@ func (git ConfigGit) exitWait() time.Duration  { return cmp.Or(git.ExitWait, 5*t
 
 // Run runs one Git command. It accepts output pipes that a descendant still
 // held after the WaitDelay; the command itself has already exited.
-func (git ConfigGit) Run(ctx context.Context, call settings.GitCommand) (stdout, stderr []byte, err error) {
+func (git ConfigGit) Run(ctx context.Context, call ports.GitCommand) (stdout, stderr []byte, err error) {
 	session, _ := call.Connection.(*configGitSSHSession)
 	extra := map[string]string{}
 	if command, open := session.environment(); open {

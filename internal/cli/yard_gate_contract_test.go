@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"go/ast"
 	"go/parser"
@@ -37,9 +38,9 @@ func TestCommandSubjectVerdicts(t *testing.T) {
 	}{
 		{"plain init", initSubject(initArguments{mode: initReconcile})},
 		{"init --configs", initSubject(initArguments{mode: initConfigs})},
-		{"local yard setting", configAuthoringSubject("selected", []configAuthoringRequest{{scope: "yard"}})},
-		{"local host setting", configAuthoringSubject("selected", []configAuthoringRequest{{scope: "host"}})},
-		{"Git setting", configAuthoringSubject("selected", []configAuthoringRequest{{scope: "yard", git: true}})},
+		{"local yard setting", configAuthoringSubject("selected", []settings.Request{{Scope: "yard"}})},
+		{"local host setting", configAuthoringSubject("selected", []settings.Request{{Scope: "host"}})},
+		{"Git setting", configAuthoringSubject("selected", []settings.Request{{Scope: "yard", Git: true}})},
 		{"sync writing another yard", configSyncSubject([]string{"yards/other/config.env"}, nil)},
 		{"sync refreshing another yard", configSyncSubject([]string{"yards/selected/config.env"}, []string{"other"})},
 	}

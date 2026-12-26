@@ -120,7 +120,7 @@ func nativeTargetAddressRepair(family command.Family, arguments []string, inspec
 		return false
 	}
 	request, err := parseConfigAuthoringRequest(arguments[0], arguments[1:], false)
-	if err != nil || request.git || request.scope != config.ScopeYard && request.scope != config.ScopeHost || !slices.Contains([]string{"INCUS_PROJECT", "YARD_INSTANCE_NAME", "SRV_VOLUME"}, request.name) {
+	if err != nil || request.Git || request.Scope != config.ScopeYard && request.Scope != config.ScopeHost || !slices.Contains([]string{"INCUS_PROJECT", "YARD_INSTANCE_NAME", "SRV_VOLUME"}, request.Name) {
 		return false
 	}
 	for _, blocker := range inspection.Blockers {

@@ -19,9 +19,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/ports"
 	"golang.org/x/sys/unix"
 
-	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/resource"
 )
 
@@ -91,7 +91,7 @@ type configGitSSHSession struct {
 // Share starts one OpenSSH control master per SSH endpoint of the remotes,
 // when the operator has not chosen an SSH command or multiplexing of their
 // own. Any failed probe returns nil and keeps Git's connection per command.
-func (git ConfigGit) Share(ctx context.Context, directory string, environment map[string]string, stderr io.Writer, remotes []settings.GitRemote) settings.GitConnection {
+func (git ConfigGit) Share(ctx context.Context, directory string, environment map[string]string, stderr io.Writer, remotes []ports.GitRemote) ports.GitConnection {
 	var endpoints []configGitSSHEndpoint
 	for _, remote := range remotes {
 		if endpoint, ok := configGitSSHEndpointFor(remote.URL, remote.Program); ok {
@@ -410,7 +410,7 @@ func configGitSSHEndpointFor(remote, program string) (configGitSSHEndpoint, bool
 		if parsed.User != nil {
 			user = parsed.User.Username()
 		}
-	} else if settings.GitSCPStyle(remote) {
+	} else if ports.GitSCPStyle(remote) {
 		colon := strings.IndexByte(remote, ':')
 		host, path = remote[:colon], remote[colon+1:]
 		if at := strings.LastIndexByte(host, '@'); at >= 0 {

@@ -16,6 +16,7 @@ import (
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/application/resources"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -124,7 +125,7 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 			return nil, err
 		}
 		bootstrap.selectionPath = path
-		bootstrap.selection, err = readConfigAuthoringTarget(path)
+		bootstrap.selection, err = settings.ReadTarget(path)
 		if err != nil {
 			return nil, err
 		}
@@ -364,7 +365,7 @@ func (bootstrap *profileBootstrap) refresh(ctx context.Context, cli *CLI) error 
 		}
 	}
 	if bootstrap.selectionPath != "" {
-		current, err := readConfigAuthoringTarget(bootstrap.selectionPath)
+		current, err := settings.ReadTarget(bootstrap.selectionPath)
 		if err != nil {
 			return err
 		}

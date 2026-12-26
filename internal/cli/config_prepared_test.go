@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -489,7 +490,7 @@ func TestConfigProspectiveRefusesFlatRegistrationArrivingAfterTargetSelection(t 
 	flat := filepath.Join(home, "yards/named.env")
 	writeConfigCommandFile(t, flat, "GIT_USER_EMAIL=flat@example.invalid\n")
 	program := fixture.New(configExactOptions(environment, nil, nil))
-	plan, err := program.prepareConfigProspective(loaded, configAuthoringRequest{action: "set", scope: config.ScopeYard}, path,
+	plan, err := program.prepareConfigProspective(loaded, settings.Request{Action: "set", Scope: config.ScopeYard}, path,
 		config.PersistentFileSnapshot{Exists: true, Content: []byte("GIT_USER_NAME='Jane'\n")})
 	if plan != nil {
 		plan.close()
@@ -511,7 +512,7 @@ func TestConfigProspectiveCollectsExpansionAndDependencyRefusals(t *testing.T) {
 	}
 	loaded := loadConfigCommandContext(t, root, environment, "default")
 	program := fixture.New(configExactOptions(environment, nil, nil))
-	plan, err := program.prepareConfigProspective(loaded, configAuthoringRequest{action: "set", scope: config.ScopeHost}, filepath.Join(home, "config.env"),
+	plan, err := program.prepareConfigProspective(loaded, settings.Request{Action: "set", Scope: config.ScopeHost}, filepath.Join(home, "config.env"),
 		config.PersistentFileSnapshot{Exists: true, Content: []byte("GIT_USER_NAME='Jane'\n")})
 	if plan != nil {
 		plan.close()
@@ -619,7 +620,7 @@ func TestConfigProspectiveRejectsFailedDependencySnapshot(t *testing.T) {
 	loaded := loadConfigCommandContext(t, root, environment, "default")
 	program := fixture.New(configExactOptions(environment, nil, nil))
 	plan, err := program.prepareConfigProspective(loaded,
-		configAuthoringRequest{scope: config.ScopeHost}, target,
+		settings.Request{Scope: config.ScopeHost}, target,
 		config.PersistentFileSnapshot{Exists: true, Content: []byte("SSH_PORT=2390\n")})
 	if plan != nil {
 		plan.close()
@@ -1013,11 +1014,14 @@ func TestConfigPreparationFailuresKeepTheirOwnDiagnostics(t *testing.T) {
 	var stderr bytes.Buffer
 	program := fixture.New(Options{Stdout: io.Discard, Stderr: &stderr})
 	definition, _ := program.manifest.Lookup("config")
+	command, _ := domain.ConfigCommandName("sample")
+	action, _ := domain.ConfigCommandName("stop")
+	setting, _ := domain.ConfigSettingName("ENVIRONMENT_PROFILES")
 	for _, test := range []struct {
 		err  error
 		want []string
 	}{
-		{resourceRefusal(domain.ConfigResourceIngressEnabled, "sample", "stop", "ENVIRONMENT_PROFILES"), []string{
+		{domain.NewConfigRefusal(domain.ConfigResourceIngressEnabled, command, action, setting), []string{
 			"prepare config: run sample stop before changing ENVIRONMENT_PROFILES; its public ingress or runtime is still enabled", "Next: run that resource shutdown"}},
 		{domain.ErrPlanStale, []string{"prepare config: operation plan is stale"}},
 		{context.Canceled, []string{"prepare config: context canceled"}},

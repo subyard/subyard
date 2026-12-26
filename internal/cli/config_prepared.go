@@ -11,6 +11,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -70,7 +71,7 @@ func configExactInvocation(loaded config.Loaded, arguments []string) bool {
 			return false
 		}
 		for _, request := range requests {
-			definition, err := configAuthoringDefinition(loaded.Catalog, arguments[0], request.scope, request.name, false)
+			definition, err := configAuthoringDefinition(loaded.Catalog, arguments[0], request.Scope, request.Name, false)
 			if err != nil || definition.Kind != config.SettingScalar || definition.Sensitive {
 				return false
 			}
@@ -140,24 +141,24 @@ func (prepared *preparedCommand) prepareConfigScalar(ctx context.Context, action
 	}
 	defer prepared.setGateSubject(configAuthoringSubject(prepared.Loaded.Context.YardName, requests))
 	if len(requests) > 1 {
-		if !requests[0].git {
+		if !requests[0].Git {
 			return prepared.prepareLocalConfigBatch(ctx, requests)
 		}
 		if err := prepared.CLI.configGitScalarsRefusal(prepared.Loaded, requests); err != nil {
 			return configUsage(err)
 		}
-		return prepared.prepareConfigPush(ctx, configSyncPushOptions{message: configGitAuthoringMessage(requests), authoring: requests})
+		return prepared.prepareConfigPush(ctx, settings.PushRequest{Message: settings.GitAuthoringMessage(requests), Authoring: requests})
 	}
 	return prepared.prepareConfigScalarRequest(ctx, action, requests[0], protected...)
 }
 
-func (prepared *preparedCommand) prepareConfigScalarRequest(ctx context.Context, action string, request configAuthoringRequest, protected ...bool) error {
+func (prepared *preparedCommand) prepareConfigScalarRequest(ctx context.Context, action string, request settings.Request, protected ...bool) error {
 	cli, loaded := prepared.CLI, prepared.Loaded
-	definition, err := configAuthoringDefinition(loaded.Catalog, action, request.scope, request.name, false)
+	definition, err := configAuthoringDefinition(loaded.Catalog, action, request.Scope, request.Name, false)
 	if err != nil || definition.Kind != config.SettingScalar || (definition.Sensitive && (len(protected) == 0 || !protected[0])) {
 		return configUsageText("only non-sensitive scalar settings support exact authoring")
 	}
-	if !request.git {
+	if !request.Git {
 		if err := config.CheckLocalSettingsWritable(loaded.Context.Paths.ConfigHome); err != nil {
 			return configAuthoringFailure{loaded.Context.Paths.ConfigHome, err}
 		}
@@ -166,29 +167,29 @@ func (prepared *preparedCommand) prepareConfigScalarRequest(ctx context.Context,
 	if err := configScalarAuthoringRefusal(loaded, definition, request); err != nil {
 		return configUsage(err)
 	}
-	if request.git {
-		return prepared.prepareConfigPush(ctx, configSyncPushOptions{message: configGitAuthoringMessage([]configAuthoringRequest{request}), authoring: []configAuthoringRequest{request}})
+	if request.Git {
+		return prepared.prepareConfigPush(ctx, settings.PushRequest{Message: settings.GitAuthoringMessage([]settings.Request{request}), Authoring: []settings.Request{request}})
 	}
-	path, err := configScalarAuthoringPath(loaded, request.scope)
+	path, err := configScalarAuthoringPath(loaded, request.Scope)
 	if err != nil {
 		return configUsage(err)
 	}
-	baseline, err := readConfigAuthoringTarget(path)
+	baseline, err := settings.ReadTarget(path)
 	if err != nil {
 		return err
 	}
 	var value *string
 	if action == "set" {
-		value = &request.value
+		value = &request.Value
 	}
-	candidate, err := cli.catalog.EditPersistentAssignmentContent(path, baseline.Content, request.name, value)
+	candidate, err := cli.catalog.EditPersistentAssignmentContent(path, baseline.Content, request.Name, value)
 	if err != nil {
 		return err
 	}
 	desired := config.PersistentFileSnapshot{Exists: baseline.Exists || action == "set", Content: candidate}
 	prospectiveRequest := request
-	if request.sourceGuard != nil && selectionSetting(request.name) {
-		prospectiveRequest.action = "selection-repair"
+	if request.SourceGuard != nil && selectionSetting(request.Name) {
+		prospectiveRequest.Action = "selection-repair"
 	}
 	prospective, err := cli.prepareConfigProspective(loaded, prospectiveRequest, path, desired)
 	if err != nil {
@@ -206,30 +207,30 @@ func (prepared *preparedCommand) prepareConfigScalarRequest(ctx context.Context,
 		}
 	}
 	if changed {
-		if err := cli.checkResourceConfigChange(ctx, loaded, request); err != nil {
+		if err := cli.settingsService().CheckResourceChange(ctx, loaded, request); err != nil {
 			return err
 		}
 	}
-	return prepared.attachLocalConfigScalars(ctx, []configAuthoringRequest{request}, prospective, baseline, desired, func(guard func() error) error {
+	return prepared.attachLocalConfigScalars(ctx, []settings.Request{request}, prospective, baseline, desired, func(guard func() error) error {
 		return config.WriteLocalScalarFileIfUnchanged(loaded.Context.Paths.ConfigHome, path, baseline, candidate, guard)
 	})
 }
 
-func (prepared *preparedCommand) attachLocalConfigScalars(ctx context.Context, requests []configAuthoringRequest, prospective *configProspective, baseline, desired config.PersistentFileSnapshot, write func(func() error) error) error {
+func (prepared *preparedCommand) attachLocalConfigScalars(ctx context.Context, requests []settings.Request, prospective *configProspective, baseline, desired config.PersistentFileSnapshot, write func(func() error) error) error {
 	cli, loaded := prepared.CLI, prepared.Loaded
 	request := requests[0]
-	action, path := request.action, prospective.path
+	action, path := request.Action, prospective.path
 	storageRoot := loaded.Context.Paths.ConfigHome
 	changed := !sameConfigAuthoringSnapshot(baseline, desired)
 	names := make([]string, 0, len(requests))
 	for _, request := range requests {
-		names = append(names, request.name)
+		names = append(names, request.Name)
 	}
 	settingNames := strings.Join(names, ", ")
 	var err error
 	var captures []integrationSettingsCapture
-	if changed && slices.ContainsFunc(requests, func(assignment configAuthoringRequest) bool {
-		return loaded.Catalog.IntegrationInitSetting(assignment.name)
+	if changed && slices.ContainsFunc(requests, func(assignment settings.Request) bool {
+		return loaded.Catalog.IntegrationInitSetting(assignment.Name)
 	}) {
 		// Config-only and cold installations have no installed release contract.
 		// Preserve their offline authoring without contacting a guest daemon.
@@ -266,17 +267,17 @@ func (prepared *preparedCommand) attachLocalConfigScalars(ctx context.Context, r
 			captureBindings = append(captureBindings, capture.loaded.Context.YardName+":"+capture.prepared.Binding())
 		}
 	}
-	target := string(request.scope) + " setting " + settingNames
+	target := string(request.Scope) + " setting " + settingNames
 	if len(requests) > 1 {
-		target = string(request.scope) + " settings " + settingNames
+		target = string(request.Scope) + " settings " + settingNames
 	}
 	step := domain.OperationStep{ID: "config." + action, Target: target,
 		Observed: "fingerprint:" + appoperation.StateDigest(baseline), Desired: "fingerprint:" + appoperation.StateDigest(desired),
 		Decision: domain.StepSkip, Preconditions: []string{"persistent setting scope, permissions and ownership are valid", "the authored target matches the captured baseline or desired content"},
-		Verify: "read the persistent target and compare the approved content fingerprint", Consequence: action + " " + settingNames + " in persistent " + string(request.scope) + " settings"}
+		Verify: "read the persistent target and compare the approved content fingerprint", Consequence: action + " " + settingNames + " in persistent " + string(request.Scope) + " settings"}
 	if changed {
 		step.Decision = domain.StepApply
-		step.Consequence = cli.withConfigEffect(step.Consequence, loaded, requests)
+		step.Consequence = cli.settingsService().WithEffect(step.Consequence, loaded, requests)
 	}
 	if len(requests) == 1 {
 		prepared.exactState = appoperation.StateDigest(struct {
@@ -284,7 +285,7 @@ func (prepared *preparedCommand) attachLocalConfigScalars(ctx context.Context, r
 			Before, Desired                  config.PersistentFileSnapshot
 			Dependencies, Semantics, Source  string
 			Captures                         []string
-		}{action, request.name, request.value, string(request.scope), path, baseline, desired, prospective.binding, prospective.semantics, request.sourceBinding, captureBindings})
+		}{action, request.Name, request.Value, string(request.Scope), path, baseline, desired, prospective.binding, prospective.semantics, request.SourceBinding, captureBindings})
 	} else {
 		prepared.exactState = appoperation.StateDigest(struct {
 			Action, Scope, Path             string
@@ -292,7 +293,7 @@ func (prepared *preparedCommand) attachLocalConfigScalars(ctx context.Context, r
 			Before, Desired                 config.PersistentFileSnapshot
 			Dependencies, Semantics, Source string
 			Captures                        []string
-		}{action, string(request.scope), path, names, baseline, desired, prospective.binding, prospective.semantics, request.sourceBinding, captureBindings})
+		}{action, string(request.Scope), path, names, baseline, desired, prospective.binding, prospective.semantics, request.SourceBinding, captureBindings})
 	}
 	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		return domain.ActionID("config." + action), domain.ActionDelta{Changed: changed, Consequences: []string{step.Consequence}}, nil
@@ -314,7 +315,7 @@ func (prepared *preparedCommand) attachLocalConfigScalars(ctx context.Context, r
 	prepared.executeNoOp = true
 	prepared.execute = func(ctx context.Context, _ *application.Orchestrator, output io.Writer) (domain.AdapterResult, error) {
 		unlock := func() {}
-		if request.scope == config.ScopeYard {
+		if request.Scope == config.ScopeYard {
 			var err error
 			unlock, err = lockIntegrationYard(ctx, loaded)
 			if err != nil {
@@ -322,7 +323,7 @@ func (prepared *preparedCommand) attachLocalConfigScalars(ctx context.Context, r
 			}
 		}
 		defer unlock()
-		unlockCaptures, err := lockIntegrationSettingsCaptures(ctx, loaded, request.scope == config.ScopeYard, captures)
+		unlockCaptures, err := lockIntegrationSettingsCaptures(ctx, loaded, request.Scope == config.ScopeYard, captures)
 		if err != nil {
 			return domain.AdapterResult{}, err
 		}
@@ -330,7 +331,7 @@ func (prepared *preparedCommand) attachLocalConfigScalars(ctx context.Context, r
 		if err := config.CheckLocalSettingsWritable(loaded.Context.Paths.ConfigHome); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		current, err := readConfigAuthoringTarget(path)
+		current, err := settings.ReadTarget(path)
 		if changed {
 			current, err = readConfigPersistentSnapshot(storageRoot, path)
 		}
@@ -340,8 +341,8 @@ func (prepared *preparedCommand) attachLocalConfigScalars(ctx context.Context, r
 		if err := prospective.check(); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		if request.sourceGuard != nil {
-			if err := request.sourceGuard(); err != nil {
+		if request.SourceGuard != nil {
+			if err := request.SourceGuard(); err != nil {
 				return domain.AdapterResult{}, err
 			}
 		}
@@ -358,11 +359,11 @@ func (prepared *preparedCommand) attachLocalConfigScalars(ctx context.Context, r
 		if !changed || !sameConfigAuthoringSnapshot(current, baseline) {
 			return domain.AdapterResult{}, fmt.Errorf("%w: persistent configuration changed after confirmation", domain.ErrPlanStale)
 		}
-		if err := cli.checkResourceConfigChanges(ctx, loaded, requests); err != nil {
+		if err := cli.settingsService().CheckResourceChanges(ctx, loaded, requests); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		if len(requests) == 1 && request.scope == config.ScopeYard && request.name == "YARD_TEMPLATE" {
-			if err := config.ValidateYardTemplateIntegrations(loaded, request.value); err != nil {
+		if len(requests) == 1 && request.Scope == config.ScopeYard && request.Name == "YARD_TEMPLATE" {
+			if err := config.ValidateYardTemplateIntegrations(loaded, request.Value); err != nil {
 				return domain.AdapterResult{}, err
 			}
 		}
@@ -680,9 +681,9 @@ func (cli *CLI) runPreparedConfigMutation(ctx context.Context, loaded config.Loa
 	return cli.runPreparedCommand(ctx, prepared, assumeYes || cli.env["ASSUME_YES"] == "1")
 }
 
-func (prepared *preparedCommand) attachConfigFileDraft(request configAuthoringRequest, path string, baseline config.PersistentFileSnapshot, content []byte) error {
+func (prepared *preparedCommand) attachConfigFileDraft(request settings.Request, path string, baseline config.PersistentFileSnapshot, content []byte) error {
 	loaded := prepared.Loaded
-	prepared.setGateSubject(configAuthoringSubject(loaded.Context.YardName, []configAuthoringRequest{request}))
+	prepared.setGateSubject(configAuthoringSubject(loaded.Context.YardName, []settings.Request{request}))
 	desired := config.PersistentFileSnapshot{Exists: true, Content: slices.Clone(content)}
 	prospective, err := prepared.CLI.prepareConfigProspective(loaded, request, path, desired)
 	if err != nil {
@@ -699,10 +700,10 @@ func (prepared *preparedCommand) attachConfigFileDraft(request configAuthoringRe
 			return domain.ErrPlanStale
 		}
 	}
-	step := domain.OperationStep{ID: "config." + request.action, Target: string(request.scope) + " file setting " + request.name,
+	step := domain.OperationStep{ID: "config." + request.Action, Target: string(request.Scope) + " file setting " + request.Name,
 		Observed: "fingerprint:" + appoperation.StateDigest(baseline), Desired: "fingerprint:" + appoperation.StateDigest(desired), Decision: domain.StepSkip,
 		Preconditions: []string{"the retained owner-local draft is validated", "persistent setting scope, permissions, ownership and captured target remain valid"},
-		Verify:        "read persistent file and compare its approved draft fingerprint", Consequence: fmt.Sprintf("replace persistent %s file setting %s", request.scope, request.name)}
+		Verify:        "read persistent file and compare its approved draft fingerprint", Consequence: fmt.Sprintf("replace persistent %s file setting %s", request.Scope, request.Name)}
 	if changed {
 		step.Decision = domain.StepApply
 	}
@@ -710,16 +711,16 @@ func (prepared *preparedCommand) attachConfigFileDraft(request configAuthoringRe
 		Path, Action, Name, Scope string
 		Before, Desired           config.PersistentFileSnapshot
 		Dependencies, Semantics   string
-	}{path, request.action, request.name, string(request.scope), baseline, desired, prospective.binding, prospective.semantics})
+	}{path, request.Action, request.Name, string(request.Scope), baseline, desired, prospective.binding, prospective.semantics})
 	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
-		return domain.ActionID("config." + request.action), domain.ActionDelta{Changed: changed, Consequences: []string{step.Consequence}}, nil
+		return domain.ActionID("config." + request.Action), domain.ActionDelta{Changed: changed, Consequences: []string{step.Consequence}}, nil
 	}
 	prepared.stepsComplete = true
 	prepared.steps = func() []domain.OperationStep { return []domain.OperationStep{step} }
 	prepared.executeNoOp = true
 	prepared.execute = func(ctx context.Context, _ *application.Orchestrator, output io.Writer) (domain.AdapterResult, error) {
 		unlock := func() {}
-		if request.scope == config.ScopeYard {
+		if request.Scope == config.ScopeYard {
 			var err error
 			unlock, err = lockIntegrationYard(ctx, loaded)
 			if err != nil {
@@ -730,7 +731,7 @@ func (prepared *preparedCommand) attachConfigFileDraft(request configAuthoringRe
 		if err := config.CheckLocalSettingsWritable(loaded.Context.Paths.ConfigHome); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		current, err := readConfigAuthoringTarget(path)
+		current, err := settings.ReadTarget(path)
 		if changed {
 			current, err = readConfigPersistentSnapshot(loaded.Context.Paths.ConfigHome, path)
 		}
@@ -747,7 +748,7 @@ func (prepared *preparedCommand) attachConfigFileDraft(request configAuthoringRe
 			if err := prospective.verify(); err != nil {
 				return domain.AdapterResult{}, err
 			}
-			fmt.Fprintf(output, "config %s: already current\n", request.action)
+			fmt.Fprintf(output, "config %s: already current\n", request.Action)
 			return configPreparedResult(prepared), nil
 		}
 		if !changed || !sameConfigAuthoringSnapshot(current, baseline) {
@@ -769,7 +770,7 @@ func (prepared *preparedCommand) attachConfigFileDraft(request configAuthoringRe
 		if err := prospective.verify(); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		fmt.Fprintf(output, "config %s: updated %s\n", request.action, path)
+		fmt.Fprintf(output, "config %s: updated %s\n", request.Action, path)
 		return configPreparedResult(prepared), nil
 	}
 	return nil

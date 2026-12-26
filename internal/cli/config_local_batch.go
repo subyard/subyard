@@ -5,13 +5,14 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
-func (prepared *preparedCommand) prepareLocalConfigBatch(ctx context.Context, requests []configAuthoringRequest) error {
+func (prepared *preparedCommand) prepareLocalConfigBatch(ctx context.Context, requests []settings.Request) error {
 	cli, loaded := prepared.CLI, prepared.Loaded
-	scope := requests[0].scope
+	scope := requests[0].Scope
 	home := loaded.Context.Paths.ConfigHome
 	path, baseline, targetErr := checkLocalBatchTarget(loaded, scope)
 	assignments, assignmentErrs := checkLocalBatchAssignments(loaded.Catalog, requests)
@@ -23,8 +24,8 @@ func (prepared *preparedCommand) prepareLocalConfigBatch(ctx context.Context, re
 	for index, assignment := range assignments {
 		if assignment.Valid && contextual[index] == nil {
 			request := requests[index]
-			request.name = assignment.Name
-			ingress = append(ingress, cli.checkResourceConfigChange(ctx, loaded, request))
+			request.Name = assignment.Name
+			ingress = append(ingress, cli.settingsService().CheckResourceChange(ctx, loaded, request))
 		}
 	}
 	for index := range assignmentErrs {
@@ -35,12 +36,12 @@ func (prepared *preparedCommand) prepareLocalConfigBatch(ctx context.Context, re
 		return configAuthoringFailure{home, err}
 	}
 
-	canonical := make([]configAuthoringRequest, len(requests))
+	canonical := make([]settings.Request, len(requests))
 	edits := make([]config.PersistentAssignment, len(requests))
 	for index, assignment := range assignments {
 		edits[index] = assignment.PersistentAssignment
 		canonical[index] = requests[index]
-		canonical[index].name = assignment.Name
+		canonical[index].Name = assignment.Name
 	}
 	content, err := loaded.Catalog.EditPersistentAssignmentsContent(path, baseline.Content, edits)
 	if err != nil {
@@ -75,12 +76,12 @@ func checkLocalBatchTarget(loaded config.Loaded, scope config.SettingScope) (str
 	return path, &snapshot, storageErr
 }
 
-func checkLocalBatchAssignments(catalog config.Catalog, requests []configAuthoringRequest) ([]config.LocalBatchAssignment, []error) {
+func checkLocalBatchAssignments(catalog config.Catalog, requests []settings.Request) ([]config.LocalBatchAssignment, []error) {
 	seen := make(map[string]int, len(requests))
 	assignments := make([]config.LocalBatchAssignment, len(requests))
 	refusals := make([]error, len(requests))
 	for index, request := range requests {
-		name := config.CanonicalSettingName(request.name)
+		name := config.CanonicalSettingName(request.Name)
 		first, repeated := seen[name]
 		if !repeated {
 			seen[name] = index
@@ -89,19 +90,19 @@ func checkLocalBatchAssignments(catalog config.Catalog, requests []configAuthori
 		var repeatedIDs error
 		if repeated {
 			message := "multiple arguments assign the same setting"
-			_, firstSafe := domain.ConfigSettingName(requests[first].name)
-			_, currentSafe := domain.ConfigSettingName(request.name)
+			_, firstSafe := domain.ConfigSettingName(requests[first].Name)
+			_, currentSafe := domain.ConfigSettingName(request.Name)
 			if firstSafe && currentSafe {
-				message = requests[first].name + " and " + request.name + " assign the same setting"
+				message = requests[first].Name + " and " + request.Name + " assign the same setting"
 			}
 			checks = append(checks, configPublicRefusal(message))
 			assignments[first].Valid = false
 		}
 		assignment := &assignments[index]
-		assignment.PersistentAssignment = config.PersistentAssignment{Name: name, Value: request.value}
-		definition, err := configAuthoringDefinition(catalog, request.action, request.scope, request.name, false)
+		assignment.PersistentAssignment = config.PersistentAssignment{Name: name, Value: request.Value}
+		definition, err := configAuthoringDefinition(catalog, request.Action, request.Scope, request.Name, false)
 		if err != nil {
-			checks = append(checks, configNamedRefusal{request.name, err})
+			checks = append(checks, configNamedRefusal{request.Name, err})
 		} else {
 			syntax, writable := configScalarSyntaxRefusal(catalog, definition, request)
 			assignment.Writable, assignment.Valid = writable, writable && syntax == nil && !repeated

@@ -13,6 +13,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/profile"
@@ -60,11 +61,11 @@ func (cli *CLI) runActivationSelectionRepair(ctx context.Context, yard string, f
 			return false, 0
 		}
 		write, err := parseConfigAuthoringRequest("set", arguments[1:], yes)
-		if err != nil || write.git || !selectionSetting(write.name) {
+		if err != nil || write.Git || !selectionSetting(write.Name) {
 			return false, 0
 		}
-		request.scope, request.yes = write.scope, write.assumeYes
-		request.choices = []configAliasChoice{{write.name, write.value}}
+		request.scope, request.yes = write.Scope, write.AssumeYes
+		request.choices = []configAliasChoice{{write.Name, write.Value}}
 	case command.FamilyIntegration, command.FamilyProfile:
 		verb, id := "", ""
 		if family == command.FamilyIntegration {
@@ -142,15 +143,15 @@ func (cli *CLI) runCompletedConfigScalarAuthoring(ctx context.Context, yard stri
 		return false, 0
 	}
 	request, err := parseConfigAuthoringRequest(arguments[0], arguments[1:], yes)
-	if err != nil || request.storage != "--local" || selectionSetting(request.name) {
+	if err != nil || request.Storage != "--local" || selectionSetting(request.Name) {
 		return false, 0
 	}
-	definition, err := cli.catalog.ValidateSettingName(request.scope, request.name, false)
+	definition, err := cli.catalog.ValidateSettingName(request.Scope, request.Name, false)
 	if err != nil || definition.Kind != config.SettingScalar || definition.Sensitive {
 		return false, 0
 	}
-	if request.action == "set" {
-		if err := cli.catalog.ValidateSetting(request.scope, request.name, request.value, false); err != nil {
+	if request.Action == "set" {
+		if err := cli.catalog.ValidateSetting(request.Scope, request.Name, request.Value, false); err != nil {
 			return false, 0
 		}
 	}
@@ -160,11 +161,11 @@ func (cli *CLI) runCompletedConfigScalarAuthoring(ctx context.Context, yard stri
 // Completed selection authoring additionally requires an effective reduction.
 func (cli *CLI) runCompletedSelectionAuthoring(ctx context.Context, yard string, selection configAliasRepairRequest, outcome releasetransition.Outcome, inspection *releasetransition.Inspection) (bool, int) {
 	choice := selection.choices[0]
-	request := configAuthoringRequest{action: "set", name: choice.name, value: choice.value, scope: selection.scope, assumeYes: selection.yes}
+	request := settings.Request{Action: "set", Name: choice.name, Value: choice.value, Scope: selection.scope, AssumeYes: selection.yes}
 	return cli.runCompletedScalarAuthoring(ctx, yard, request, &selection, outcome, inspection)
 }
 
-func (cli *CLI) runCompletedScalarAuthoring(ctx context.Context, yard string, request configAuthoringRequest, selection *configAliasRepairRequest, outcome releasetransition.Outcome, inspection *releasetransition.Inspection) (bool, int) {
+func (cli *CLI) runCompletedScalarAuthoring(ctx context.Context, yard string, request settings.Request, selection *configAliasRepairRequest, outcome releasetransition.Outcome, inspection *releasetransition.Inspection) (bool, int) {
 	options, available, err := cli.mutationGateReleaseOptions()
 	if err != nil || !available {
 		return false, 0
@@ -186,7 +187,7 @@ func (cli *CLI) runCompletedScalarAuthoring(ctx context.Context, yard string, re
 	if permit != nil {
 		facts = permit.factsFingerprint
 	}
-	fail := func(err error) (bool, int) { cli.errorf("config %s: %v", request.action, err); return true, 1 }
+	fail := func(err error) (bool, int) { cli.errorf("config %s: %v", request.Action, err); return true, 1 }
 	runtime := releaseruntime.NewSourceInspector(cli.options.RepositoryRoot, cli.options.Stderr)
 	defer runtime.Close()
 	configDir, tooling, err := runtime.InspectSourceTooling(ctx, options.RuntimeRoot, cli.options.RepositoryRoot)
@@ -224,19 +225,19 @@ func (cli *CLI) runCompletedScalarAuthoring(ctx context.Context, yard string, re
 	if loaded.Context.AccessKind != domain.AccessLocal {
 		return fail(errors.New("source authoring requires the local source owner"))
 	}
-	request.sourceBinding, request.sourceGuard = appoperation.StateDigest([]string{proof.Binding, tooling, facts}), guard
-	arguments := []string{request.action, request.name}
-	if request.action == "set" {
-		arguments = append(arguments, request.value)
+	request.SourceBinding, request.SourceGuard = appoperation.StateDigest([]string{proof.Binding, tooling, facts}), guard
+	arguments := []string{request.Action, request.Name}
+	if request.Action == "set" {
+		arguments = append(arguments, request.Value)
 	}
-	arguments = append(arguments, "--scope", string(request.scope), "--local")
-	code := cli.runPreparedConfigMutation(ctx, loaded, arguments, request.assumeYes, func(prepared *preparedCommand) error {
+	arguments = append(arguments, "--scope", string(request.Scope), "--local")
+	code := cli.runPreparedConfigMutation(ctx, loaded, arguments, request.AssumeYes, func(prepared *preparedCommand) error {
 		if selection != nil {
-			path, err := configScalarAuthoringPath(loaded, request.scope)
+			path, err := configScalarAuthoringPath(loaded, request.Scope)
 			if err != nil {
 				return err
 			}
-			baseline, err := readConfigAuthoringTarget(path)
+			baseline, err := settings.ReadTarget(path)
 			if err != nil {
 				return err
 			}
@@ -244,7 +245,7 @@ func (cli *CLI) runCompletedScalarAuthoring(ctx context.Context, yard string, re
 				return err
 			}
 		}
-		if err := prepared.prepareConfigScalarRequest(ctx, request.action, request); err != nil {
+		if err := prepared.prepareConfigScalarRequest(ctx, request.Action, request); err != nil {
 			return err
 		}
 		execute := prepared.execute

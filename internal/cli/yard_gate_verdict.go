@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasegate"
 )
@@ -29,14 +30,14 @@ func initSubject(request initArguments) releasegate.Subject {
 // configAuthoringSubject: local authoring at any scope is a configuration
 // repair; Git authoring is not. A host or shared setting, and any Git write,
 // reaches every yard's desired configuration.
-func configAuthoringSubject(yard string, requests []configAuthoringRequest) releasegate.Subject {
+func configAuthoringSubject(yard string, requests []settings.Request) releasegate.Subject {
 	subject := releasegate.SelectedSubject()
 	subject.Member = releasegate.MemberConfig
 	for _, request := range requests {
-		if request.git {
+		if request.Git {
 			subject.Unfit = fmt.Errorf("Git authoring is not a repair; correct the setting by editing its file, then yard -Y %s config validate", firstNonempty(yard, "default"))
 		}
-		if request.git || request.scope != "yard" {
+		if request.Git || request.Scope != "yard" {
 			subject.Scope = releasegate.ScopeEvery
 		}
 	}

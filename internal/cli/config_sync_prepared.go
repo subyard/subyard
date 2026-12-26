@@ -15,7 +15,6 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
-	"github.com/Subyard/Subyard/internal/ownerapi"
 	"github.com/Subyard/Subyard/internal/releasegate"
 )
 
@@ -41,7 +40,7 @@ func configSyncMetadata(id, target, before, desired, consequence string, changed
 }
 
 func (execution *configSyncExecution) refreshCheckoutPermissions(checkout string) error {
-	needsRepair, err := clonedConfigSourcePermissions(checkout, false)
+	needsRepair, err := settings.CheckoutPermissions(checkout, false)
 	if err != nil {
 		return err
 	}
@@ -113,7 +112,7 @@ func (prepared *preparedCommand) attachConfigSync(execution *configSyncExecution
 		copyCLI := cli.child(childOutput)
 		copyCLI.options.Stdout, copyCLI.options.Stderr = output, output
 		applied := fresh
-		before, _ := cli.configSyncLocalYards(loaded)
+		before, _ := cli.settingsService().LocalYards(loaded)
 		if execution.changed() {
 			applied, err = execution.run(ctx, copyCLI)
 			if err != nil {
@@ -182,7 +181,7 @@ func (prepared *preparedCommand) prepareConfigSync(ctx context.Context, argument
 		source = record.Checkout
 	}
 	options := configsync.Options{SourceRoot: source, ConfigHome: loaded.Context.Paths.ConfigHome, RepositoryRoot: cli.options.RepositoryRoot,
-		OperatorHome: loaded.Context.Paths.OperatorHome, Environment: cli.baseEnv, FileSettings: config.SyncableFileMappings(loaded), Adopt: adopt, YardInUse: cli.configSyncYardInUse(loaded)}
+		OperatorHome: loaded.Context.Paths.OperatorHome, Environment: cli.baseEnv, FileSettings: config.SyncableFileMappings(loaded), Adopt: adopt, YardInUse: cli.settingsService().YardInUse(loaded)}
 	plan, err := configsync.BuildPlan(options)
 	if err != nil {
 		return err
@@ -198,78 +197,6 @@ func (prepared *preparedCommand) prepareConfigSync(ctx context.Context, argument
 	}
 	prepared.attachConfigSync(execution)
 	return nil
-}
-
-// checkPreparedConfigGit rechecks the local checkout facts after consent. The
-// remote upstream is fetched again only by an apply, once and before its first
-// write; a no-op changes nothing that a moved upstream could invalidate.
-func (cli *CLI) checkPreparedConfigGit(ctx context.Context, checkout, head, remote, remoteURL string) error {
-	current, err := cli.configGitInspectOutput(ctx, checkout, "rev-parse", "--verify", "HEAD")
-	if err != nil || strings.TrimSpace(current) != head {
-		return fmt.Errorf("%w: checkout HEAD changed after preview", domain.ErrPlanStale)
-	}
-	state := cli.inspectConfigGit(ctx, checkout)
-	if state.Problem != nil || state.RemoteName != remote || state.RemoteRaw != remoteURL {
-		return fmt.Errorf("%w: registered upstream changed after preview", domain.ErrPlanStale)
-	}
-	return nil
-}
-
-// shareRegisteredConfigGitSSH scopes one SSH connection per endpoint to this
-// command's registered configuration upstream. Git resolves insteadOf and
-// pushInsteadOf locally, so the effective fetch and push URLs decide sharing.
-func (cli *CLI) shareRegisteredConfigGitSSH(ctx context.Context, loaded config.Loaded, push bool) func() {
-	record, exists, err := configsync.ReadSourceRecord(loaded.Context.Paths.ConfigHome)
-	if err != nil || !exists {
-		return func() {}
-	}
-	remotes, err := cli.configGitEffectiveRemotes(ctx, record.Checkout, push)
-	if err != nil {
-		return func() {}
-	}
-	return cli.shareConfigGitSSH(ctx, record.Checkout, remotes)
-}
-
-func (cli *CLI) configGitEffectiveRemotes(ctx context.Context, checkout string, push bool) ([]settings.GitRemote, error) {
-	upstream, err := cli.configGitInspectOutput(ctx, checkout, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
-	if err != nil {
-		return nil, err
-	}
-	name, _, found := strings.Cut(strings.TrimSpace(upstream), "/")
-	if !found || name == "" {
-		return nil, errors.New("upstream has no remote")
-	}
-	// A custom remote program changes the command that OpenSSH matches; the
-	// isolated candidate fetches through a remote named origin.
-	for _, remote := range []string{name, "origin"} {
-		for _, key := range []string{"uploadpack", "receivepack"} {
-			value, err := cli.configGitInspectOutput(ctx, checkout, "config", "--get", "--default=", "remote."+remote+"."+key)
-			if err != nil {
-				return nil, err
-			}
-			if strings.TrimSpace(value) != "" {
-				return nil, errors.New("remote uses a custom Git program")
-			}
-		}
-	}
-	fetch, err := cli.configGitInspectOutput(ctx, checkout, "remote", "get-url", "--", name)
-	if err != nil {
-		return nil, err
-	}
-	remotes := []settings.GitRemote{{URL: strings.TrimRight(fetch, "\r\n"), Program: "git-upload-pack"}}
-	if push {
-		urls, err := cli.configGitInspectOutput(ctx, checkout, "remote", "get-url", "--push", "--all", "--", name)
-		if err != nil {
-			return nil, err
-		}
-		// One URL per line; a URL may contain spaces.
-		for _, url := range strings.Split(urls, "\n") {
-			if url = strings.TrimRight(url, "\r"); url != "" {
-				remotes = append(remotes, settings.GitRemote{URL: url, Program: "git-receive-pack"})
-			}
-		}
-	}
-	return remotes, nil
 }
 
 func (prepared *preparedCommand) prepareConfigPull(ctx context.Context, arguments []string) error {
@@ -288,33 +215,33 @@ func (prepared *preparedCommand) prepareConfigPull(ctx context.Context, argument
 		}
 	}
 	cli := prepared.CLI
-	release := cli.shareRegisteredConfigGitSSH(ctx, prepared.Loaded, false)
-	native, err := cli.prepareConfigSyncPull(ctx, prepared.Loaded, setAside)
+	release := cli.settingsService().ShareRegisteredGit(ctx, prepared.Loaded, false)
+	native, err := cli.settingsService().PreparePull(ctx, prepared.Loaded, setAside)
 	if err != nil {
 		release()
 		return err
 	}
-	prepared.closeResource = func() error { native.cleanup(); release(); return nil }
+	prepared.closeResource = func() error { native.Cleanup(); release(); return nil }
 	// A checkout that is only ahead of its upstream stays at its own commit.
-	checkout, consequence := native.expectedHead, "fast-forward the registered configuration checkout"
-	if native.fastForward || native.setAside != "" {
-		checkout = native.expectedRemote
+	checkout, consequence := native.ExpectedHead, "fast-forward the registered configuration checkout"
+	if native.FastForward || native.SetAside != "" {
+		checkout = native.ExpectedRemote
 	}
 	var metadata []domain.OperationStep
-	if native.setAside != "" {
+	if native.SetAside != "" {
 		consequence = "move the registered configuration checkout to the shared version " + checkout
 		local := "fingerprint:" + appoperation.StateDigest(struct {
 			Head  string
-			Paths []ownerapi.SyncPath
-		}{native.expectedHead, native.state.Paths})
+			Paths []settings.GitPath
+		}{native.ExpectedHead, native.State.Paths})
 		metadata = append(metadata, configSyncMetadata("set-aside", "local state of the configuration checkout", local,
-			"set-aside/"+native.setAside, native.setAsideText()+"; nothing is deleted or sent", true))
+			"set-aside/"+native.SetAside, native.SetAsideText()+"; nothing is deleted or sent", true))
 	}
-	execution := &configSyncExecution{approved: native.preview, action: "config.sync.pull", metadata: append(metadata,
-		configSyncMetadata("checkout", "registered configuration checkout", native.expectedHead, checkout, consequence, checkout != native.expectedHead),
-		configSyncMetadata("permissions", "configuration checkout permissions", "native permission baseline", "operator-owned protected files", "remove group/world write permissions from the registered configuration checkout", native.repairPermissions),
+	execution := &configSyncExecution{approved: native.Preview, action: "config.sync.pull", metadata: append(metadata,
+		configSyncMetadata("checkout", "registered configuration checkout", native.ExpectedHead, checkout, consequence, checkout != native.ExpectedHead),
+		configSyncMetadata("permissions", "configuration checkout permissions", "native permission baseline", "operator-owned protected files", "remove group/world write permissions from the registered configuration checkout", native.RepairPermissions),
 	)}
-	guard, err := cli.configRegistrationGuard(prepared.Loaded)
+	guard, err := cli.settingsService().RegistrationGuard(prepared.Loaded)
 	if err != nil {
 		return err
 	}
@@ -322,18 +249,18 @@ func (prepared *preparedCommand) prepareConfigPull(ctx context.Context, argument
 		if err := guard(ctx); err != nil {
 			return err
 		}
-		state := cli.inspectConfigGit(ctx, native.checkout)
-		if state.Problem != nil || !slices.Equal(state.Paths, native.state.Paths) || state.Branch != native.state.Branch || state.Upstream != native.state.Upstream {
+		state := cli.settingsService().InspectGit(ctx, native.Checkout)
+		if state.Problem != nil || !slices.Equal(state.Paths, native.State.Paths) || state.Branch != native.State.Branch || state.Upstream != native.State.Upstream {
 			return fmt.Errorf("%w: registered checkout changed after preview", domain.ErrPlanStale)
 		}
-		if err := execution.refreshCheckoutPermissions(native.checkout); err != nil {
+		if err := execution.refreshCheckoutPermissions(native.Checkout); err != nil {
 			return err
 		}
-		return cli.checkPreparedConfigGit(ctx, native.checkout, native.expectedHead, native.remote, native.remoteURL)
+		return cli.settingsService().CheckPreparedGit(ctx, native.Checkout, native.ExpectedHead, native.Remote, native.RemoteURL)
 	}
 	execution.run = func(ctx context.Context, copyCLI *CLI) (configsync.Plan, error) {
-		native.preview = execution.current
-		return copyCLI.applyConfigSyncPull(ctx, native)
+		native.Preview = execution.current
+		return copyCLI.settingsService().Pull(ctx, native)
 	}
 	if materialize {
 		if err := prepared.prepareConfigSyncConsumers(ctx, execution); err != nil {
@@ -344,43 +271,43 @@ func (prepared *preparedCommand) prepareConfigPull(ctx context.Context, argument
 	return nil
 }
 
-func (prepared *preparedCommand) prepareConfigPush(ctx context.Context, request configSyncPushOptions) error {
+func (prepared *preparedCommand) prepareConfigPush(ctx context.Context, request settings.PushRequest) error {
 	cli, loaded := prepared.CLI, prepared.Loaded
-	release := cli.shareRegisteredConfigGitSSH(ctx, loaded, true)
-	native, err := cli.prepareConfigSyncPush(ctx, loaded, request)
+	release := cli.settingsService().ShareRegisteredGit(ctx, loaded, true)
+	native, err := cli.settingsService().PreparePush(ctx, loaded, request)
 	if err != nil {
 		release()
 		return err
 	}
-	prepared.closeResource = func() error { native.cleanup(); release(); return nil }
-	if len(request.authoring) != 0 && (native.createdCommit || native.preview.NeedsApply()) {
-		if err := cli.checkResourceConfigChanges(ctx, loaded, request.authoring); err != nil {
+	prepared.closeResource = func() error { native.Cleanup(); release(); return nil }
+	if len(request.Authoring) != 0 && (native.CreatedCommit || native.Preview.NeedsApply()) {
+		if err := cli.settingsService().CheckResourceChanges(ctx, loaded, request.Authoring); err != nil {
 			return err
 		}
 	}
 	checkout := "advance registered checkout to the approved configuration commit"
 	var received []domain.OperationStep
-	if native.received != 0 {
-		if received, err = cli.configReceivedSteps(ctx, loaded, native, request.authoring); err != nil {
+	if native.Received != 0 {
+		if received, err = cli.configReceivedSteps(ctx, loaded, native, request.Authoring); err != nil {
 			return err
 		}
-		checkout = configReceiveConsequence(native, request.authoring)
+		checkout = configReceiveConsequence(native, request.Authoring)
 	}
-	if len(request.authoring) != 0 && native.createdCommit {
-		checkout = cli.withConfigEffect(checkout, loaded, request.authoring)
+	if len(request.Authoring) != 0 && native.CreatedCommit {
+		checkout = cli.settingsService().WithEffect(checkout, loaded, request.Authoring)
 	}
-	execution := &configSyncExecution{approved: native.preview, action: "config.sync.push", metadata: []domain.OperationStep{
-		configSyncMetadata("checkout", "registered configuration checkout", native.expectedHead, native.candidate, checkout, native.candidate != native.expectedHead),
-		configSyncMetadata("permissions", "configuration checkout permissions", "native permission baseline", "operator-owned protected files", "remove group/world write permissions from the registered configuration checkout", native.repairPermissions),
-		configSyncMetadata("upstream", "registered configuration upstream", "fingerprint:"+appoperation.StateDigest(native.expectedRemote), "fingerprint:"+appoperation.StateDigest(native.candidate), "push HEAD to exact upstream without force", native.pushRequired),
+	execution := &configSyncExecution{approved: native.Preview, action: "config.sync.push", metadata: []domain.OperationStep{
+		configSyncMetadata("checkout", "registered configuration checkout", native.ExpectedHead, native.Candidate, checkout, native.Candidate != native.ExpectedHead),
+		configSyncMetadata("permissions", "configuration checkout permissions", "native permission baseline", "operator-owned protected files", "remove group/world write permissions from the registered configuration checkout", native.RepairPermissions),
+		configSyncMetadata("upstream", "registered configuration upstream", "fingerprint:"+appoperation.StateDigest(native.ExpectedRemote), "fingerprint:"+appoperation.StateDigest(native.Candidate), "push HEAD to exact upstream without force", native.PushRequired),
 	}}
 	execution.metadata = append(received, execution.metadata...)
-	if len(native.sshCleanupPaths) != 0 {
+	if len(native.SSHCleanupPaths) != 0 {
 		execution.metadata = append(execution.metadata, configSyncMetadata("legacy-ssh", "selected owner's versioned SSH settings",
 			"legacy SSH_PORT assignments", "local-only SSH_PORT; tracked definitions retained",
-			"remove SSH_PORT from "+strings.Join(native.sshCleanupPaths, ", ")+"; preserve local ports, unrelated settings and other owners", true))
+			"remove SSH_PORT from "+strings.Join(native.SSHCleanupPaths, ", ")+"; preserve local ports, unrelated settings and other owners", true))
 	}
-	guard, err := cli.configRegistrationGuard(loaded)
+	guard, err := cli.settingsService().RegistrationGuard(loaded)
 	if err != nil {
 		return err
 	}
@@ -388,21 +315,21 @@ func (prepared *preparedCommand) prepareConfigPush(ctx context.Context, request 
 		if err := guard(ctx); err != nil {
 			return err
 		}
-		state := cli.inspectConfigGit(ctx, native.checkout)
-		if state.Problem != nil || state.Worktree != "clean" || state.Branch != native.branch || state.Upstream != native.upstream {
+		state := cli.settingsService().InspectGit(ctx, native.Checkout)
+		if state.Problem != nil || state.Worktree != "clean" || state.Branch != native.Branch || state.Upstream != native.Upstream {
 			return fmt.Errorf("%w: registered checkout or upstream changed after preview", domain.ErrPlanStale)
 		}
-		if err := execution.refreshCheckoutPermissions(native.checkout); err != nil {
+		if err := execution.refreshCheckoutPermissions(native.Checkout); err != nil {
 			return err
 		}
-		if err := cli.checkResourceConfigChanges(ctx, loaded, request.authoring); err != nil {
+		if err := cli.settingsService().CheckResourceChanges(ctx, loaded, request.Authoring); err != nil {
 			return err
 		}
-		return cli.checkPreparedConfigGit(ctx, native.checkout, native.expectedHead, native.remote, native.remoteURL)
+		return cli.settingsService().CheckPreparedGit(ctx, native.Checkout, native.ExpectedHead, native.Remote, native.RemoteURL)
 	}
 	execution.run = func(ctx context.Context, copyCLI *CLI) (configsync.Plan, error) {
 		unlock := func() {}
-		if len(request.authoring) != 0 && request.authoring[0].scope == config.ScopeYard {
+		if len(request.Authoring) != 0 && request.Authoring[0].Scope == config.ScopeYard {
 			var err error
 			unlock, err = lockIntegrationYard(ctx, loaded)
 			if err != nil {
@@ -410,11 +337,11 @@ func (prepared *preparedCommand) prepareConfigPush(ctx context.Context, request 
 			}
 		}
 		defer unlock()
-		if err := cli.checkResourceConfigChanges(ctx, loaded, request.authoring); err != nil {
+		if err := cli.settingsService().CheckResourceChanges(ctx, loaded, request.Authoring); err != nil {
 			return configsync.Plan{}, err
 		}
-		native.preview = execution.current
-		plan, err := copyCLI.applyConfigSyncPush(ctx, native)
+		native.Preview = execution.current
+		plan, err := copyCLI.settingsService().AdvanceCheckout(ctx, native)
 		if err != nil {
 			return plan, err
 		}
@@ -424,35 +351,35 @@ func (prepared *preparedCommand) prepareConfigPush(ctx context.Context, request 
 		if err := execution.consumers.apply(ctx, copyCLI, loaded, plan, copyCLI.options.Stdout); err != nil {
 			return plan, err
 		}
-		if native.pushRequired {
-			head, err := copyCLI.configGitOutput(ctx, native.checkout, "rev-parse", "--verify", "HEAD")
+		if native.PushRequired {
+			head, err := copyCLI.settingsService().GitOutput(ctx, native.Checkout, "rev-parse", "--verify", "HEAD")
 			if err != nil || strings.TrimSpace(head) != plan.SourceCommit {
 				return plan, fmt.Errorf("%w: checkout changed before push", domain.ErrPlanStale)
 			}
-			if err := copyCLI.checkConfigGitPushTarget(ctx, native.checkout, native.remote, native.remoteURL); err != nil {
+			if err := copyCLI.settingsService().CheckPushTarget(ctx, native.Checkout, native.Remote, native.RemoteURL); err != nil {
 				return plan, err
 			}
-			if err := copyCLI.configGitRun(ctx, native.checkout, "push", "--porcelain", "--", native.remote, plan.SourceCommit+":refs/heads/"+native.remoteBranch); err != nil {
+			if err := copyCLI.settingsService().GitRun(ctx, native.Checkout, "push", "--porcelain", "--", native.Remote, plan.SourceCommit+":refs/heads/"+native.RemoteBranch); err != nil {
 				return plan, fmt.Errorf("push failed without force: %w; local checkout remains ahead and can be retried with %s config sync push", err, copyCLI.options.Program)
 			}
 		}
 		execution.consumersApplied = true
-		if native.received != 0 {
-			fmt.Fprintf(copyCLI.options.Stdout, "config sync push: received %s\n", configCommitCount(native.received))
+		if native.Received != 0 {
+			fmt.Fprintf(copyCLI.options.Stdout, "config sync push: received %s\n", settings.CommitCount(native.Received))
 		}
-		if native.received == 0 || native.pushRequired {
+		if native.Received == 0 || native.PushRequired {
 			fmt.Fprintf(copyCLI.options.Stdout, "config sync push: pushed %s\n", plan.SourceCommit)
 		}
 		return plan, nil
 	}
-	if request.materialize {
+	if request.Materialize {
 		if err := prepared.prepareConfigSyncConsumers(ctx, execution); err != nil {
 			return err
 		}
 	}
 	prepared.attachConfigSync(execution)
-	if len(request.authoring) != 0 {
-		prepared.setGateSubject(configAuthoringSubject(loaded.Context.YardName, request.authoring))
+	if len(request.Authoring) != 0 {
+		prepared.setGateSubject(configAuthoringSubject(loaded.Context.YardName, request.Authoring))
 	}
 	return nil
 }
@@ -478,77 +405,53 @@ func (execution *configSyncExecution) gateSubject() releasegate.Subject {
 	return subject
 }
 
-func (cli *CLI) configRegistrationGuard(loaded config.Loaded) (func(context.Context) error, error) {
-	record, exists, err := configsync.ReadSourceRecord(loaded.Context.Paths.ConfigHome)
-	if err != nil {
-		return nil, err
-	}
-	binding := appoperation.StateDigest(struct {
-		Record any
-		Exists bool
-	}{record, exists})
-	return func(context.Context) error {
-		current, present, err := configsync.ReadSourceRecord(loaded.Context.Paths.ConfigHome)
-		if err != nil {
-			return err
-		}
-		if binding != appoperation.StateDigest(struct {
-			Record any
-			Exists bool
-		}{current, present}) {
-			return fmt.Errorf("%w: configuration source registration changed after preview", domain.ErrPlanStale)
-		}
-		return nil
-	}, nil
-}
-
 func (prepared *preparedCommand) prepareConfigConnect(ctx context.Context, arguments []string) error {
 	cli, loaded := prepared.CLI, prepared.Loaded
 	request, err := cli.parseConfigSourceConnect(arguments)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errConfigUsage, err)
 	}
-	native, err := cli.prepareConfigSource(ctx, loaded, request)
+	native, err := cli.settingsService().PrepareConnect(ctx, loaded, request)
 	if err != nil {
 		return err
 	}
-	prepared.closeResource = func() error { native.cleanup(); return nil }
+	prepared.closeResource = func() error { native.Cleanup(); return nil }
 	upstream := "native upstream baseline"
-	if native.initialPush {
-		upstream = "fingerprint:" + appoperation.StateDigest(native.initialCommit)
+	if native.InitialPush {
+		upstream = "fingerprint:" + appoperation.StateDigest(native.InitialCommit)
 	}
-	execution := &configSyncExecution{approved: native.preview, action: "config.sync.connect", metadata: []domain.OperationStep{
-		configSyncMetadata("checkout", "owner configuration checkout", "fingerprint:"+appoperation.StateDigest(native.checkout), "fingerprint:"+appoperation.StateDigest(struct{ Checkout, Commit string }{native.checkout, native.preview.SourceCommit}), "install or initialize the prepared private Git checkout", native.needsClone || native.initialCandidate != ""),
-		configSyncMetadata("registration", "owner configuration source registration", "captured source registration", "fingerprint:"+appoperation.StateDigest(struct{ Origin, Checkout string }{native.origin, native.checkout}), "register the approved owner configuration source", native.needsRegister),
-		configSyncMetadata("upstream", "configuration source upstream", "native upstream baseline", upstream, "push the initial approved configuration commit without force", native.initialPush),
+	execution := &configSyncExecution{approved: native.Preview, action: "config.sync.connect", metadata: []domain.OperationStep{
+		configSyncMetadata("checkout", "owner configuration checkout", "fingerprint:"+appoperation.StateDigest(native.Checkout), "fingerprint:"+appoperation.StateDigest(struct{ Checkout, Commit string }{native.Checkout, native.Preview.SourceCommit}), "install or initialize the prepared private Git checkout", native.NeedsClone || native.InitialCandidate != ""),
+		configSyncMetadata("registration", "owner configuration source registration", "captured source registration", "fingerprint:"+appoperation.StateDigest(struct{ Origin, Checkout string }{native.Origin, native.Checkout}), "register the approved owner configuration source", native.NeedsRegister),
+		configSyncMetadata("upstream", "configuration source upstream", "native upstream baseline", upstream, "push the initial approved configuration commit without force", native.InitialPush),
 	}}
-	guard, err := cli.configRegistrationGuard(loaded)
+	guard, err := cli.settingsService().RegistrationGuard(loaded)
 	if err != nil {
 		return err
 	}
-	initialState := appoperation.StateDigest(cli.inspectConfigGit(ctx, native.checkout))
+	initialState := appoperation.StateDigest(cli.settingsService().InspectGit(ctx, native.Checkout))
 	execution.guard = func(ctx context.Context) error {
 		if err := guard(ctx); err != nil {
 			return err
 		}
-		if native.needsClone {
-			if _, err := os.Lstat(native.checkout); !errors.Is(err, os.ErrNotExist) {
+		if native.NeedsClone {
+			if _, err := os.Lstat(native.Checkout); !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("%w: configuration checkout appeared after preview", domain.ErrPlanStale)
 			}
-		} else if initialState != appoperation.StateDigest(cli.inspectConfigGit(ctx, native.checkout)) {
+		} else if initialState != appoperation.StateDigest(cli.settingsService().InspectGit(ctx, native.Checkout)) {
 			return fmt.Errorf("%w: configuration checkout changed after preview", domain.ErrPlanStale)
 		}
 		return nil
 	}
 	execution.run = func(ctx context.Context, copyCLI *CLI) (configsync.Plan, error) {
-		native.preview = execution.current
-		plan, err := copyCLI.connectConfigSource(ctx, native)
+		native.Preview = execution.current
+		plan, err := copyCLI.settingsService().Connect(ctx, native)
 		if err == nil {
-			fmt.Fprintf(copyCLI.options.Stdout, "config sync: connected %s\n", native.checkout)
+			fmt.Fprintf(copyCLI.options.Stdout, "config sync: connected %s\n", native.Checkout)
 		}
 		return plan, err
 	}
-	if request.materialize {
+	if request.Materialize {
 		if err := prepared.prepareConfigSyncConsumers(ctx, execution); err != nil {
 			return err
 		}

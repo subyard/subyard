@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -79,15 +80,15 @@ printf '{"schema":"yard.resource-action-assessment.v1","action":"down","changed"
 	if loaded.Environment["ENVIRONMENT_PROFILES"] != "sample" {
 		t.Fatalf("effective resource profile=%q", loaded.Environment["ENVIRONMENT_PROFILES"])
 	}
-	request := configAuthoringRequest{action: "set", name: "ENVIRONMENT_PROFILES", scope: config.ScopeYard, git: true}
-	prepared, err := program.prepareConfigSyncPush(context.Background(), loaded, configSyncPushOptions{authoring: []configAuthoringRequest{request}})
+	request := settings.Request{Action: "set", Name: "ENVIRONMENT_PROFILES", Scope: config.ScopeYard, Git: true}
+	prepared, err := program.settingsService().PreparePush(context.Background(), loaded, settings.PushRequest{Authoring: []settings.Request{request}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if prepared.createdCommit || !prepared.preview.NeedsApply() {
-		t.Fatalf("retry fixture must need cache application without another commit: created=%t apply=%t", prepared.createdCommit, prepared.preview.NeedsApply())
+	if prepared.CreatedCommit || !prepared.Preview.NeedsApply() {
+		t.Fatalf("retry fixture must need cache application without another commit: created=%t apply=%t", prepared.CreatedCommit, prepared.Preview.NeedsApply())
 	}
-	prepared.cleanup()
+	prepared.Cleanup()
 	arguments := []string{"set", "ENVIRONMENT_PROFILES", "", "--scope", "yard", "--git"}
 	code := admitPreparedFixture(program).runPreparedConfigMutation(context.Background(), loaded, arguments, false, func(prepared *preparedCommand) error {
 		return prepared.prepareConfig(context.Background(), nil)

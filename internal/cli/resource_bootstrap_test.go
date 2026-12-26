@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -62,7 +63,7 @@ func TestResourceBootstrapProfileCASFailureDoesNotReserveEndpoint(t *testing.T) 
 	}
 	definition, _ := program.resources.Lookup("demo")
 	path := filepath.Join(root, "state", "yards", "default", "config.env")
-	snapshot, err := readConfigAuthoringTarget(path)
+	snapshot, err := settings.ReadTarget(path)
 	if err != nil {
 		t.Fatal(err)
 	}

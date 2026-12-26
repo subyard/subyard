@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -2338,7 +2339,7 @@ func TestConfigSourceConnectDeclineLeavesNoCheckoutOrRegistration(t *testing.T) 
 	if len(applier.yards) != 0 {
 		t.Fatalf("declined connect materialized yards: %#v", applier.yards)
 	}
-	stages, err := filepath.Glob(filepath.Join(home, sourceStagePrefix+"*"))
+	stages, err := filepath.Glob(filepath.Join(home, ".subyard-config-source-*"))
 	if err != nil || len(stages) != 0 {
 		t.Fatalf("declined connect left stages: %#v err=%v", stages, err)
 	}
@@ -2351,18 +2352,18 @@ func TestConfigSourceConnectDeclineLeavesNoCheckoutOrRegistration(t *testing.T) 
 // Facts that change while the operator decides are refused in this order, and
 // a refused connect registers and applies nothing.
 func TestConfigSourceConnectOrdersRefusalsAfterConfirmation(t *testing.T) {
-	const registration, checkout, settings = "registration", "checkout", "settings"
+	const registration, checkout, cache = "registration", "checkout", "settings"
 	for _, test := range []struct {
 		cloned  bool
 		changes []string
 		want    string
 	}{
-		{false, []string{registration, checkout, settings}, "configuration source registration changed after preview"},
-		{false, []string{checkout, settings}, "configuration checkout appeared after preview"},
-		{false, []string{settings}, ".sync/settings/config.env changed after preview"},
-		{true, []string{registration, checkout, settings}, "configuration source registration changed after preview"},
-		{true, []string{checkout, settings}, "configuration checkout changed after preview"},
-		{true, []string{settings}, ".sync/settings/config.env changed after preview"},
+		{false, []string{registration, checkout, cache}, "configuration source registration changed after preview"},
+		{false, []string{checkout, cache}, "configuration checkout appeared after preview"},
+		{false, []string{cache}, ".sync/settings/config.env changed after preview"},
+		{true, []string{registration, checkout, cache}, "configuration source registration changed after preview"},
+		{true, []string{checkout, cache}, "configuration checkout changed after preview"},
+		{true, []string{cache}, ".sync/settings/config.env changed after preview"},
 	} {
 		t.Run(fmt.Sprintf("cloned=%t %s", test.cloned, strings.Join(test.changes, "+")), func(t *testing.T) {
 			fixture := newFixture(t, withCheckoutConfig())
@@ -2370,7 +2371,7 @@ func TestConfigSourceConnectOrdersRefusalsAfterConfirmation(t *testing.T) {
 			target := filepath.Join(fixture.Home, "source-checkout")
 			if test.cloned {
 				runConfigSyncGit(t, fixture.Home, "clone", "-q", source, target)
-				if err := hardenClonedConfigSource(target); err != nil {
+				if _, err := settings.CheckoutPermissions(target, true); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -2381,7 +2382,7 @@ func TestConfigSourceConnectOrdersRefusalsAfterConfirmation(t *testing.T) {
 					}
 				},
 				checkout: func() { writeConfigCommandFile(t, filepath.Join(target, "late.txt"), "late\n") },
-				settings: func() {
+				cache: func() {
 					writeConfigCommandFile(t, filepath.Join(fixture.ConfigHome, config.GitSettingsRelativePath, "config.env"), "DEV_UID=2600\n")
 				},
 			}
@@ -2407,7 +2408,7 @@ func TestConfigSourceConnectOrdersRefusalsAfterConfirmation(t *testing.T) {
 			if _, err := os.Lstat(configsync.HostIDPath(fixture.ConfigHome)); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the refused connect saved the host ID: %v", err)
 			}
-			if stages, err := filepath.Glob(filepath.Join(fixture.Home, sourceStagePrefix+"*")); err != nil || len(stages) != 0 {
+			if stages, err := filepath.Glob(filepath.Join(fixture.Home, ".subyard-config-source-*")); err != nil || len(stages) != 0 {
 				t.Errorf("stages left: %v %v", stages, err)
 			}
 		})
@@ -2658,7 +2659,7 @@ func TestConfigSyncConnectInitDeclineLeavesExistingCheckoutUnborn(t *testing.T) 
 	runConfigSyncGit(t, filepath.Dir(remote), "init", "--bare", "-q", remote)
 	checkout := filepath.Join(home, "existing-empty")
 	runConfigSyncGit(t, home, "clone", "-q", remote, checkout)
-	if err := hardenClonedConfigSource(checkout); err != nil {
+	if _, err := settings.CheckoutPermissions(checkout, true); err != nil {
 		t.Fatal(err)
 	}
 	environment = append(environment,
@@ -2699,7 +2700,7 @@ func TestConfigSyncConnectInitChangesExistingCheckoutAfterConsent(t *testing.T) 
 	runConfigSyncGit(t, filepath.Dir(remote), "init", "--bare", "-q", remote)
 	checkout := filepath.Join(home, "existing-empty")
 	runConfigSyncGit(t, home, "clone", "-q", remote, checkout)
-	if err := hardenClonedConfigSource(checkout); err != nil {
+	if _, err := settings.CheckoutPermissions(checkout, true); err != nil {
 		t.Fatal(err)
 	}
 	environment = append(environment,
@@ -3832,29 +3833,6 @@ func TestConfigSetAndSyncPushCommitPersistentHostSettings(t *testing.T) {
 	}
 }
 
-func TestConfigGitStatusParsingAndURLRedaction(t *testing.T) {
-	state := configGitState{}
-	parseConfigGitPorcelain(&state, []byte(
-		"M  hosts/owner/config.env\x00"+
-			" M shared/config.env\x00"+
-			"?? scratch\x00"+
-			"UU hosts/owner/conflict\x00",
-	))
-	if state.Worktree != "conflicted" || state.Staged != 2 ||
-		state.Unstaged != 2 || state.Untracked != 1 || state.Conflicts != 1 {
-		t.Fatalf("parsed Git state: %#v", state)
-	}
-	for input, expected := range map[string]string{
-		"https://user:secret@example.invalid/private.git?token=secret#fragment": "https://example.invalid/private.git",
-		"ssh://git@example.invalid/private.git":                                 "ssh://git@example.invalid/private.git",
-		"git@example.invalid:private/config.git":                                "git@example.invalid:private/config.git",
-	} {
-		if actual := sanitizeConfigGitURL(input); actual != expected {
-			t.Fatalf("sanitize %q = %q, want %q", input, actual, expected)
-		}
-	}
-}
-
 func TestConfigSyncPushRejectsConcurrentRemoteAdvanceWithoutForce(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig())
 	root, configHome, environment := fixture.Root, fixture.ConfigHome, fixture.Environment
@@ -4421,7 +4399,7 @@ func TestConfigYardAuthoringWaitsForIntegrationLock(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer unlock()
-			before, err := readConfigAuthoringTarget(target)
+			before, err := settings.ReadTarget(target)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -4430,7 +4408,7 @@ func TestConfigYardAuthoringWaitsForIntegrationLock(t *testing.T) {
 			if code := program.Run(ctx); code == 0 {
 				t.Fatal("config write bypassed integration lock")
 			}
-			after, err := readConfigAuthoringTarget(target)
+			after, err := settings.ReadTarget(target)
 			if err != nil || !sameConfigAuthoringSnapshot(before, after) {
 				t.Fatalf("locked target changed: %v", err)
 			}

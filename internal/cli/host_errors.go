@@ -195,7 +195,7 @@ func (cli *CLI) publishAfterCommand(ctx context.Context, definition command.Defi
 		if loaded.Context.Paths.OperatorHome == "" {
 			loaded.Context.Paths.OperatorHome = firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"])
 		}
-		yards, _ := cli.configSyncLocalYards(loaded)
+		yards, _ := cli.settingsService().LocalYards(loaded)
 		for _, name := range slices.Sorted(maps.Keys(yards)) {
 			cli.publishHostErrors(ctx, yards[name].Context)
 		}

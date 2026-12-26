@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"golang.org/x/sys/unix"
 	"os"
@@ -37,7 +37,7 @@ func newConfigGitRemote(t *testing.T) (remote string, environment map[string]str
 
 func shareConfigGit(t *testing.T, git ConfigGit, environment map[string]string, remote string) *configGitSSHSession {
 	t.Helper()
-	connection, _ := git.Share(context.Background(), "/", environment, nil, []settings.GitRemote{{URL: remote, Program: "git-upload-pack"}}).(*configGitSSHSession)
+	connection, _ := git.Share(context.Background(), "/", environment, nil, []ports.GitRemote{{URL: remote, Program: "git-upload-pack"}}).(*configGitSSHSession)
 	if connection == nil {
 		t.Fatal("no shared session")
 	}
@@ -46,7 +46,7 @@ func shareConfigGit(t *testing.T, git ConfigGit, environment map[string]string, 
 
 func lsRemote(t *testing.T, git ConfigGit, environment map[string]string, connection *configGitSSHSession, remote string) {
 	t.Helper()
-	if _, stderr, err := git.Run(context.Background(), settings.GitCommand{Directory: "/", Arguments: []string{"ls-remote", remote},
+	if _, stderr, err := git.Run(context.Background(), ports.GitCommand{Directory: "/", Arguments: []string{"ls-remote", remote},
 		Environment: environment, Connection: connection}); err != nil {
 		t.Fatalf("%v: %s", err, stderr)
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,10 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/configsync"
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -218,12 +223,23 @@ func TestConfigGitSSHKeepsStaleRemoteURLGuard(t *testing.T) {
 
 type configGitPorts struct {
 	NativePorts
-	git settings.Git
+	git ports.ConfigGit
 }
 
 func (native configGitPorts) Settings() settings.Native { return settings.Native{Git: native.git} }
 
-func useConfigGit(t *testing.T, git settings.Git) {
+// sharedRemotes keeps the remotes whose SSH connection a command would share.
+type sharedRemotes struct {
+	ports.ConfigGit
+	remotes []ports.GitRemote
+}
+
+func (git *sharedRemotes) Share(_ context.Context, _ string, _ map[string]string, _ io.Writer, remotes []ports.GitRemote) ports.GitConnection {
+	git.remotes = remotes
+	return nil
+}
+
+func useConfigGit(t *testing.T, git ports.ConfigGit) {
 	previous := defaultNativePorts
 	defaultNativePorts = configGitPorts{previous, git}
 	t.Cleanup(func() { defaultNativePorts = previous })
@@ -359,21 +375,27 @@ func TestConfigGitSSHUsesEffectiveRemoteURL(t *testing.T) {
 	runConfigSyncGit(t, checkout, "fetch", "-q", f.remote, "main")
 	runConfigSyncGit(t, checkout, "reset", "-q", "--hard", "FETCH_HEAD")
 	runConfigSyncGit(t, checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
+	shared := &sharedRemotes{ConfigGit: hostruntime.ConfigGit{}}
+	useConfigGit(t, shared)
+	loaded := config.Loaded{Context: domain.Context{Paths: domain.RuntimePaths{ConfigHome: filepath.Join(filepath.Dir(checkout), "config")}}}
+	if err := configsync.RegisterSourceOrigin(loaded.Context.Paths.ConfigHome, checkout, ""); err != nil {
+		t.Fatal(err)
+	}
 	program := mustNew(t, Options{RepositoryRoot: f.root, Program: "yard", Environment: append(slices.Clone(f.environment),
 		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=url.ssh://fetch.invalid/.insteadOf", "GIT_CONFIG_VALUE_0=https://alias.invalid/",
 		"GIT_CONFIG_KEY_1=url.git@push.invalid:.pushInsteadOf", "GIT_CONFIG_VALUE_1=https://alias.invalid/"),
 		WorkingDir: f.root, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}})
-	remotes, err := program.configGitEffectiveRemotes(context.Background(), checkout, true)
-	if err != nil || !slices.Equal(remotes, []settings.GitRemote{
+	program.settingsService().ShareRegisteredGit(context.Background(), loaded, true)
+	if remotes := shared.remotes; !slices.Equal(remotes, []ports.GitRemote{
 		{URL: "ssh://fetch.invalid/config.git", Program: "git-upload-pack"}, {URL: "git@push.invalid:config.git", Program: "git-receive-pack"},
 	}) {
-		t.Fatalf("effective remotes %#v, %v", remotes, err)
+		t.Fatalf("effective remotes %#v", remotes)
 	}
 
 	runConfigSyncGit(t, checkout, "config", "remote.origin.pushurl", "git@push.invalid:/srv/private config.git")
-	remotes, err = program.configGitEffectiveRemotes(context.Background(), checkout, true)
-	if err != nil || len(remotes) != 2 || remotes[1] != (settings.GitRemote{URL: "git@push.invalid:/srv/private config.git", Program: "git-receive-pack"}) {
-		t.Fatalf("push URL with a space: %#v, %v", remotes, err)
+	program.settingsService().ShareRegisteredGit(context.Background(), loaded, true)
+	if remotes := shared.remotes; len(remotes) != 2 || remotes[1] != (ports.GitRemote{URL: "git@push.invalid:/srv/private config.git", Program: "git-receive-pack"}) {
+		t.Fatalf("push URL with a space: %#v", remotes)
 	}
 }
 

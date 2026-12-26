@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/profile"
@@ -23,7 +24,7 @@ import (
 type configProspective struct {
 	cli             *CLI
 	loaded          config.Loaded
-	request         configAuthoringRequest
+	request         settings.Request
 	path, draft     string
 	binding         string
 	semantics       string
@@ -31,7 +32,7 @@ type configProspective struct {
 	checkBatch      func(locked bool) error
 }
 
-func (cli *CLI) prepareConfigProspective(loaded config.Loaded, request configAuthoringRequest, path string, desired config.PersistentFileSnapshot) (*configProspective, error) {
+func (cli *CLI) prepareConfigProspective(loaded config.Loaded, request settings.Request, path string, desired config.PersistentFileSnapshot) (*configProspective, error) {
 	plan := &configProspective{cli: cli, loaded: loaded, request: request, path: path}
 	if desired.Exists {
 		file, err := os.CreateTemp("/tmp", "subyard-config-draft-*") //nolint:forbidigo // scratch draft, never published
@@ -155,9 +156,9 @@ func (plan *configProspective) inspect(draft, locked bool) (binding, semantics s
 	paths := plan.loaded.Context.Paths
 	var refusals []error
 	checkTarget := func() error {
-		switch plan.request.action {
+		switch plan.request.Action {
 		case "set", "unset", "selection-repair":
-			current, err := configScalarAuthoringPath(plan.loaded, plan.request.scope)
+			current, err := configScalarAuthoringPath(plan.loaded, plan.request.Scope)
 			if err != nil {
 				return err
 			}
@@ -169,7 +170,7 @@ func (plan *configProspective) inspect(draft, locked bool) (binding, semantics s
 	}
 	refusals = append(refusals, checkTarget())
 	names := []string{plan.loaded.Context.YardName}
-	if plan.request.scope != config.ScopeYard {
+	if plan.request.Scope != config.ScopeYard {
 		var err error
 		names, err = config.LocalBatchYardNames(paths.ConfigHome)
 		refusals = append(refusals, err)
@@ -256,12 +257,12 @@ func (plan *configProspective) inspect(draft, locked bool) (binding, semantics s
 			refusals = append(refusals, fmt.Errorf("yard %s: %w", name, err))
 			continue
 		}
-		if draft && plan.request.action == "selection-repair" {
+		if draft && plan.request.Action == "selection-repair" {
 			before, err := config.Load(config.LoadOptions{Resources: plan.cli.operationResourceRegistry, RepositoryRoot: plan.cli.options.RepositoryRoot,
 				OperatorHome: paths.OperatorHome, YardName: name, Environment: environment, ConfigLocked: locked})
 			refusals = append(refusals, err)
 			if err == nil {
-				refusals = append(refusals, plan.cli.checkSelectionReduction(before, loaded, plan.request.name))
+				refusals = append(refusals, plan.cli.checkSelectionReduction(before, loaded, plan.request.Name))
 			}
 		}
 		contexts = append(contexts, loaded)

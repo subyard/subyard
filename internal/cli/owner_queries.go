@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -104,15 +105,21 @@ func (handler *rpcHandler) ownerQueries() ownerapi.Service {
 			return refusals, data.Incomplete || data.Omitted != 0
 		},
 		InspectGit: func(ctx context.Context, record configsync.SourceRecord) ownerapi.GitState {
-			state := handler.cli.inspectConfigGit(ctx, record.Checkout)
-			verifyConfigGitRegistration(record, &state)
+			state := handler.cli.settingsService().InspectGit(ctx, record.Checkout)
+			settings.VerifyGitRegistration(record, &state)
+			paths := make([]ownerapi.SyncPath, 0, len(state.Paths))
+			for _, path := range state.Paths {
+				paths = append(paths, ownerapi.SyncPath(path))
+			}
 			return ownerapi.GitState{Branch: state.Branch, Upstream: state.Upstream, Head: state.Head,
 				Relation: state.Relation, Worktree: state.Worktree, Remote: state.RemoteRaw,
 				Staged: state.Staged, Unstaged: state.Unstaged, Untracked: state.Untracked,
 				Conflicts: state.Conflicts, Ahead: state.Ahead, Behind: state.Behind,
-				LastFetch: state.LastFetch, Paths: state.Paths, Available: state.Problem == nil}
+				LastFetch: state.LastFetch, Paths: paths, Available: state.Problem == nil}
 		},
-		FetchGit: handler.cli.fetchConfigGitHistory,
+		FetchGit: func(ctx context.Context, record configsync.SourceRecord) ownerapi.GitFetch {
+			return ownerapi.GitFetch(handler.cli.settingsService().FetchGitHistory(ctx, record))
+		},
 	}
 }
 

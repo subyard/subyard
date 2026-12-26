@@ -16,6 +16,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -201,7 +202,7 @@ func TestInitLegacyAdoptionPreservesIntentAndRejectsStaleEvidenceBeforeSettings(
 			}
 		}
 	}
-	before, err := readConfigAuthoringTarget(path)
+	before, err := settings.ReadTarget(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +221,7 @@ func TestInitLegacyAdoptionPreservesIntentAndRejectsStaleEvidenceBeforeSettings(
 	if err := execution.run(ctx, program, io.Discard); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("changed ownership evidence did not reject apply: %v", err)
 	}
-	after, err := readConfigAuthoringTarget(path)
+	after, err := settings.ReadTarget(path)
 	if err != nil || !sameConfigAuthoringSnapshot(before, after) || before.Identity != after.Identity {
 		t.Fatalf("stale adoption wrote canonical settings: %v", err)
 	}
@@ -275,7 +276,7 @@ func TestInitIntegrationSelectionFreshAndAdopted(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			before, err := readConfigAuthoringTarget(target)
+			before, err := settings.ReadTarget(target)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -293,7 +294,7 @@ func TestInitIntegrationSelectionFreshAndAdopted(t *testing.T) {
 				t.Fatalf("plan=%#v proposed=%#v", plan, proposed.Integrations)
 			}
 			if test.inherited {
-				after, err := readConfigAuthoringTarget(target)
+				after, err := settings.ReadTarget(target)
 				if err != nil || plan != nil || !sameConfigAuthoringSnapshot(before, after) || before.Identity != after.Identity {
 					t.Fatalf("init replaced inherited configuration: plan=%#v error=%v", plan, err)
 				}
@@ -457,7 +458,7 @@ func TestInitPreservesProfileSelectionAcrossRuns(t *testing.T) {
 				}
 				writeCLIFile(t, profile, fmt.Sprintf("CODING_TOOL_INTEGRATIONS=codex\nALLOWS_CODING_TOOLS=%t\n", !restricted), 0o600)
 				writeCLIFile(t, target, "YARD_TEMPLATE=tools\nSSH_PORT=2223\n", 0o600)
-				before, err := readConfigAuthoringTarget(target)
+				before, err := settings.ReadTarget(target)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -509,7 +510,7 @@ func TestInitPreservesProfileSelectionAcrossRuns(t *testing.T) {
 				if err := prepare("relay").run(context.Background(), program, io.Discard); err != nil {
 					t.Fatal(err)
 				}
-				after, err := readConfigAuthoringTarget(target)
+				after, err := settings.ReadTarget(target)
 				if err != nil || !sameConfigAuthoringSnapshot(before, after) || before.Identity != after.Identity {
 					t.Fatalf("init froze profile selection in yard settings: %v", err)
 				}

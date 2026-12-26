@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -135,7 +136,7 @@ func TestHostIntegrationSettingsCaptureSkipsUnaffectedStoppedYard(t *testing.T) 
 	incus.Instances["subyard-neighbor/yard-neighbor"] = ports.InstanceInfo{Status: "Stopped"}
 	platform := &settingsCapturePlatformFixture{initPlatformFixture: newInitPlatformFixture(), capture: &settingsCaptureFixture{}}
 	cli.options.InitPlatform = platform
-	request := configAuthoringRequest{name: "AGENT_codex_COMMAND", scope: config.ScopeHost}
+	request := settings.Request{Name: "AGENT_codex_COMMAND", Scope: config.ScopeHost}
 	target, err := configScalarAuthoringPath(loaded, config.ScopeHost)
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +164,7 @@ func TestHostIntegrationSettingsCaptureReportsAllStoppedYards(t *testing.T) {
 	incus.Instances["subyard/yard"] = instance
 	incus.Instances["subyard-neighbor/yard-neighbor"] = ports.InstanceInfo{Status: "Stopped"}
 	cli.options.InitPlatform = &settingsCapturePlatformFixture{initPlatformFixture: newInitPlatformFixture(), capture: &settingsCaptureFixture{}}
-	request := configAuthoringRequest{name: "AGENT_codex_COMMAND", scope: config.ScopeHost}
+	request := settings.Request{Name: "AGENT_codex_COMMAND", Scope: config.ScopeHost}
 	path, err := configScalarAuthoringPath(loaded, config.ScopeHost)
 	if err != nil {
 		t.Fatal(err)

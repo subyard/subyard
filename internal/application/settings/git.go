@@ -4,61 +4,150 @@ package settings
 
 import (
 	"context"
-	"io"
+	"errors"
+	"maps"
 	"strings"
+
+	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/configsync"
+	"github.com/Subyard/Subyard/internal/ports"
 )
 
 // Native are the host programs that configuration commands run.
 type Native struct {
-	Git Git
+	Git ports.ConfigGit
 }
 
-// Git runs the Git commands of the configuration source.
-type Git interface {
-	// Run returns the whole output of one command. Its error is that of the
-	// process; stderr holds what Git said.
-	Run(context.Context, GitCommand) (stdout, stderr []byte, err error)
-	// Share starts one SSH connection per endpoint of the remotes, for the
-	// commands that carry it; nil leaves each command its own.
-	Share(ctx context.Context, directory string, environment map[string]string, stderr io.Writer, remotes []GitRemote) GitConnection
+func (service *Service) GitRun(
+	ctx context.Context,
+	checkout string,
+	arguments ...string,
+) error {
+	_, err := service.gitOutputBytes(ctx, checkout, arguments...)
+	return err
 }
 
-// GitCommand is one Git command.
-type GitCommand struct {
-	// Directory is where Git starts; empty is the directory of this process.
-	Directory   string
-	Arguments   []string
-	Environment map[string]string
-	// Detached runs Git without the terminal: SSH asks there even without an
-	// askpass program.
-	Detached bool
-	// Connection is the shared SSH connection, if any.
-	Connection GitConnection
+func (service *Service) GitOutput(
+	ctx context.Context,
+	checkout string,
+	arguments ...string,
+) (string, error) {
+	output, err := service.gitOutputBytes(ctx, checkout, arguments...)
+	return string(output), err
 }
 
-// GitRemote is one effective Git URL and the remote program Git runs on it.
-type GitRemote struct{ URL, Program string }
+func (service *Service) gitInspect(
+	ctx context.Context,
+	checkout string,
+	arguments ...string,
+) (string, error) {
+	output, err := service.gitInspectBytes(ctx, checkout, arguments...)
+	return string(output), err
+}
 
-// GitConnection is SSH shared by the commands that carry it, until closed.
-type GitConnection interface{ Close() }
+func (service *Service) gitOutputBytes(
+	ctx context.Context,
+	checkout string,
+	arguments ...string,
+) ([]byte, error) {
+	return service.gitOutputWithEnvironment(ctx, checkout, nil, arguments...)
+}
 
-// GitSCPStyle reports a remote in the HOST:PATH form of SSH.
-func GitSCPStyle(value string) bool {
-	colon := strings.IndexByte(value, ':')
-	slash := strings.IndexByte(value, '/')
-	if colon <= 0 || slash >= 0 && slash < colon {
-		return false
+func (service *Service) gitInspectBytes(
+	ctx context.Context,
+	checkout string,
+	arguments ...string,
+) ([]byte, error) {
+	// Registered-checkout inspection is action planning. Git status may
+	// otherwise refresh the index before consent or during a no-op.
+	return service.gitOutputWithEnvironment(
+		ctx, checkout, gitInspectionOverrides(), arguments...,
+	)
+}
+
+func gitInspectionOverrides() map[string]string {
+	return map[string]string{"GIT_OPTIONAL_LOCKS": "0"}
+}
+
+func (service *Service) gitOutputWithEnvironment(
+	ctx context.Context,
+	checkout string,
+	overrides map[string]string,
+	arguments ...string,
+) ([]byte, error) {
+	stdout, stderr, err := service.Git.Run(ctx,
+		service.gitCommand("", overrides, append([]string{"-C", checkout}, arguments...)...))
+	if err != nil {
+		detail := BoundedGitText(strings.TrimSpace(string(stderr)))
+		if detail == "" {
+			detail = err.Error()
+		}
+		return nil, errors.New(detail)
 	}
-	host := value[:colon]
-	if strings.ContainsAny(host, `\ `) {
-		return false
+	return stdout, nil
+}
+
+func (service *Service) gitCommand(directory string, overrides map[string]string, arguments ...string) ports.GitCommand {
+	environment := maps.Clone(service.GitEnvironment)
+	environment["GIT_TERMINAL_PROMPT"], environment["LC_ALL"] = "0", "C"
+	maps.Copy(environment, overrides)
+	return ports.GitCommand{Directory: directory, Arguments: arguments, Environment: environment,
+		Detached: service.Detached, Connection: service.Connection()}
+}
+
+// ShareRegisteredGit scopes one SSH connection per endpoint to this
+// command's registered configuration upstream. Git resolves insteadOf and
+// pushInsteadOf locally, so the effective fetch and push URLs decide sharing.
+func (service *Service) ShareRegisteredGit(ctx context.Context, loaded config.Loaded, push bool) func() {
+	record, exists, err := configsync.ReadSourceRecord(loaded.Context.Paths.ConfigHome)
+	if err != nil || !exists {
+		return func() {}
 	}
-	if at := strings.IndexByte(host, '@'); at >= 0 {
-		user := host[:at]
-		host = host[at+1:]
-		if user == "" || strings.Contains(user, ":") {
-			return false
+	remotes, err := service.gitEffectiveRemotes(ctx, record.Checkout, push)
+	if err != nil {
+		return func() {}
+	}
+	return service.Share(ctx, record.Checkout, remotes)
+}
+
+func (service *Service) gitEffectiveRemotes(ctx context.Context, checkout string, push bool) ([]ports.GitRemote, error) {
+	upstream, err := service.gitInspect(ctx, checkout, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
+	if err != nil {
+		return nil, err
+	}
+	name, _, found := strings.Cut(strings.TrimSpace(upstream), "/")
+	if !found || name == "" {
+		return nil, errors.New("upstream has no remote")
+	}
+	// A custom remote program changes the command that OpenSSH matches; the
+	// isolated candidate fetches through a remote named origin.
+	for _, remote := range []string{name, "origin"} {
+		for _, key := range []string{"uploadpack", "receivepack"} {
+			value, err := service.gitInspect(ctx, checkout, "config", "--get", "--default=", "remote."+remote+"."+key)
+			if err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(value) != "" {
+				return nil, errors.New("remote uses a custom Git program")
+			}
 		}
 	}
-	return host != ""
+	fetch, err := service.gitInspect(ctx, checkout, "remote", "get-url", "--", name)
+	if err != nil {
+		return nil, err
+	}
+	remotes := []ports.GitRemote{{URL: strings.TrimRight(fetch, "\r\n"), Program: "git-upload-pack"}}
+	if push {
+		urls, err := service.gitInspect(ctx, checkout, "remote", "get-url", "--push", "--all", "--", name)
+		if err != nil {
+			return nil, err
+		}
+		// One URL per line; a URL may contain spaces.
+		for _, url := range strings.Split(urls, "\n") {
+			if url = strings.TrimRight(url, "\r"); url != "" {
+				remotes = append(remotes, ports.GitRemote{URL: url, Program: "git-receive-pack"})
+			}
+		}
+	}
+	return remotes, nil
 }

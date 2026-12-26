@@ -14,6 +14,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/application/hosts"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -246,7 +247,7 @@ func (cli *CLI) runConfigSourceRepair(ctx context.Context, yard string, request 
 	if request.selection {
 		action = "selection-repair"
 	}
-	prospective, err := cli.prepareConfigProspective(loaded, configAuthoringRequest{action: action, scope: request.scope, name: request.choices[0].name}, path, config.PersistentFileSnapshot{Exists: true, Content: content})
+	prospective, err := cli.prepareConfigProspective(loaded, settings.Request{Action: action, Scope: request.scope, Name: request.choices[0].name}, path, config.PersistentFileSnapshot{Exists: true, Content: content})
 	if err != nil {
 		cli.errorf(label+": %v", err)
 		return 1
