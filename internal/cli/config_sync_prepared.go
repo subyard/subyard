@@ -11,6 +11,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -229,7 +230,7 @@ func (cli *CLI) shareRegisteredConfigGitSSH(ctx context.Context, loaded config.L
 	return cli.shareConfigGitSSH(ctx, record.Checkout, remotes)
 }
 
-func (cli *CLI) configGitEffectiveRemotes(ctx context.Context, checkout string, push bool) ([]configGitSSHRemote, error) {
+func (cli *CLI) configGitEffectiveRemotes(ctx context.Context, checkout string, push bool) ([]settings.GitRemote, error) {
 	upstream, err := cli.configGitInspectOutput(ctx, checkout, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
 	if err != nil {
 		return nil, err
@@ -255,7 +256,7 @@ func (cli *CLI) configGitEffectiveRemotes(ctx context.Context, checkout string, 
 	if err != nil {
 		return nil, err
 	}
-	remotes := []configGitSSHRemote{{url: strings.TrimRight(fetch, "\r\n"), program: "git-upload-pack"}}
+	remotes := []settings.GitRemote{{URL: strings.TrimRight(fetch, "\r\n"), Program: "git-upload-pack"}}
 	if push {
 		urls, err := cli.configGitInspectOutput(ctx, checkout, "remote", "get-url", "--push", "--all", "--", name)
 		if err != nil {
@@ -264,7 +265,7 @@ func (cli *CLI) configGitEffectiveRemotes(ctx context.Context, checkout string, 
 		// One URL per line; a URL may contain spaces.
 		for _, url := range strings.Split(urls, "\n") {
 			if url = strings.TrimRight(url, "\r"); url != "" {
-				remotes = append(remotes, configGitSSHRemote{url: url, program: "git-receive-pack"})
+				remotes = append(remotes, settings.GitRemote{URL: url, Program: "git-receive-pack"})
 			}
 		}
 	}

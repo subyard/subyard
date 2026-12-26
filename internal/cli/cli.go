@@ -36,6 +36,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/application/security"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/application/yardstatus"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
@@ -230,7 +231,7 @@ type callResources struct {
 	ownerAdmission            *ownerWriteAdmission
 	ownerAdmissionMutex       *sync.Mutex
 	// configGitSSH shares one SSH connection across a configuration command.
-	configGitSSH *configGitSSHSession
+	configGitSSH settings.GitConnection
 }
 
 func (cli *CLI) rpcOperation(operationID string) *CLI {

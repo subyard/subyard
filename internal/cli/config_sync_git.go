@@ -6,15 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -662,7 +662,7 @@ func sanitizeConfigGitURL(value string) string {
 		parsed.Fragment = ""
 		return parsed.String()
 	}
-	if configGitSCPStyle(value) {
+	if settings.GitSCPStyle(value) {
 		return value
 	}
 	if filepath.IsAbs(value) {
@@ -750,52 +750,24 @@ func (cli *CLI) configGitOutputBytesWithEnvironment(
 	overrides map[string]string,
 	arguments ...string,
 ) ([]byte, error) {
-	commandArguments := append([]string{"-C", checkout}, arguments...)
-	command := exec.CommandContext(ctx, "git", commandArguments...)
-	command.Env = cli.configGitEnvironment(overrides)
-	var stdout, stderr bytes.Buffer
-	command.Stdout = &stdout
-	command.Stderr = &stderr
-	command.WaitDelay = configGitWaitDelay
-	err := cli.runConfigGitCommand(command)
-	cli.configGitSSH.record()
+	stdout, stderr, err := cli.native().Settings().Git.Run(ctx,
+		cli.configGitCommand("", overrides, append([]string{"-C", checkout}, arguments...)...))
 	if err != nil {
-		detail := boundedConfigGitText(strings.TrimSpace(stderr.String()))
+		detail := boundedConfigGitText(strings.TrimSpace(string(stderr)))
 		if detail == "" {
 			detail = err.Error()
 		}
 		return nil, errors.New(detail)
 	}
-	return stdout.Bytes(), nil
+	return stdout, nil
 }
 
-// configGitWaitDelay bounds the wait for output after a Git command exits:
-// an SSH descendant, such as a persistent master or a ProxyCommand, can keep
-// the inherited output pipes open.
-var configGitWaitDelay = 5 * time.Second
-
-// runConfigGitCommand runs command and accepts output pipes that a descendant
-// still held after the WaitDelay; the command itself has already exited.
-func (cli *CLI) runConfigGitCommand(command *exec.Cmd) error {
-	command.SysProcAttr = &syscall.SysProcAttr{Setsid: cli.configGitDetached}
-	if err := command.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
-		return err
-	}
-	return nil
-}
-
-func (cli *CLI) configGitEnvironment(overrides map[string]string) []string {
-	environment := map[string]string{
-		"GIT_TERMINAL_PROMPT": "0",
-		"LC_ALL":              "C",
-	}
-	if command, open := cli.configGitSSH.environment(); open {
-		environment["GIT_SSH_COMMAND"] = command
-	}
-	for name, value := range overrides {
-		environment[name] = value
-	}
-	return environmentList(cli.env, environment)
+func (cli *CLI) configGitCommand(directory string, overrides map[string]string, arguments ...string) settings.GitCommand {
+	environment := maps.Clone(cli.env)
+	environment["GIT_TERMINAL_PROMPT"], environment["LC_ALL"] = "0", "C"
+	maps.Copy(environment, overrides)
+	return settings.GitCommand{Directory: directory, Arguments: arguments, Environment: environment,
+		Detached: cli.configGitDetached, Connection: cli.configGitSSH}
 }
 
 func (cli *CLI) configGitLastFetch(ctx context.Context, checkout string) string {

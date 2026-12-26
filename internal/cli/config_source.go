@@ -1,18 +1,16 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -384,17 +382,10 @@ func (cli *CLI) cloneConfigSourceWithEnvironment(
 	destination string,
 	environment map[string]string,
 ) error {
-	command := exec.CommandContext(ctx,
-		"git", "clone", "--quiet", "--", origin, destination,
-	)
-	command.Dir = filepath.Dir(destination)
-	command.Env = cli.configGitEnvironment(environment)
-	var diagnostics bytes.Buffer
-	command.Stdout = io.Discard
-	command.Stderr = &diagnostics
-	command.WaitDelay = configGitWaitDelay
-	if err := cli.runConfigGitCommand(command); err != nil {
-		message := strings.TrimSpace(diagnostics.String())
+	_, stderr, err := cli.native().Settings().Git.Run(ctx, cli.configGitCommand(filepath.Dir(destination), environment,
+		"clone", "--quiet", "--", origin, destination))
+	if err != nil {
+		message := strings.TrimSpace(string(stderr))
 		if len(message) > 4096 {
 			message = message[:4096] + "..."
 		}
@@ -533,7 +524,7 @@ func normalizeConfigGitSource(value, workingDirectory string) (string, error) {
 		}
 		return value, nil
 	}
-	if configGitSCPStyle(value) {
+	if settings.GitSCPStyle(value) {
 		return value, nil
 	}
 	if !filepath.IsAbs(value) {
@@ -544,26 +535,6 @@ func normalizeConfigGitSource(value, workingDirectory string) (string, error) {
 		return "", err
 	}
 	return filepath.Clean(absolute), nil
-}
-
-func configGitSCPStyle(value string) bool {
-	colon := strings.IndexByte(value, ':')
-	slash := strings.IndexByte(value, '/')
-	if colon <= 0 || slash >= 0 && slash < colon {
-		return false
-	}
-	host := value[:colon]
-	if strings.ContainsAny(host, `\ `) {
-		return false
-	}
-	if at := strings.IndexByte(host, '@'); at >= 0 {
-		user := host[:at]
-		host = host[at+1:]
-		if user == "" || strings.Contains(user, ":") {
-			return false
-		}
-	}
-	return host != ""
 }
 
 func validateConfigSourceCheckoutBoundary(

@@ -1,10 +1,8 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,117 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/testkit"
-	"golang.org/x/sys/unix"
 )
-
-// configFakeSSH is a synthetic OpenSSH client. A connection that cannot use
-// an existing control master records one authentication, and the remote Git
-// command runs locally against the fixture repository. Configuration probes
-// report operator multiplexing or identities for matching remote commands.
-// A master is a background process with OpenSSH's exact multiplexing title,
-// listed in "$log.masters"; it reports its PID to a check request, and an exit
-// request stops it unless the test stalls exits.
-const configFakeSSH = `#!/bin/sh
-log="$SUBYARD_TEST_SSH_LOG"
-control="" master="" operation="" printConfig="" host="" alive=""
-while [ $# -gt 0 ]; do
-	case "$1" in
-	-G) printConfig=1; shift ;;
-	-o)
-		case "$2" in
-		ControlPath=*) control="${2#ControlPath=}" ;;
-		ControlMaster=*) master="${2#ControlMaster=}" ;;
-		ServerAliveInterval=*) alive="${2#ServerAliveInterval=}" ;;
-		esac
-		shift 2 ;;
-	-O) operation="$2"; shift 2 ;;
-	-p|-l|-F|-i|-J|-S) shift 2 ;;
-	-*) shift ;;
-	*) host="$1"; shift; break ;;
-	esac
-done
-requested="$control"
-control=$(printf '%s' "$control" | sed 's/%C/connection/')
-if [ -n "$printConfig" ]; then
-	# SUBYARD_TEST_SSH_ALIASES lists ALIAS=HOSTNAME:IDENTITYFILE entries.
-	resolved="$host" identity=""
-	for entry in $SUBYARD_TEST_SSH_ALIASES; do
-		case "$entry" in "$host="*) value=${entry#*=}; resolved=${value%%:*}; identity=${value#*:} ;; esac
-	done
-	printf 'host %s\nhostname %s\n' "$host" "$resolved"
-	[ -n "$identity" ] && printf 'identityfile %s\n' "$identity"
-	if [ -n "$requested" ]; then
-		printf 'controlpath %s\n' "$(printf '%s' "$requested" | sed "s/%C/$resolved/")"
-		exit 0
-	fi
-	printf 'probe %s %s\n' "$host" "${1%% *}" >>"$log"
-	matched=""
-	case "$1" in "$SUBYARD_TEST_SSH_MATCH_COMMAND"*) matched=1 ;; esac
-	if [ -n "$matched" ] && [ -n "$SUBYARD_TEST_SSH_MATCH_CONTROLMASTER" ]; then
-		printf 'controlmaster %s\n' "$SUBYARD_TEST_SSH_MATCH_CONTROLMASTER"
-	else
-		printf 'controlmaster %s\n' "${SUBYARD_TEST_SSH_CONTROLMASTER:-false}"
-	fi
-	printf 'serveraliveinterval %s\n' "${SUBYARD_TEST_SSH_ALIVE:-0}"
-	if [ -n "$SUBYARD_TEST_SSH_CONTROLPATH" ]; then
-		printf 'controlpath %s\n' "$SUBYARD_TEST_SSH_CONTROLPATH"
-	fi
-	if [ -n "$matched" ] && [ -n "$SUBYARD_TEST_SSH_MATCH_IDENTITY" ]; then
-		printf 'identityfile %s\n' "$SUBYARD_TEST_SSH_MATCH_IDENTITY"
-	fi
-	exit 0
-fi
-if [ "$operation" = check ]; then
-	[ -f "$log.masters" ] || exit 255
-	while read -r pid path; do
-		if [ "$path" = "$control" ]; then
-			printf 'Master running (pid=%s)\r\n' "$pid" >&2
-			exit 0
-		fi
-	done <"$log.masters"
-	exit 255
-fi
-if [ -n "$operation" ]; then
-	printf '%s %s %s\n' "$operation" "$host" "$control" >>"$log"
-	if [ -n "$SUBYARD_TEST_SSH_STALL_EXIT" ]; then
-		exec sleep 60
-	fi
-	while read -r pid path; do
-		[ "$path" = "$control" ] && kill "$pid" 2>/dev/null
-	done <"$log.masters"
-	[ -n "$control" ] && rm -f "$control"
-	exit 0
-fi
-if [ -n "$control" ] && [ -e "$control" ]; then
-	printf 'reuse %s %s\n' "$host" "$control" >>"$log"
-else
-	printf 'auth %s %s\n' "$host" "$control" >>"$log"
-	if [ -n "$control" ] && [ "$master" = auto ]; then
-		python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$control"
-		printf '%s\n' "$alive" >"$log.alive"
-		bash -c 'exec -a "$0" sleep 3600' "ssh: $control [mux]" </dev/null >/dev/null 2>&1 &
-		pid=$! tries=0
-		# OpenSSH answers a check from a master that already has its title: on a loaded
-		# runner the background shell can take longer than the client's title wait to exec.
-		until [ "$(tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | sed -n 1p)" = "ssh: $control [mux]" ] || [ "$tries" -ge 1000 ]; do
-			sleep 0.01
-			tries=$((tries + 1))
-		done
-		printf '%s %s\n' "$pid" "$control" >>"$log.masters"
-	fi
-fi
-if [ -n "$SUBYARD_TEST_SSH_HOLD_STDERR" ]; then
-	# A descendant that keeps the inherited standard error open.
-	sleep 20 </dev/null >/dev/null &
-	printf '%s\n' "$!" >>"$log.holders"
-fi
-exec sh -c "$*"
-`
-
-// configSSHWatchdogRace keeps a race-built watchdog, this test binary re-run,
-// from sleeping a second at exit (the race runtime's atexit_sleep_ms default).
-const configSSHWatchdogRace = "GORACE=atexit_sleep_ms=0"
 
 type configSSHFixture struct {
 	*configGitAuthoringFixture
@@ -134,61 +25,6 @@ type configSSHFixture struct {
 
 type configSSHEvent struct {
 	kind, host, detail string
-}
-
-// configSSHMasters returns the live fake masters started since the fixture began.
-func configSSHMasters(t *testing.T, log string) []int {
-	t.Helper()
-	content, err := os.ReadFile(log + ".masters")
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	var live []int
-	for _, line := range strings.Split(strings.TrimSpace(string(content)), "\n") {
-		var pid int
-		if _, err := fmt.Sscan(line, &pid); err != nil {
-			continue
-		}
-		// A terminated master may remain a zombie (Z) until its new parent reaps it, and shows as dead (X) meanwhile.
-		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		if fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:])); err == nil && len(fields) != 0 && fields[0] != "Z" && fields[0] != "X" {
-			t.Logf("master %d is in state %s", pid, fields[0])
-			live = append(live, pid)
-		}
-	}
-	return live
-}
-
-func writeConfigFakeSSH(t *testing.T) (bin, ssh, log string) {
-	t.Helper()
-	tools := testkit.SocketDir(t)
-	bin = filepath.Join(tools, "bin")
-	if err := os.Mkdir(bin, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	ssh = filepath.Join(bin, "ssh")
-	testkit.WriteFile(t, ssh, []byte(configFakeSSH), 0o700)
-	log = filepath.Join(tools, "ssh.log")
-	// A failed test must not leave a fake master behind; stop each listed one
-	// that still carries its own title.
-	t.Cleanup(func() {
-		content, _ := os.ReadFile(log + ".masters")
-		for _, line := range strings.Split(strings.TrimSpace(string(content)), "\n") {
-			var pid int
-			var control string
-			if _, err := fmt.Sscan(line, &pid, &control); err != nil {
-				continue
-			}
-			cmdline, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-			if title, _, _ := bytes.Cut(cmdline, []byte{0}); string(title) == "ssh: "+control+" [mux]" {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-			}
-		}
-	})
-	return bin, ssh, log
 }
 
 func newConfigSSHFixture(t *testing.T, extra ...string) *configSSHFixture {
@@ -210,9 +46,9 @@ func newConfigSSHFixtureFrom(t *testing.T, root string, environment []string, ex
 		}
 	}
 	remote, publisher := configBareSourceRepository(t, "owner-a", "# Preserve source records\nDEV_UID=2297\nDEV_SUDO=no\n")
-	bin, ssh, log := writeConfigFakeSSH(t)
+	bin, ssh, log := testkit.WriteFakeSSH(t)
 	environment = append(environment, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"SUBYARD_TEST_SSH_LOG="+log, configSSHWatchdogRace,
+		"SUBYARD_TEST_SSH_LOG="+log, testkit.SSHWatchdogRace,
 		"GIT_AUTHOR_NAME=Subyard Test", "GIT_AUTHOR_EMAIL=test@invalid",
 		"GIT_COMMITTER_NAME=Subyard Test", "GIT_COMMITTER_EMAIL=test@invalid")
 	f := &configSSHFixture{configGitAuthoringFixture: &configGitAuthoringFixture{t: t, root: root, home: home,
@@ -278,14 +114,14 @@ func (f *configSSHFixture) assertShared(label string, count int) {
 		if event.kind == "exit" {
 			host = "subyard-config-git"
 		}
-		if event.host != host || event.detail != control || !strings.HasPrefix(filepath.Base(filepath.Dir(control)), configGitSSHPrefix) {
+		if event.host != host || event.detail != control || !strings.HasPrefix(filepath.Base(filepath.Dir(control)), "sy-git-ssh-") {
 			f.t.Fatalf("%s: unexpected SSH event %#v", label, event)
 		}
 	}
 	if _, err := os.Lstat(filepath.Dir(control)); !os.IsNotExist(err) {
 		f.t.Fatalf("%s: private control directory remains: %v", label, err)
 	}
-	if live := configSSHMasters(f.t, f.log); len(live) != 0 {
+	if live := testkit.SSHMasters(f.t, f.log); len(live) != 0 {
 		f.t.Fatalf("%s: masters still running: %v", label, live)
 	}
 }
@@ -380,43 +216,21 @@ func TestConfigGitSSHKeepsStaleRemoteURLGuard(t *testing.T) {
 	f.assertShared("rejected config set --git", 1)
 }
 
-// startConfigSSHDecoys starts unrelated processes of this user that name the
-// private directory, one with the exact master title of its socket.
-func startConfigSSHDecoys(t *testing.T, directory string) []*exec.Cmd {
-	t.Helper()
-	socket := filepath.Join(directory, "connection")
-	decoys := []*exec.Cmd{
-		exec.Command("sh", "-c", "sleep 60; :", socket),
-		exec.Command("bash", "-c", `exec -a "$0" sleep 60`, "ssh: "+socket+" [mux]"),
-	}
-	for _, decoy := range decoys {
-		if err := decoy.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = decoy.Process.Kill(); _ = decoy.Wait() })
-	}
-	return decoys
+type configGitPorts struct {
+	NativePorts
+	git settings.Git
 }
 
-func assertConfigSSHDecoysRunning(t *testing.T, decoys []*exec.Cmd) {
-	t.Helper()
-	for _, decoy := range decoys {
-		// An exited decoy stays a zombie until waited; require a running one.
-		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", decoy.Process.Pid))
-		if fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:])); err != nil || len(fields) == 0 || fields[0] == "Z" {
-			t.Fatalf("unrelated process %v is not running: %v", decoy.Args, err)
-		}
-		cmdline, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", decoy.Process.Pid))
-		if !bytes.Contains(cmdline, []byte(filepath.Dir(decoy.Args[len(decoy.Args)-1]))) {
-			t.Fatalf("decoy %v does not name the private directory: %q", decoy.Args, cmdline)
-		}
-	}
+func (native configGitPorts) Settings() settings.Native { return settings.Native{Git: native.git} }
+
+func useConfigGit(t *testing.T, git settings.Git) {
+	previous := defaultNativePorts
+	defaultNativePorts = configGitPorts{previous, git}
+	t.Cleanup(func() { defaultNativePorts = previous })
 }
 
 func TestConfigGitSSHTerminatesOnlyItsMasterThatDoesNotExit(t *testing.T) {
-	previous := configGitSSHExitWait
-	configGitSSHExitWait = time.Second
-	t.Cleanup(func() { configGitSSHExitWait = previous })
+	useConfigGit(t, hostruntime.ConfigGit{ExitWait: time.Second})
 	f := newConfigSSHFixture(t, "SUBYARD_TEST_SSH_STALL_EXIT=1")
 	var decoys []*exec.Cmd
 	prompt := &callbackPrompt{callback: func() {
@@ -425,118 +239,17 @@ func TestConfigGitSSHTerminatesOnlyItsMasterThatDoesNotExit(t *testing.T) {
 			t.Fatal(err)
 		}
 		events := connections(parseConfigSSHEvents(string(content)))
-		decoys = startConfigSSHDecoys(t, filepath.Dir(events[0].detail))
+		decoys = testkit.StartSSHDecoys(t, filepath.Dir(events[0].detail))
 	}}
 	if code, output := f.runWithPrompt(prompt, "config", "set", "GIT_USER_NAME", "Subyard Operator", "--scope", "shared", "--git"); code != 0 {
 		t.Fatalf("config set --git: code=%d output=%s", code, output)
 	}
 	f.assertShared("stalled master exit", 3)
-	assertConfigSSHDecoysRunning(t, decoys)
-}
-
-func TestConfigGitSSHTerminatesMasterAfterWatchdogLoss(t *testing.T) {
-	f := newConfigSSHFixture(t)
-	program := mustNew(t, Options{RepositoryRoot: f.root, Program: "yard", Environment: f.environment,
-		WorkingDir: f.root, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}})
-	remote := "ssh://config.invalid" + f.remote
-	release := program.shareConfigGitSSH(context.Background(), "/", []configGitSSHRemote{{remote, "git-upload-pack"}})
-	session := program.configGitSSH
-	if session == nil {
-		t.Fatal("no shared session")
-	}
-	if _, err := program.configGitOutput(context.Background(), "/", "ls-remote", remote); err != nil {
-		t.Fatal(err)
-	}
-	if live := configSSHMasters(t, f.log); len(live) != 1 {
-		t.Fatalf("masters %v, want one", live)
-	}
-	if err := session.watchdog.Process.Signal(syscall.SIGKILL); err != nil {
-		t.Fatal(err)
-	}
-	<-session.done
-	release()
-	if live := configSSHMasters(t, f.log); len(live) != 0 {
-		t.Fatalf("masters survived watchdog loss: %v", live)
-	}
-	if _, err := os.Lstat(session.directory); !os.IsNotExist(err) {
-		t.Fatalf("private control directory remains: %v", err)
-	}
-}
-
-func TestConfigGitSSHClosesPromptly(t *testing.T) {
-	f := newConfigSSHFixture(t)
-	program := mustNew(t, Options{RepositoryRoot: f.root, Program: "yard", Environment: f.environment,
-		WorkingDir: f.root, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}})
-	remote := "ssh://config.invalid" + f.remote
-	release := program.shareConfigGitSSH(context.Background(), "/", []configGitSSHRemote{{remote, "git-upload-pack"}})
-	if program.configGitSSH == nil {
-		t.Fatal("no shared session")
-	}
-	if _, err := program.configGitOutput(context.Background(), "/", "ls-remote", remote); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	release()
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Fatalf("closing a responsive master took %v", elapsed)
-	}
-	if live := configSSHMasters(t, f.log); len(live) != 0 {
-		t.Fatalf("masters still running: %v", live)
-	}
-}
-
-func TestConfigGitSSHWithoutRegisteredWatchdogClosesNormally(t *testing.T) {
-	configGitSSHWatchdogRegistered = false
-	t.Cleanup(RegisterConfigGitSSHWatchdog)
-	f := newConfigSSHFixture(t)
-	program := mustNew(t, Options{RepositoryRoot: f.root, Program: "yard", Environment: f.environment,
-		WorkingDir: f.root, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}})
-	remote := "ssh://config.invalid" + f.remote
-	release := program.shareConfigGitSSH(context.Background(), "/", []configGitSSHRemote{{remote, "git-upload-pack"}})
-	session := program.configGitSSH
-	if session == nil || session.watchdog != nil {
-		t.Fatalf("an unregistered program must share without a watchdog: %#v", session)
-	}
-	if _, err := program.configGitOutput(context.Background(), "/", "ls-remote", remote); err != nil {
-		t.Fatal(err)
-	}
-	release()
-	if live := configSSHMasters(t, f.log); len(live) != 0 {
-		t.Fatalf("masters still running: %v", live)
-	}
-	if _, err := os.Lstat(session.directory); !os.IsNotExist(err) {
-		t.Fatalf("private control directory remains: %v", err)
-	}
-}
-
-func TestConfigGitSSHSharesOnlyIdenticalConfigurationPerSocket(t *testing.T) {
-	bin, _, log := writeConfigFakeSSH(t)
-	for _, test := range []struct {
-		aliases string
-		shared  bool
-	}{
-		// Both aliases resolve to one host and so to one control socket.
-		{"ro=config.invalid:/keys/ro rw=config.invalid:/keys/rw", false},
-		{"ro=config.invalid:/keys/same rw=config.invalid:/keys/same", true},
-		{"ro=one.invalid:/keys/ro rw=two.invalid:/keys/rw", true},
-	} {
-		program := mustNew(t, Options{RepositoryRoot: repositoryRoot(t), Program: "yard", WorkingDir: "/",
-			Environment: []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
-				"SUBYARD_TEST_SSH_LOG=" + log, "SUBYARD_TEST_SSH_ALIASES=" + test.aliases},
-			Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}})
-		fetch, _ := configGitSSHEndpointFor("ro:config.git", "git-upload-pack")
-		push, _ := configGitSSHEndpointFor("rw:config.git", "git-receive-pack")
-		if shared, _ := program.configGitSSHUnmultiplexed(context.Background(), filepath.Join(bin, "ssh"),
-			[]configGitSSHEndpoint{fetch, push}); shared != test.shared {
-			t.Errorf("%s: shared=%t, want %t", test.aliases, shared, test.shared)
-		}
-	}
+	testkit.AssertSSHDecoysRunning(t, decoys)
 }
 
 func TestConfigGitCommandsBoundDescendantOutput(t *testing.T) {
-	previous := configGitWaitDelay
-	configGitWaitDelay = 300 * time.Millisecond
-	t.Cleanup(func() { configGitWaitDelay = previous })
+	useConfigGit(t, hostruntime.ConfigGit{WaitDelay: 300 * time.Millisecond})
 	f := newConfigSSHFixture(t, "SUBYARD_TEST_SSH_HOLD_STDERR=1")
 	t.Cleanup(func() {
 		content, _ := os.ReadFile(f.log + ".holders")
@@ -564,7 +277,7 @@ func TestConfigGitSSHKeepsOperatorServerAlive(t *testing.T) {
 	for _, test := range []struct {
 		extra []string
 		want  string
-	}{{nil, configGitSSHAliveInterval + "\n"}, {[]string{"SUBYARD_TEST_SSH_ALIVE=30"}, "\n"}} {
+	}{{nil, "15\n"}, {[]string{"SUBYARD_TEST_SSH_ALIVE=30"}, "\n"}} {
 		f := newConfigSSHFixture(t, test.extra...)
 		f.run(0, "config", "sync", "pull", "--yes")
 		f.assertShared("config sync pull", 1)
@@ -651,220 +364,17 @@ func TestConfigGitSSHUsesEffectiveRemoteURL(t *testing.T) {
 		"GIT_CONFIG_KEY_1=url.git@push.invalid:.pushInsteadOf", "GIT_CONFIG_VALUE_1=https://alias.invalid/"),
 		WorkingDir: f.root, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}})
 	remotes, err := program.configGitEffectiveRemotes(context.Background(), checkout, true)
-	if err != nil || !slices.Equal(remotes, []configGitSSHRemote{
-		{"ssh://fetch.invalid/config.git", "git-upload-pack"}, {"git@push.invalid:config.git", "git-receive-pack"},
+	if err != nil || !slices.Equal(remotes, []settings.GitRemote{
+		{URL: "ssh://fetch.invalid/config.git", Program: "git-upload-pack"}, {URL: "git@push.invalid:config.git", Program: "git-receive-pack"},
 	}) {
 		t.Fatalf("effective remotes %#v, %v", remotes, err)
-	}
-	for _, remote := range remotes {
-		if _, ok := configGitSSHEndpointFor(remote.url, remote.program); !ok {
-			t.Fatalf("rewritten SSH remote is not shared: %#v", remote)
-		}
 	}
 
 	runConfigSyncGit(t, checkout, "config", "remote.origin.pushurl", "git@push.invalid:/srv/private config.git")
 	remotes, err = program.configGitEffectiveRemotes(context.Background(), checkout, true)
-	if err != nil || len(remotes) != 2 || remotes[1] != (configGitSSHRemote{"git@push.invalid:/srv/private config.git", "git-receive-pack"}) {
+	if err != nil || len(remotes) != 2 || remotes[1] != (settings.GitRemote{URL: "git@push.invalid:/srv/private config.git", Program: "git-receive-pack"}) {
 		t.Fatalf("push URL with a space: %#v, %v", remotes, err)
 	}
-	if endpoint, ok := configGitSSHEndpointFor(remotes[1].url, remotes[1].program); !ok || endpoint.command != "git-receive-pack '/srv/private config.git'" {
-		t.Fatalf("push URL with a space: %#v", endpoint)
-	}
-}
-
-func TestConfigGitSSHEndpoint(t *testing.T) {
-	for remote, want := range map[string]*configGitSSHEndpoint{
-		"ssh://git@config.invalid:2222/srv/config.git": {[]string{"-p", "2222", "-l", "git", "config.invalid"}, "git-upload-pack '/srv/config.git'"},
-		"git+ssh://config.invalid/~owner/it's!.git":    {[]string{"config.invalid"}, `git-upload-pack '~owner/it'\''s'\!'.git'`},
-		"git@config.invalid:owner/config.git":          {[]string{"-l", "git", "config.invalid"}, "git-upload-pack 'owner/config.git'"},
-		"config-alias:config.git":                      {[]string{"config-alias"}, "git-upload-pack 'config.git'"},
-		"https://config.invalid/owner/config.git":      nil,
-		"file:///srv/config.git":                       nil,
-		"/srv/config.git":                              nil,
-		"ssh://-oProxyCommand=false/config.git":        nil,
-		"[::1]:config.git":                             nil,
-	} {
-		got, ok := configGitSSHEndpointFor(remote, "git-upload-pack")
-		if ok != (want != nil) || want != nil && (!slices.Equal(got.destination, want.destination) || got.command != want.command) {
-			t.Errorf("%s: got %#v %v, want %#v", remote, got, ok, want)
-		}
-	}
-}
-
-// TestConfigGitSSHHelperProcess owns a shared session with a recorded master
-// until it is killed.
-func TestConfigGitSSHHelperProcess(t *testing.T) {
-	if os.Getenv("SUBYARD_TEST_SSH_HELPER") != "1" {
-		t.Skip("helper process")
-	}
-	configGitSSHExitWait = time.Second
-	program := mustNew(t, Options{RepositoryRoot: repositoryRoot(t), Program: "yard", Environment: os.Environ(),
-		WorkingDir: "/", Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}})
-	remote := "ssh://config.invalid" + os.Getenv("SUBYARD_TEST_SSH_REMOTE")
-	program.shareConfigGitSSH(context.Background(), "/", []configGitSSHRemote{{remote, "git-upload-pack"}})
-	session := program.configGitSSH
-	if session == nil {
-		t.Fatal("no shared session")
-	}
-	if _, err := program.configGitOutput(context.Background(), "/", "ls-remote", remote); err != nil {
-		t.Fatal(err)
-	}
-	if len(session.masters) != 1 {
-		t.Fatalf("recorded masters %v", session.masters)
-	}
-	fmt.Println("session", session.directory)
-	time.Sleep(time.Minute)
-}
-
-func TestConfigGitSSHClosesOnlyItsMasterWhenOwnerIsKilled(t *testing.T) {
-	for _, stall := range []bool{false, true} {
-		t.Run(fmt.Sprintf("stalled exit %t", stall), func(t *testing.T) {
-			bin, _, log := writeConfigFakeSSH(t)
-			remote, _ := configBareSourceRepository(t, "owner-a", "DEV_UID=2297\n")
-			helper := exec.Command(os.Args[0], "-test.run=^TestConfigGitSSHHelperProcess$", "-test.v")
-			var helperErr bytes.Buffer
-			helper.Stderr = &helperErr
-			// The go command exports GIT_SSH_COMMAND to tests; an owner must not have it.
-			helper.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "GIT_SSH_COMMAND=") }),
-				"SUBYARD_TEST_SSH_HELPER=1", "SUBYARD_TEST_SSH_LOG="+log, "SUBYARD_TEST_SSH_REMOTE="+remote, configSSHWatchdogRace,
-				"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			if stall {
-				helper.Env = append(helper.Env, "SUBYARD_TEST_SSH_STALL_EXIT=1")
-			}
-			stdout, err := helper.StdoutPipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := helper.Start(); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = helper.Process.Kill(); _ = helper.Wait() })
-			directory := ""
-			var transcript strings.Builder
-			scanner := bufio.NewScanner(stdout)
-			for directory == "" && scanner.Scan() {
-				transcript.WriteString(scanner.Text() + "\n")
-				if path, found := strings.CutPrefix(scanner.Text(), "session "); found {
-					directory = path
-				}
-			}
-			if directory == "" {
-				_ = helper.Process.Kill()
-				t.Fatalf("helper did not start a session: %v: %s%s", helper.Wait(), transcript.String(), helperErr.String())
-			}
-			live := configSSHMasters(t, log)
-			if len(live) != 1 {
-				t.Fatalf("masters %v, want one", live)
-			}
-			masterFD, err := unix.PidfdOpen(live[0], 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer unix.Close(masterFD)
-			master := []unix.PollFd{{Fd: int32(masterFD), Events: unix.POLLIN}}
-			decoys := startConfigSSHDecoys(t, directory)
-			if err := helper.Process.Signal(syscall.SIGKILL); err != nil {
-				t.Fatal(err)
-			}
-			_ = helper.Wait()
-			deadline := time.Now().Add(10 * time.Second)
-			for {
-				_, statErr := os.Lstat(directory)
-				// Check the exact master's exit and directory removal against the
-				// same deadline. A /proc sample can race exit and PID reaping.
-				_, pollErr := unix.Poll(master, 0)
-				if pollErr != nil && !errors.Is(pollErr, unix.EINTR) {
-					t.Fatalf("poll master exit: %v", pollErr)
-				}
-				if errors.Is(statErr, os.ErrNotExist) && pollErr == nil &&
-					master[0].Revents&(unix.POLLIN|unix.POLLHUP) != 0 {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("watchdog cleanup after SIGKILL: directory error=%v, master PID=%d events=%#x",
-						statErr, live[0], master[0].Revents)
-				}
-				time.Sleep(20 * time.Millisecond)
-			}
-			assertConfigSSHDecoysRunning(t, decoys)
-		})
-	}
-}
-
-// runConfigGitSSHWatchdogVerb runs the hidden verb in a child, as yard does.
-func runConfigGitSSHWatchdogVerb(t *testing.T, directory string, stdin *os.File) (int, string) {
-	t.Helper()
-	command := exec.Command(os.Args[0], ConfigGitSSHWatchdogVerb, "/usr/bin/ssh", directory, "1s")
-	command.Stdin = stdin
-	output, err := command.CombinedOutput()
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
-		t.Fatal(err)
-	}
-	return command.ProcessState.ExitCode(), string(output)
-}
-
-func TestConfigGitSSHWatchdogRefusesForeignInputs(t *testing.T) {
-	newDirectory := func(t *testing.T, mode os.FileMode) string {
-		t.Helper()
-		directory := filepath.Join(testkit.SocketDir(t), configGitSSHPrefix+"fixture")
-		if err := os.Mkdir(directory, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		testkit.WriteFile(t, filepath.Join(directory, "keep"), []byte("data\n"), 0o600)
-		if err := os.Chmod(directory, mode); err != nil {
-			t.Fatal(err)
-		}
-		return directory
-	}
-	assertKept := func(t *testing.T, directory string) {
-		t.Helper()
-		if content, err := os.ReadFile(filepath.Join(directory, "keep")); err != nil || string(content) != "data\n" {
-			t.Fatalf("watchdog changed %s: %q, %v", directory, content, err)
-		}
-	}
-	closedPipe := func(t *testing.T) *os.File {
-		t.Helper()
-		reader, writer, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = writer.Close()
-		t.Cleanup(func() { _ = reader.Close() })
-		return reader
-	}
-	devNull, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer devNull.Close()
-
-	directory := newDirectory(t, 0o700)
-	if code, output := runConfigGitSSHWatchdogVerb(t, directory, devNull); code != 2 {
-		t.Fatalf("non-pipe input: code=%d output=%s", code, output)
-	}
-	assertKept(t, directory)
-
-	widened := newDirectory(t, 0o750)
-	if code, output := runConfigGitSSHWatchdogVerb(t, widened, closedPipe(t)); code != 2 {
-		t.Fatalf("mode 0750: code=%d output=%s", code, output)
-	}
-	assertKept(t, widened)
-
-	link := filepath.Join(testkit.SocketDir(t), configGitSSHPrefix+"link")
-	if err := os.Symlink(directory, link); err != nil {
-		t.Fatal(err)
-	}
-	if code, output := runConfigGitSSHWatchdogVerb(t, link, closedPipe(t)); code != 2 {
-		t.Fatalf("symlink: code=%d output=%s", code, output)
-	}
-	assertKept(t, directory)
-
-	// A valid private directory with a non-socket entry is left in place.
-	if code, output := runConfigGitSSHWatchdogVerb(t, directory, closedPipe(t)); code != 1 || !strings.Contains(output, "left "+directory+" in place") {
-		t.Fatalf("directory with a regular file: code=%d output=%s", code, output)
-	}
-	assertKept(t, directory)
 }
 
 func TestConfigSetSeveralGitPairsReportsEveryRefusal(t *testing.T) {
