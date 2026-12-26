@@ -406,6 +406,11 @@ operator's terminal or into a local RPC client's `sudo` askpass program, and Sub
 the client of `yard rpc --root-password` sends it, for one confirmed operation. Empty Enter accepts yes
 only on interactive TTY; EOF/non-TTY without explicit consent rejects. Root reexec follows
 consent and never repeats it; profile handlers do not add child prompts.
+A repeated command finishes an interrupted one. Consent binds identity, scope and desired state. A fact
+the operation itself changes compares as the value the plan saw or the value it wants
+(`domain.CheckOperationSteps`, or an observed or desired fingerprint); a fact that Incus, systemd or the
+kernel changes, such as a unit's active state, is not compared. A recovery record never stores the earlier
+value of a fact its own operation writes, except to restore it. Data that a command deletes stays bound exactly.
 An update lists each pending disk-/tmp restart before this confirmation, including session,
 process and connection loss, `/tmp` reset and persistent-data retention. `--yes` prints the
 same list and answers the one prompt; stopped yards are not booted by update. That consent is
