@@ -124,7 +124,8 @@ Rules for a new test:
 3. Each behavior has one owning level. Testing it at a second level needs a stated reason.
 4. Name the product change that would make the test fail. If you cannot, do not add the test.
 5. Do not assert source text, extracted functions or copies of constants, except in an explicit
-   source-level contract.
+   source-level contract. Pin refusal text only at `CLI.Run`, in `--check --json` and in contract
+   fixtures; package tests use `errors.Is`, `errors.As` or the refusal code.
 6. Tests of the test tooling cover only the honesty of its verdict, such as exit codes, candidate
    identity and lease cleanup, not its wording.
 7. Put scale and combination matrices on pure functions; run one representative case with real
