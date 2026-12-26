@@ -230,17 +230,26 @@ if incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1; then
     incus config set "$YARD_INSTANCE_NAME" security.nesting true "${PROJ[@]}"
     ok "reconciled security.nesting=true"
   fi
+  # An init interrupted before the first start left a new guest: finish its first boot below.
+  # A copied or moved instance has no recorded power state either, but it can hold a finished yard.
+  if power_never_initialized "$INCUS_PROJECT" "$YARD_INSTANCE_NAME"; then
+    last_power="$(incus config get "$YARD_INSTANCE_NAME" volatile.last_state.power "${PROJ[@]}")" \
+      || die 'could not read whether the yard has ever started'
+    [ -n "$last_power" ] || created=1
+  fi
 else
   subyard_instance_identity_flags
   if yard_instance_create; then
     created=1
-    created_uuid=$(incus config get "$YARD_INSTANCE_NAME" volatile.uuid "${PROJ[@]}")
-    [ -n "$created_uuid" ] || die 'new yard identity is unavailable'
   else
     rc=$?
     printf 'image lookup or instance creation failed (exit %s)\n' "$rc" >&2
     exit "$rc"
   fi
+fi
+if [ "$created" = 1 ]; then
+  created_uuid=$(incus config get "$YARD_INSTANCE_NAME" volatile.uuid "${PROJ[@]}")
+  [ -n "$created_uuid" ] || die 'new yard identity is unavailable'
 fi
 vm_storage_check_device_boundary true \
   || die 'existing instance has an unexpected effective host device or root disk override'
@@ -512,7 +521,7 @@ if [ "$YARD_KIND" = vm ]; then
   agent_rc=0
   incus_wait_yard_agent "${boot_wait[@]}" || agent_rc=$?
   # The first in-guest reboot of a new VM makes Incus replace QEMU, and Incus can
-  # lose that restart and leave the VM STOPPED. Start a VM created by this
+  # lose that restart and leave the VM STOPPED. Start a VM first booted by this
   # invocation once more; never restart an existing yard on the operator's behalf.
   if [ "$agent_rc" = 3 ] && [ "$created" = 1 ]; then
     warn "new VM '$YARD_INSTANCE_NAME' stopped during its first boot; starting it once more"
@@ -523,7 +532,7 @@ if [ "$YARD_KIND" = vm ]; then
   [ "$agent_rc" = 0 ] || power_guest_start_failed "$INCUS_PROJECT" "$YARD_INSTANCE_NAME" "$AGENT_WAIT_ERROR" \
     || die "$POWER_ERROR"
 fi
-# Only a guest created by this invocation has no admitted user workload. Apply
+# Only a guest that never ran before this invocation has no admitted user workload. Apply
 # the base policy and finish its first boot before provisioning can publish READY.
 # An existing guest is never restarted to change its temporary storage.
 if [ "$created" = 1 ]; then

@@ -93,6 +93,10 @@ ACTION="view view session not-needed"
 	if err != nil || len(definition.Kinds) != 2 || definition.Client == nil || definition.Client.Kind != ClientPairingLink {
 		t.Fatalf("pairing link client: %+v, %v", definition, err)
 	}
+	definition, err = parse(proxy + "PLAN_VERBS=\"up pair\"\nCLIENT=\"pairing-link pair\"\n")
+	if err != nil || strings.Join(definition.PlanVerbs, " ") != "up pair" || *definition.Client != (ClientContract{Kind: ClientPairingLink, Verb: "pair"}) {
+		t.Fatalf("pairing link verb: %+v, %v", definition, err)
+	}
 	if definition, err = parse("CLIENT=\"ssh-machine 32\"\n"); err != nil || *definition.Client != (ClientContract{Kind: ClientSSHMachine, NameLimit: 32}) {
 		t.Fatalf("SSH machine client: %+v, %v", definition.Client, err)
 	}
@@ -100,6 +104,10 @@ ACTION="view view session not-needed"
 		"PLAN_VERBS=\n", "PLAN_VERBS=other\n", "PLAN_VERBS=\"up up\"\n", "PLAN_VERBS=pair\n", "PLAN_VERBS=keys\n", "PLAN_VERBS=view\n", "PLAN_VERBS=\"up none\"\n",
 		"YARD_KINDS=\n", "YARD_KINDS=host\n", "YARD_KINDS=\"vm vm\"\n",
 		"CLIENT=\n", "CLIENT=other\n", "CLIENT=pairing-link\n", ingress + "CLIENT=pairing-link\n", "CLIENT=ssh-machine\n",
+		// Only the link verb may have external-system impact, and it needs a plan.
+		proxy + "PLAN_VERBS=\"up pair\"\nCLIENT=pairing-link\n", proxy + "PLAN_VERBS=\"up pair\"\nCLIENT=\"pairing-link up\"\n",
+		proxy + "CLIENT=\"pairing-link pair\"\n", proxy + "PLAN_VERBS=up\nCLIENT=\"pairing-link pair\"\n",
+		proxy + "CLIENT=\"pairing-link other\"\n", proxy + "CLIENT=\"pairing-link up down\"\n", "PLAN_VERBS=pair\nCLIENT=\"pairing-link pair\"\n",
 		"CLIENT=\"ssh-machine 0\"\n", "CLIENT=\"ssh-machine 65\"\n", "CLIENT=\"ssh-machine 032\"\n", "CLIENT=\"ssh-machine 32 {host}\"\n",
 	} {
 		if _, err := parse(records); err == nil {

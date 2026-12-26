@@ -73,6 +73,29 @@ func Probe(command *exec.Cmd) {
 	command.WaitDelay = 2 * time.Second
 }
 
+// RunDialog is Probe for a command that asks the operator through another program. It
+// may run as root and start that program again, so cancellation kills what it can in
+// the group until the command has ended.
+func RunDialog(command *exec.Cmd) error {
+	Probe(command)
+	kill, ended := command.Cancel, make(chan struct{})
+	defer close(ended)
+	command.Cancel = func() error {
+		go func() {
+			for {
+				select {
+				case <-ended:
+					return
+				case <-time.After(100 * time.Millisecond):
+					_ = kill()
+				}
+			}
+		}()
+		return kill()
+	}
+	return command.Run()
+}
+
 // Script is a running child that changes something, with all its descendants.
 type Script struct {
 	command *exec.Cmd

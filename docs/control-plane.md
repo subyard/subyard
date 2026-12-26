@@ -358,7 +358,8 @@ something:
 - A command that was cancelled before it got the owner lock, or while it waited for it, changes
   nothing.
 - `yard rpc --protected-input` finishes a write that has taken its value; until then a signal or the
-  end of the input drops it. Before it asks for the value, its process leaves the client's process
+  end of the input drops it. An operation that returns a link has no such point: closing the input cancels
+  it at any time. Before it asks for the value, its process leaves the client's process
   group and gives up its terminal, so Ctrl+C there does not reach the tools of that write, and a tool
   that would ask there, as for the passphrase of a signing key, fails instead of waiting.
 - Read-only probes are killed at once. Interactive resource sessions keep their own
@@ -418,7 +419,9 @@ The switched surface exposes `command.list`, `context.get`, `operation.route`, `
 public mutating core command whose handler family supports preparation. Interactive terminal and
 credential values keep their dedicated transport rather than treating human
 stdin/stdout as a typed result: a value from a file of the owner is an ordinary exact plan, and any
-other value uses `yard rpc --protected-input` (capability `operation-input-v1`). Its server-side plan is bounded and single-use; execution requires an
+other value uses `yard rpc --protected-input` (capability `operation-input-v1`), as does the credential of
+a profile setup, whose fields are plan arguments (`profile-setup-input-v1`). The same stream returns the pairing link
+of an app (`operation-output-v1`). Its server-side plan is bounded and single-use; execution requires an
 explicit `confirmed=true`. The `operation-exact-plan-v1` capability adds `exact:true` to
 `operation.plan`. Its response contains `schema`, the owner `plan`, its `digest` and `expiresAt`.
 An unavailable Incus backend during command preparation yields `plan_failed`. Invalid
@@ -515,7 +518,9 @@ pinned SSH keys and the age of their cached inventories without contacting them.
 revoking are exact plans of the `access` command. The guest can edit that file, so the owner keeps
 at most 256 KiB of it, parses it as untrusted input and computes the fingerprints itself. `host.check`
 (`host-check-v1`) returns the host preflight findings and the available root access, also before the
-first `init`. `yard.readiness`
+first `init`. `network.status` (`network-status-v1`) returns the isolation, links, ports, services
+and convergence that `yard network status` computes, through the same `CLI.networkStatus`, without
+addresses in its lists or firewall commands. `yard.readiness`
 (`yard-readiness-detail-v1`) returns the recorded findings of the session's yard and requests the
 background refresh when they are not current. A finding or refusal names its repair only through
 `rpcHandler.repair`, which applies the same form admission as `operation.plan`. `host.sync.status`
@@ -547,7 +552,26 @@ known. A stage that only then turns out to need root asks right before it: earli
 and repeating the command continues there. Root work that the table missed never waits for an answer
 nobody can give: without an operator terminal, `require_root` and `host_sudo` fail at once unless
 root needs no prompt, and the stage ends as the same typed refusal. At a terminal they name the work
-and ask there. `application.StartRoot` is the only rule for what a yard start does as root. A new root step in a stage script needs its entry in
+and ask there.
+
+A local RPC client can answer the prompt through its own
+[askpass program](../api/yard-rpc/v1/README.md#root-password-dialog). `internal/cli/root_session.go`
+owns this:
+
+- With `SUDO_ASKPASS` set, `yard rpc --stdio` starts itself again as the leader of a new session on a
+  private pseudo-terminal, with the same standard streams. `sudo` remembers an authorization for a
+  terminal's session, so one answer covers every script of the operation. The first process holds the
+  terminal and waits as for a nested engine. If it is killed, the terminal hangs up, and the server
+  cancels its work.
+- `SUBYARD_ROOT_TERMINAL` tells every process of the session, also the engine of a new release during
+  `update`, that nobody sees a prompt on that terminal. `prepareSudoPrivileges` then asks with
+  `sudo -A -v`, and `root_never_prompts` keeps scripts at `sudo -n`. Anything else that writes a prompt
+  there gets the end of input.
+- After the answer, a check through a shell proves that scripts have the authorization. It is refreshed
+  every two minutes. If root needed a prompt while an operation executed, it is withdrawn when the last
+  operation ends, whoever obtained it. No root step may run after a further `setsid`: it would leave the authorized session.
+
+`application.StartRoot` is the only rule for what a yard start does as root. A new root step in a stage script needs its entry in
 `StageRoot`; a profile's owner hook declares `owner_service_root`.
 
 `yard-bootstrap-v1` allows an exact `init --profile <preset>` plan to specify `targetYard` on an
@@ -1893,8 +1917,7 @@ after `init`, `start`, `update` and `migrate` (update and migrate refresh every 
 and from an RPC session after failures and executed operations, at most once a minute and
 once at the session's end. A yard's snapshot holds its own RPC and setup records, RPC records
 without a yard (owner-services sessions, and records logged before yards were recorded), every
-update attempt and every service history event, whose live work shows only this yard's items and
-counts the others: method and error code from the RPC vocabulary
+update attempt and every service history event: method and error code from the RPC vocabulary
 (otherwise `unknown`), phases, statuses, codes, release versions, refusal codes and names,
 with consecutive identical RPC failures collapsed into a count. It never holds error text,
 request or operation IDs, values or paths. Each section keeps the newest 10 entries and
@@ -2357,11 +2380,10 @@ The current release cannot delegate this repair; it refuses the unfinished below
 installation with `source-anchor-required` and prints the pinned v0.18.6 installer command. These two recoveries require their historical registries, which differ
 from v0.28.x and the current release.
 
-Destructive activation owners can implement `V2ActivationPreflighter`. After consent, the transition
-runs these checks under its update lock before opening a journal and again on interrupted resume;
-independent refusals use `domain.CollectRefusals`. Service recreation uses this boundary to prepare
-the NetworkManager guard binding and verify guard and route safety before removing its runtime.
-Preparation preserves the runtime and is repeatable after interruption.
+An activation owner can implement `V2ActivationPreflighter`. After consent, the transition runs these
+checks under its update lock before opening a journal and again on interrupted resume; independent
+refusals use `domain.CollectRefusals`. Profile runtime activation uses this boundary to authorize
+root work. Preparation preserves the runtime and is repeatable after interruption.
 
 Registry v2 contains only compiled, typed one-time capabilities. Activation reconcilers separately
 refresh materialized config, an already-active test-VM broker and an installed host power runtime;
@@ -2955,7 +2977,7 @@ CONTEXT_ENV="SAMPLE_RUN_CONTEXT"   # optional inherited nonsecret metadata for r
 READINESS=v1                      # optional silent readiness verb for detailed status
 PLAN_VERBS="up sync down"         # optional verbs with a v2 plan, or none
 YARD_KINDS=container              # optional yard kinds the resource runs in
-CLIENT="ssh-machine 32"           # optional client on another computer, or pairing-link
+CLIENT="ssh-machine 32"           # optional client on another computer, or "pairing-link VERB"
 ```
 
 `ACTION` is repeatable and is the source of the public verb list. Its assessment and recovery classes
@@ -3016,13 +3038,18 @@ settings are valid.
 `PLAN_VERBS` lists the verbs whose handler prepares a v2 plan. Only they run as an exact plan, in the
 terminal, over Yard RPC and for a remote yard; the owner of a remote yard runs every other verb as its
 own command. A listed verb must be declared and may only write, so a `bounded-write` verb becomes
-plannable here; read, session and `external-change` actions are refused. Without the record the verbs
+plannable here; read, session and `external-change` actions are refused. The one exception is the link verb
+that `CLIENT` names: it may be an `external-change`. Without the record the verbs
 that only mutate or destroy without external-system impact count as planned; a handler that still
 returns v1 for them must declare `PLAN_VERBS=none`. An owner IPv4 ingress must list its bring-up and
 shutdown. `YARD_KINDS` lists `container`, `vm` or both; without it the resource runs in every kind.
 `CLIENT` says how an application on another computer connects, as data without a command or template:
 `ssh-machine LIMIT` adds the yard as a named SSH machine with at most `LIMIT` (1 to 64) characters, and
-`pairing-link` opens a link that the resource's own pairing prints and requires a private `PROXY`.
+`pairing-link [VERB]` opens a link that the resource's own pairing prints and requires a private `PROXY`.
+`VERB` is the listed verb that issues the link. An ordinary RPC session refuses it and a remote yard's
+owner runs it as its own command; only `yard rpc --protected-input` (capability `operation-output-v1`) returns
+its link, and only for a Tailscale address. The handler then writes the link as one line to the
+descriptor in `SUBYARD_RESOURCE_OUTPUT_FD`, and otherwise as the last line of standard output.
 
 `READINESS=v1` declares a silent `readiness` verb that reports what the operator should repair in
 a working resource. Detailed status and the [yard state](#yard-state-snapshots) refresh run it, with the environment of `is-up`, after `is-up` answers
@@ -3479,6 +3506,8 @@ Unknown fields, unsupported versions, unsafe relative paths and duplicate consum
 - `setup` declares nonsecret fields, prompts, config filename and an owned credential consumer.
   Interactive init and scoped profile enable/setup prepare these inputs before their single confirmation. They check
   descriptor/config/source drift before applying; automation never answers profile prompts.
+  A profile with `owner_service` publishes the fields in `profile.list`, and an RPC client can set it
+  up over the protected-input stream without any code of the profile.
   `sync_fields` includes declared fields with the key in the encrypted consumer; local key override
   paths remain excluded. Existing protected settings and key-only entries can migrate under normal
   init consent; synchronized settings restore without interactive input. Validation is generic;
@@ -3863,52 +3892,42 @@ owned descendants. Explicit owner namespaces preserve unrecorded content in cust
 ### Owner infrastructure services
 
 A shipped profile can declare `infrastructure_service` with a unique `id`, `default_yard`,
-`required_settings`, relative `route_root`, optional executable `binding_handler` and optional
-executable `live_work_handler`. This is a runtime
-role; ordinary prepared init, power and teardown remain its lifecycle owners. Core never identifies
-services from a container or profile name. The test-vms profile owns its broker and allocation semantics.
+`required_settings`, relative `route_root` and optional executable `binding_handler`. This is a
+runtime role; ordinary prepared init, power and teardown remain its lifecycle owners. Core never
+identifies services from a container or profile name. The test-vms profile owns its broker and
+allocation semantics.
 
 The optional `registration_activation` binds the service to its declared native stage owner.
-A forward transition, including a same-release gate, recreates a registered runtime whose engine
-changed, as its stage owner reports, instead of updating it in place; settings and other drift
-with an unchanged engine are repaired in place by the native owner. After proving the exact registration (owner, yard,
-project, instance, UUID and ownership) it interrupts the runtime's open SSH sessions with the
-approved migration stop, runs ordinary `yard -Y YARD teardown --yes`, then
-`yard service install ID --yard YARD [--pool POOL] --yes`. The plan names the interrupted sessions,
-the deleted instance, Incus project and `/srv` volume with their VMs, leases and base images.
-The shared bridge, storage pool, guard binding, power reconciler and yard settings are preserved,
-including for the last managed yard; the power owner updates its retained unit. The registration
-is recreated with the new runtime UUID. A running runtime and a stopped one
-whose desired power is `running` are recreated when their engine changed; a runtime stopped by
-the operator is left untouched. An unproven, foreign, remote or multiply registered runtime keeps its previous engine
-with a warning naming `yard service remove`, then `yard service install`; later gates keep that
-refusal. Failed Incus or registry reads block the stage with a retry. Matching settings without a
-runtime, including after a failed install, warn on every readiness check with
-`yard service install ID --yard YARD [--pool POOL]`, also when an interrupted teardown left a
-registration. An unfinished init warns the same way. Such a
-runtime keeps its declared state in the plan, so a retried update resumes an interrupted
-transition and finishes with that warning. Rollback to an older release
-updates the runtime in place through that release's own activation.
+Every transition, including a same-release gate and a rollback, updates a runtime whose engine
+changed, as its stage owner reports, in place through that native owner. An update never removes a
+runtime. Before a change of the engine revision it proves the exact registration (owner, yard,
+project, instance, UUID and ownership); another executable of the same revision, settings and other
+drift need no proof. For test-vms the revision is a digest of the broker's own sources, which
+`dev/build-engine.sh` embeds, and `provision.sh`. The plan states that the runtime, its leases, VMs,
+SSH sessions and settings stay. A running runtime and a stopped one whose desired power is `running`
+are updated; a runtime stopped by the operator is left untouched. An unproven, foreign, remote or
+multiply registered runtime keeps its previous engine with a warning naming `yard service remove`,
+then `yard service install`; later gates keep that refusal. Failed Incus or registry reads block the
+stage with a retry. Matching settings without a runtime, including after a failed install, warn on
+every readiness check with `yard service install ID --yard YARD [--pool POOL]`, also when an
+interrupted teardown left a registration. An unfinished init warns the same way. Such a runtime keeps
+its declared state in the plan, so a retried update finishes with that warning.
 
-A recreation reads the runtime's live work through the optional `live_work_handler`, run as
-`--project NAME --instance NAME` with a 10-second bound. It emits bounded JSON
-`{schema_version:1,items:[{kind,id,state,yard?}]}` with at most 64 token items; `yard` attributes an
-item to a yard. A stopped runtime has none. A failed run or invalid output counts as one unreadable
-item, never as idle. The plan states that live work found at the stop is asked about; the work
-itself is read only then and never enters the plan, so it cannot make the plan stale. Immediately
-before the approved stop the stage reads the live work and, when there is any, asks a separate
-question with default no; `--yes` answers it yes. The controller passes its `--yes` and its operator
-terminal to the engine with the grant. No, EOF or a non-terminal keep the runtime with the refusal
-warning and its commands; the rest of the update continues, and later checks of the same update
-operation keep that refusal. The next update asks again. An update driven by a 0.34.0 controller sends no `--yes` signal: the engine asks when the
-operator input is a terminal, even after `--yes`, and otherwise answers yes, because that
-controller confirms a non-interactive update only with `--yes`. The test-vms
-handler reports provisioning, held and draining leases with their yard and the count of established
-SSH connections to the guest.
+A stage owner that fails before it replaced anything returns `ports.StageNotStartedError` with a
+stable code. The runtime then keeps its previous engine, the update finishes ready with a warning
+that names the failure, and the next `yard update` repeats the step. Any later failure fails the
+stage; the owner records its revision last, so a repeat converges.
 
-Each recreation appends an event to the private `$SUBYARD_HOME/logs/services` history (newest 30):
-service, yard, reason `release-update`, target release, status `success`, `failure` with the failed
-step's code, or `declined`, and the live work read at the stop that it interrupted or kept.
+A change of a stored format brings its own forward migration, as `lease.go` does. No update deletes a
+runtime to change a format.
+
+Held leases, their VMs and open SSH sessions continue through an update, so nothing is asked about
+them.
+
+A runtime that an update kept appends an event to the private `$SUBYARD_HOME/logs/service-updates`
+history (newest 30): service, yard, target release and the code of the failed step. Releases up to
+0.42 keep a history of another form in `logs/services`. No release reads the other's, and a full
+uninstall removes both.
 
 Without a registration the native owner updates the runtime in place, and registration attaches
 metadata after that owner reconciles. Its conditional plan line names the service

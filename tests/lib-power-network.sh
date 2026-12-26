@@ -349,6 +349,12 @@ case "$POWER_ERROR" in *"operator terminal"*) ;; *) fail "no-terminal sudo refus
 grep -Fxq -- '-v' "$MOCK_SUDO_LOG" && fail "no-terminal sudo attempted a password prompt"
 [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" != 1 ] || fail "no-terminal refusal recorded preauthorization"
 
+# Nobody sees a prompt on the private terminal of an RPC session, where it would hang.
+reset_case
+if SUBYARD_ROOT_TERMINAL=/dev/pts/0 power_nm_prepare_reader; then fail "an RPC session without authorization was accepted"; fi
+case "$POWER_ERROR" in *"in your client"*) ;; *) fail "the RPC session refusal names no way for its client: $POWER_ERROR" ;; esac
+grep -Fxq -- '-v' "$MOCK_SUDO_LOG" && fail "an RPC session attempted a password prompt"
+
 # On a real terminal only the foreground process group may ask for a password.
 for group in foreground background; do
   output="$(POWER_LIB="$ROOT/scripts/lib-power.sh" python3 - "$group" <<'PY'
@@ -689,20 +695,6 @@ fi
 grep -Fq 'NetworkManager is active but its binary is unavailable at a known path' "$tmp/guard.out" \
   || fail "unknown binary refusal: $(cat "$tmp/guard.out")"
 [ ! -e "$guard_conf" ] && [ ! -e "$POWER_NM_GUARD_STATE" ] || fail "unknown binary changed the guard"
-
-# A recreation preflight binds a missing record before refusing to start.
-# It leaves the running yard and NetworkManager untouched; one reboot loads it.
-guard_case
-nm_guard_write_file "$guard_conf" "$(render $'incusbr0\nnestedbr0')"
-before_hash="$(hash_of "$guard_conf")"
-nm_unmanaged_guard_prepare_recreation >"$tmp/recreation.out" 2>&1 \
-  || fail "recreation guard preparation failed: $(cat "$tmp/recreation.out")"
-[ "$(state_of)" = unread-init ] && [ "$(hash_of "$guard_conf")" = "$before_hash" ] \
-  || fail 'recreation did not bind the unchanged guard as unread'
-[ ! -s "$MOCK_INCUS_LOG" ] || fail 'recreation preparation touched yard power'
-no_reload recreation
-reboot_host
-[ "$(state_of)" = loaded ] || fail 'one reboot did not load the recreation guard'
 
 # A failed conf.d copy must never validate or publish a partial proposal. Independent reads remain.
 guard_case

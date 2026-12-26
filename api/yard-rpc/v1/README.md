@@ -43,8 +43,11 @@ bytes with the outcome message and release state, the next step and every cause
 with its resource and retry.
 A refusal with source `host` means that a step needs root on the owner host and did
 not get it: `root-authorization-unavailable` (this session cannot ask),
-`root-authorization-failed` (asked and not granted) or
-`root-authorization-not-session-wide` (granted, but not for the commands that use it).
+`root-authorization-failed` (asked and not granted: a wrong password, a cancelled dialog
+or an account without the right, which `sudo` does not tell apart),
+`root-authorization-timed-out` (nobody answered the dialog) or
+`root-authorization-not-session-wide` (granted, but not for the commands that use it, as
+with the policy `timestamp_timeout=0`).
 Steps completed before it stay done; plan the same command again to continue.
 The refusal `incus-access-new-login` (source `host`) means that this account is a
 member of the Incus group but its login is older than the membership. A client of a
@@ -162,6 +165,7 @@ engine compatibility surface, not a client fallback.
 | `host.list` | `{}` | `host-list.schema.json`, capability `host-list-v1` |
 | `access.list` | `{}` | `access-list.schema.json`, capability `yard-access-v1` |
 | `host.check` | `{}` | `host-check.schema.json`, capability `host-check-v1` |
+| `network.status` | `{}` | `network-status.schema.json`, capability `network-status-v1` |
 | `host.sync.status` | `{}` | `host-sync-status.schema.json`, capability `host-sync-status-v1` |
 | `resource.list` | `{}` | `resource-list.schema.json`, capability `resource-list-v1` |
 | `host.sync.history` | `range`, optional `offset`, `limit`, `refresh` | `host-sync-history.schema.json`, capability `host-sync-history-v1` |
@@ -245,11 +249,44 @@ state seen while planning.
 - `steps` lists the ids of the plan steps that may use root.
 - `authorization` says how this owner session would get root: `ready` (nothing to
   ask), `prompt` or `unavailable`, with the `reason` `no-helper` (nobody to ask in this
-  session) or `no-sudo`. It is absent when `root` is `none`.
+  session), `unsafe-helper` (the named askpass program is refused) or `no-sudo`. It is
+  absent when `root` is `none`.
 
 `none` is not a promise. A step that unexpectedly needs root asks right before it, and
 without an authorization the operation fails there with a `host` refusal. A plan without
 `privilege` says nothing about root.
+
+### Root password dialog
+
+A client that runs on the owner's own computer can let the user type the `sudo` password
+into its dialog. An SSH session (`SSH_CONNECTION` is set) never opens one. The client
+starts `yard rpc --stdio` with the variable of `sudo` itself: `SUDO_ASKPASS=/absolute/path`,
+a program that shows the dialog and prints the password.
+The program must be an executable regular file, or a link to one, that belongs to this
+account or root and that group and others cannot write. Choose one below directories that
+no other account can change: Subyard does not check them. Without the variable the session
+never asks.
+
+- The password goes from the program to `sudo`. Subyard does not read it: it is in no frame,
+  argument, variable or log. The program gets the session's environment with `LC_ALL=C`.
+- The program runs only during `operation.execute` of a confirmed plan, normally once per
+  operation; `sudo` runs it up to three times for a wrong password. After a refusal the
+  operation does not ask again. Use a native dialog.
+- An unanswered dialog is closed after two minutes, at the request's deadline or when the
+  operation is cancelled: the program and its children get SIGKILL.
+- The authorization is valid only inside this session and is withdrawn when the operation
+  ends, also after a failure. Root that needs no prompt when the operation starts is neither
+  extended nor withdrawn. With a host policy that keeps one authorization for the whole
+  account (`timestamp_type=global`), every process of the account can use it while the
+  operation runs; one that the user gets elsewhere meanwhile can end with the operation, and
+  one that lapses during the operation and is renewed by its migration process can stay until
+  the policy's timeout.
+  Operations that overlap in one session share it until the last of them ends; every
+  session asks for itself.
+- Closing the streams is still a half-close: an accepted operation goes on, and so does its
+  dialog. Cancel the operation or send the process SIGTERM to stop it. If only the inner
+  engine process is killed, a dialog stays open until it is answered; its authorization is
+  then unusable.
 
 `yard-bootstrap-v1` additionally permits `operation.plan` to specify `targetYard`
 only for exact `init` with `--profile` and a safe non-default yard name. Send it
@@ -302,7 +339,7 @@ operation. Otherwise the value never enters a session: with capability
 owner's pinned SSH connection, without a terminal. One process carries one operation
 on one stream, in this order and without negotiation:
 
-1. The client sends the `operation.plan` request with `command:"keys"`, `arguments`,
+1. The client sends the `operation.plan` request with `command`, `arguments`,
    `exact:true` and `stepSchema:1`. The response is the exact plan with
    `input.maxBytes`. Its consequences name the classification and every host that can
    read the value.
@@ -323,6 +360,28 @@ sent, `plan_stale`, any other error or a lost connection means unknown: show the
 credentials and ask again; never report success and never resend by itself. A new
 stream is a new operation: `keys add` with the same label stores a second credential, so
 the client reads the current state first.
+
+With capability `profile-setup-input-v1` the stream also connects a profile whose
+`profile.list` entry has `setup`: `profile setup ID`, with one `--field NAME=VALUE` for
+every entry of `setup.fields`, and the profile's credential as the value. `title`, `instructions`
+and each field's `label` and `kind` (`numeric-string` or `positive-integer`) are for the
+client's form. `invalid_params` after the bytes means that the credential was refused and
+nothing was stored. When the result is unknown, plan `profile setup ID` without fields in an
+ordinary session: a plan without changes means connected. A connection that exists already is
+refused with its command, usually `keys rotate`, which keeps the fields. Setup does not
+select the profile; `profile enable ID` is an ordinary plan.
+
+With capability `operation-output-v1` the stream also returns a link: plan the `client.verb`
+of a `pairing-link` client from `resource.list`, with its `command`. The response has
+`output.maxBytes` instead of `input.maxBytes`, `operation.execute` has no `inputBytes`, and after
+the operation succeeded the owner sends the event `output.ready` with `outputBytes`, exactly that
+many raw bytes, and the final response. The link gives access: use it only after a successful final
+response, hand it to the application once and never store or log it. Planning is refused when the
+endpoint is not a `tailscale` one or is not assigned; the refusal names the setting. Closing
+the input cancels the operation at any time. After `operation.execute`, `plan_binding_invalid`,
+`invalid_params`, `invalid_request` and `confirmation_required` mean that nothing was changed; any
+other error or a lost connection means unknown: the app may have restarted and no link counts as
+delivered. Read `resource.list`, then plan again for a new link.
 
 The stream admits no other form, and a session refuses these with
 `interactive_or_payload_command`. An error never repeats the value
@@ -389,7 +448,8 @@ from it), `add` or `remove`. The last entry decides, the earlier ones are overri
 `ENVIRONMENT_PROFILES_REMOVE` drops the profile. For settings with `merge:union`,
 `settings.list` reports as `value` the names that all effective levels contribute.
 `hasYardPreset` reports a protected regular non-symlink shipped `yard.env`;
-it exposes no preset content or path. The native loader validates the selected
+it exposes no preset content or path. `setup` is present when a client can
+[connect the profile](#protected-input). The native loader validates the selected
 preset when planning a named yard. Dedicated and
 exclusive roles control eligibility. Convergence uses only the existing
 `profile-check` contract for selected eligible hooks in an already running yard.
@@ -497,7 +557,8 @@ accept it. Prepare its connection with `session.prepare` kind `ssh`, and add the
 only while `state` is `up`. A client must not assume that a machine is missing because its
 name is absent: the user can have added it under another name. `pairing-link` means that the
 application connects with a link from the resource's own pairing. `resource.list` returns
-only the endpoint; the link itself is not available over RPC yet. `endpoint` is the assigned `host`, a name or an IPv4
+only the endpoint; `verb`, when present, issues the link over [protected input](#protected-input)
+and is never in `plannable`. `endpoint` is the assigned `host`, a name or an IPv4
 address, and `port`. `route` says who reaches it: `loopback` only the owner host,
 `tailscale` the owner's tailnet. The owner reads both from its settings and does not
 resolve a name; the resource's bring-up refuses a `tailscale` host that is not the
@@ -534,8 +595,28 @@ resolves it), `warn` or `fail`. The key is the contract; a client may word the f
 itself. `tools.packages` appears only when the host lacks packages that `init`
 installs besides Incus. The yard storage is reported for the session's yard, without its path; the
 yard's SSH port is not checked. `root` says whether this session can run root steps:
-`ready`, or `unavailable` with the reason `no-sudo` or `no-helper` (`sudo` needs a
-password that the session cannot ask for).
+`ready`, `prompt` or `unavailable` with a reason, as `authorization` of
+[a plan's `privilege`](#exact-operations).
+
+`network.status` is the network policy of the host as `yard network status` reads it. It
+covers all local yards and changes nothing. `isolation` has the `desired` mode
+and the `applied` one. `convergence` is `converged`, `drifted` or `unknown`. `drifted` means that a
+difference was found. `unknown` means that none was found, but some yards could not be read
+or the host could not be compared with the policy: do not suggest a reconcile then. `unread` names the
+yards that could not be read with the `reason`; a yard with two reasons appears twice.
+
+`links` connect two yards in both directions. `ports` let yard `from` reach one port of yard `to`.
+`services` are the exceptions from isolation: yard `from` may also reach this port of the host's bridge address
+(`destination` `gateway`) or of a network beyond the host (`lan`); the answer does not name the address,
+so two entries can look alike. An entry with a `profile` is declared by that environment profile and
+follows it. These lists have no effect while isolation is off, and may name an unread yard by its
+stable ID. `diagnostic` explains to people a drift, a comparison that failed, or a finding that
+needs no repair.
+
+Each list has at most 1024 entries
+and each text 8192 bytes; a larger answer is refused with `query_too_large`. When
+Incus does not answer, the error is `incus_disconnected`; another failed read of the policy
+or of the list of yards is `operation_failed`.
 
 `host.sync.status` is always offline and never fetches, repairs permissions or
 creates missing configuration roots. It projects native source registration,

@@ -29,7 +29,7 @@ import (
 
 type teardownExecution struct {
 	uninstall.RecoveryPlan
-	full, holdShared, keepData, resetConfig, completedReset bool
+	full, keepData, resetConfig, completedReset bool
 	// bound is whether the saved network policy bound a reset yard before
 	// its teardown, which then keeps the shared bridge.
 	bound                                      bool
@@ -382,10 +382,7 @@ func (cli *CLI) observeTeardownYard(ctx context.Context, loaded config.Loaded, e
 		for _, instance := range others {
 			managedNeighbor = managedNeighbor || instance.Project != loaded.Context.IncusProject && instance.Config["user.subyard.managed"] == "true"
 		}
-		// Release recreation immediately reinstalls the yard. Its power owner
-		// updates the shared unit; teardown must not validate/remove an older
-		// release's unit against the candidate template.
-		if !managedNeighbor && !cli.releaseTransitionChild {
+		if !managedNeighbor {
 			owners = append(owners, "power")
 		}
 		installation := uninstall.Installation{DataHome: loaded.Context.Paths.DataHome, ConfigHome: loaded.Context.Paths.ConfigHome, RuntimeRoot: firstNonempty(loaded.Environment["YARD_RUNTIME_ROOT"], filepath.Join(loaded.Context.Paths.DataHome, "runtime")), OperatorUID: uint32(os.Getuid())}
@@ -562,9 +559,6 @@ func (cli *CLI) executeTeardown(ctx context.Context, orchestrator *application.O
 // re-enters public execution or acquires a second network/owner lock.
 func (cli *CLI) executeTeardownYards(ctx context.Context, orchestrator *application.Orchestrator, current config.Loaded, plan domain.OperationPlan, execution *teardownExecution, diagnostics io.Writer, before, after func() error, leaf func(string, map[string]string) error) (domain.AdapterResult, error) {
 	result := domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID, Status: "ok"}
-	// A release child immediately reinstalls this service. Retain the bridge and
-	// its bound guard so recreation does not manufacture another reboot.
-	execution.holdShared = execution.full || cli.releaseTransitionChild
 	if execution.full && (len(execution.Yards) > 0 || len(execution.Shared) > 0) && cli.options.AdapterRunner == nil {
 		values := structuredCommandContext(current)
 		values["SUBYARD_DISPATCHER_PATH"] = cli.options.DispatcherPath
@@ -718,11 +712,9 @@ func (cli *CLI) applyTeardownYard(
 	if !execution.full && reconcileruntime.HasOtherRegisteredLocalYard(loaded.Context.YardName, yards) {
 		contextValues["SUBYARD_TEARDOWN_KEEP_SHARED"] = "1"
 	}
-	if execution.holdShared {
-		contextValues["SUBYARD_TEARDOWN_KEEP_SHARED"] = "1"
-	}
 	contextValues["SUBYARD_TEARDOWN_FULL"] = "0"
 	if execution.full {
+		contextValues["SUBYARD_TEARDOWN_KEEP_SHARED"] = "1"
 		contextValues["SUBYARD_TEARDOWN_FULL"] = "1"
 	}
 	request := domain.AdapterRequest{

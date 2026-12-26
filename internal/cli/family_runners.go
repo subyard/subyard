@@ -41,7 +41,7 @@ func (cli *CLI) runFamily(inv *invocation, loaded config.Loaded, projectRun *pro
 		fmt.Fprintln(cli.options.Stdout, "--scope host or shared records it at that level instead; both reach only the yard default. --git saves it in the registered settings repository, so that shared additions and removals reach your other machines. The profile's service changes only in this yard.")
 		fmt.Fprintln(cli.options.Stdout, "List shows which settings level selects or removes each profile, and what it overrides.")
 		fmt.Fprintln(cli.options.Stdout, "Enable offers missing setup interactively. Setup prepares the owner connection separately, even while the yard is stopped.")
-		fmt.Fprintln(cli.options.Stdout, "Run setup on the owner host. --yes and non-interactive commands require an existing protected connection.")
+		fmt.Fprintln(cli.options.Stdout, "Run setup on the owner host. --yes and non-interactive commands require an existing protected connection. Programs give the setup fields with --field NAME=VALUE over yard rpc --protected-input.")
 		fmt.Fprintln(cli.options.Stdout, "Disable preserves shared credentials. Status reports selection, connection and observed runtime; --json applies only to list and status.")
 		return 0, true
 	case command.FamilyConfig:

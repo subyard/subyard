@@ -471,6 +471,7 @@ type resourceApplyRunner struct {
 	exact         *resourceExecution
 	verify        *resourceExecution
 	skipHandler   bool
+	output        *protectedOutput // takes the link of a protected stream
 }
 
 type resourceSessionExitError struct{ code int }
@@ -567,6 +568,11 @@ func (runner *resourceApplyRunner) Run(
 		}
 		command.Stdout = runner.cli.options.Stdout
 		command.Stderr = runner.cli.options.Stderr
+		if runner.output != nil {
+			if err := runner.output.attach(command); err != nil {
+				return result, "", err
+			}
+		}
 		var runErr error
 		if runner.effect == domain.ActionSession {
 			runErr = runResourceSession(command, time.Minute)

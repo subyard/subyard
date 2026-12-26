@@ -61,8 +61,6 @@ type releaseConfiguration struct {
 	pending pendingYardDeferral
 	// uninitialized names the yards this process leaves to their own init.
 	uninitialized map[string]bool
-	// recreated names the yards whose service runtime this process recreated.
-	recreated map[string]bool
 }
 
 type releaseYardConfiguration struct {
@@ -332,30 +330,6 @@ func (source *releaseConfiguration) uninitializedLocked(ctx context.Context, cli
 	}
 	source.uninitialized[target.Name] = true
 	return true
-}
-
-// leaveRecreatedYardToInstall drops the installed view of a yard whose runtime
-// recreation removed. Its install, and every later load in this transition,
-// reads the yard's desired context like a yard left to its init.
-func (source *releaseConfiguration) leaveRecreatedYardToInstall(yard, home string) {
-	source.mutex.Lock()
-	defer source.mutex.Unlock()
-	delete(source.yards, home+"/"+yard)
-	if source.uninitialized == nil {
-		source.uninitialized = map[string]bool{}
-	}
-	source.uninitialized[yard] = true
-	if source.recreated == nil {
-		source.recreated = map[string]bool{}
-	}
-	source.recreated[yard] = true
-}
-
-// recreatedYard reports a yard whose service runtime this process recreated.
-func (source *releaseConfiguration) recreatedYard(yard string) bool {
-	source.mutex.Lock()
-	defer source.mutex.Unlock()
-	return source.recreated[yard]
 }
 
 // unobservedReleaseYard reports a yard whose activation context was never read

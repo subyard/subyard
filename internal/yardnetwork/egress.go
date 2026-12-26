@@ -377,13 +377,18 @@ func (s Service) EgressDrift(policy Policy, networks map[string]Network) error {
 	return target.drift(s.Egress, networks, true)
 }
 
+// ReadError is a check that could not read the host: it found no drift.
+type ReadError struct{ error }
+
+func (err ReadError) Unwrap() error { return err.error }
+
 // CheckEgress reports whether the applied host egress rules match the saved
 // policy. Without an isolated bridge it also reports foreign ports on bridge,
 // the caller's yard bridge, if any: a finding that refuses nothing.
 func (s Service) CheckEgress(ctx context.Context, bridge string) error {
 	stored, err := s.Host.ReadPolicy(ctx)
 	if err != nil && !errors.Is(err, ErrPolicyStoreAbsent) {
-		return err
+		return ReadError{err}
 	}
 	return s.CheckEgressOf(ctx, stored.Policy, bridge)
 }
@@ -398,7 +403,7 @@ func (s Service) CheckEgressOf(ctx context.Context, policy Policy, bridge string
 	if target.Bridge != "" || bridge != "" {
 		snapshot, err := s.Host.InspectNetwork(ctx, nil)
 		if err != nil {
-			return err
+			return ReadError{err}
 		}
 		networks = snapshot.Networks
 	}

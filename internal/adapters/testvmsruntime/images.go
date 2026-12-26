@@ -215,11 +215,6 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 	if grant.Environment.Name == EnvironmentAndroid && runtime.GOARCH != "amd64" {
 		return grant, errors.New("android-test requires x86_64")
 	}
-	pinned, err := rt.pinnedRecipeRuntime()
-	if err != nil {
-		return grant, err
-	}
-	rt = pinned
 	cfg, err := rt.Config.withImage(grant.Environment.Image)
 	if err != nil {
 		return grant, err
@@ -230,6 +225,11 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 	ctx, cancel := context.WithTimeout(ctx, ProvisioningTTL-provisioningSafetyMargin)
 	defer cancel()
 	err = imageBuildLock(ctx, rt.imageRegistryPath()+".lock", func() error {
+		pinned, err := rt.pinnedRecipeRuntime()
+		if err != nil {
+			return err
+		}
+		rt = pinned
 		registry, err := rt.imageRegistry()
 		if err != nil {
 			return err
@@ -906,7 +906,7 @@ func (rt *Runtime) admitBuild(ctx context.Context, store LeaseStore, pending Lea
 		memoryScope := memory.scope
 		storageBefore, err := rt.storageCapacity(ctx)
 		if err != nil {
-			return &CapacityError{Resource: "disk", Reason: "builder storage telemetry unavailable"}
+			return diskTelemetryError("builder storage telemetry unavailable", err)
 		}
 		memoryBefore := memory
 		overhead := budgetBytes(rt.Config.VMOverhead, config.DefaultTestVMOverhead)
@@ -953,7 +953,7 @@ func (rt *Runtime) admitBuild(ctx context.Context, store LeaseStore, pending Lea
 		}
 		storage, err := rt.storageCapacity(ctx)
 		if err != nil {
-			return &CapacityError{Resource: "disk", Reason: "builder storage telemetry unavailable"}
+			return diskTelemetryError("builder storage telemetry unavailable", err)
 		}
 		if memoryBefore.Available < memory.Available {
 			memory = memoryBefore
@@ -1272,8 +1272,9 @@ func (rt *Runtime) deleteImageAndVerify(ctx context.Context, fingerprint string)
 	return nil
 }
 
-// Resolve a versioned recipe symlink once per build request. A concurrent setup
-// may switch the public link but cannot change the recipe this request hashes.
+// Resolve a versioned recipe symlink once per build request, under the image
+// build lock. A concurrent setup may switch the public link but cannot change
+// the recipe this request hashes, and pruneRecipes cannot remove it.
 func (rt *Runtime) pinnedRecipeRuntime() (*Runtime, error) {
 	if rt.Config.RecipeRoot == "" {
 		return nil, errors.New("prepared environment recipes are not installed")
@@ -1322,7 +1323,7 @@ func (rt *Runtime) ReapImages(ctx context.Context, store LeaseStore) error {
 			return rt.deferBuilderCleanup(&registry, err)
 		}
 	}
-	return rt.pruneImages(ctx, store, &registry, false)
+	return errors.Join(rt.pruneImages(ctx, store, &registry, false), rt.pruneRecipes())
 }
 
 // builderRuntime projects the persisted staging identity, never the slot's VMs.

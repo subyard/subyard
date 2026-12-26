@@ -326,6 +326,14 @@
       ],
       "deprecated": null
     },
+    "network-status-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
     "host-check-v1": {
       "since": 7,
       "stability": "stable",
@@ -344,6 +352,22 @@
       "deprecated": null
     },
     "config-set-pull-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "operation-output-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "profile-setup-input-v1": {
       "since": 7,
       "stability": "stable",
       "sessions": [
@@ -451,6 +475,9 @@
     },
     "host.sync.history": {
       "capability": "host-sync-history-v1"
+    },
+    "network.status": {
+      "capability": "network-status-v1"
     },
     "host.check": {
       "capability": "host-check-v1"
@@ -720,6 +747,9 @@
       "since": 3
     },
     "input.ready": {
+      "since": 7
+    },
+    "output.ready": {
       "since": 7
     }
   }

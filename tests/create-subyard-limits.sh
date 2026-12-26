@@ -85,6 +85,11 @@ case "${1:-} ${2:-} ${3:-}" in
       security.nesting) printf 'true\n' ;;
       security.syscalls.intercept.bpf | security.syscalls.intercept.bpf.devices) ;;
       user.subyard.vm_cpu_weight) printf '%s\n' "${VM_CPU_WEIGHT:-}" ;;
+      user.subyard.managed) printf 'true\n' ;;
+      user.subyard.initialized) printf 'false\n' ;;
+      user.subyard.ever_initialized) printf '%s\n' "${MOCK_EVER_INITIALIZED-true}" ;;
+      volatile.last_state.power) printf '\n' ;;
+      volatile.uuid) printf '11111111-1111-1111-1111-111111111111\n' ;;
       raw.qemu.conf) cat "$MOCK_STATE_DIR/raw.qemu.conf" ;;
       raw.qemu*) ;;
       *) exit 90 ;;
@@ -129,6 +134,8 @@ case "${1:-} ${2:-} ${3:-}" in
       *'/virtio_balloon/'*) printf '000001\n' ;;
       *'systemd-tmpfiles --create'*) cat >/dev/null; exit "$MOCK_REPORTING_EXIT" ;;
       *'rule-missing-or-unsafe'*) printf 'ready\n' ;;
+      *'sh -s -- apply' | *'sh -s -- check') cat >/dev/null ;;
+      */usr/share/zoneinfo/*) ;;
       *'ip -4 -o address show'*) printf '2: eth0    inet 10.80.0.10/24 brd 10.80.0.255 scope global eth0\n' ;;
       *) exit 90 ;;
     esac ;;
@@ -215,6 +222,13 @@ for YARD_KIND in container vm; do
   else
     ! grep -q '^stop ' "$MOCK_INCUS_LOG" || fail 'container stopped to remove a route mount'
   fi
+
+  # Only an instance whose init never finished gets the first boot of a new yard. A copied yard
+  # has no recorded power state either.
+  ! grep -Fq 'sh -s -- apply' "$MOCK_INCUS_LOG" || fail "$YARD_KIND treated a finished yard as a new one"
+  : > "$MOCK_INCUS_LOG"
+  MOCK_EVER_INITIALIZED='' run_create
+  grep -Fq 'sh -s -- apply' "$MOCK_INCUS_LOG" || fail "$YARD_KIND left the first boot of a new yard unfinished"
 
   # Core attaches /dev/kvm only for nested VMs: a running container yard detaches an earlier
   # release's kvm device live and re-attaches the declared profile device with its own settings.

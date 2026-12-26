@@ -212,6 +212,60 @@
           },
           "hasYardPreset": {
             "type": "boolean"
+          },
+          "setup": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "maxLength": 8192
+              },
+              "instructions": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 8192
+                },
+                "maxItems": 64
+              },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "maxLength": 128
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 8192
+                    },
+                    "kind": {
+                      "type": "string",
+                      "maxLength": 128,
+                      "examples": [
+                        "numeric-string",
+                        "positive-integer"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "label",
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxItems": 64
+              }
+            },
+            "required": [
+              "title",
+              "instructions",
+              "fields"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [

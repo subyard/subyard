@@ -173,6 +173,9 @@ func TestBackendVerifyReportsDriftAndSafeDoctorReasons(t *testing.T) {
 						return []byte(args[1] + ",STOPPED"), nil, nil
 					}
 					return []byte(args[1] + ",RUNNING"), nil, nil
+				case strings.HasSuffix(call, "/e2e-recipes/manifest.sha256"):
+					manifest, err := recipeManifest(backend.RepositoryRoot, backend.Dispatcher, nil)
+					return manifest, nil, err
 				case strings.HasSuffix(call, "_test-vms-worker doctor"):
 					doctorCalls++
 					var runErr error

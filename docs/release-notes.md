@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Root password from a desktop client
+
+- A client on the same computer can now run operations that need root, such as the first `yard init`,
+  over Yard RPC without a terminal: it starts `yard rpc --stdio` with `SUDO_ASKPASS` set to its password
+  dialog. Subyard asks once per operation, never reads the password and withdraws the permission when the
+  operation ends. Clients without the variable and commands in a terminal work as before. See
+  [Root password dialog](../api/yard-rpc/v1/README.md#root-password-dialog).
+
 ### Ctrl+C stops all work
 
 - Ctrl+C, SIGTERM and a closed terminal now stop everything a `yard` command started, on the host and
@@ -18,6 +26,12 @@
   left: the command names them and what to run in the yard.
 - During the update from an older release, that release still drives the update: after Ctrl+C the
   prompt can return up to about 20 seconds before the work has ended, and other commands wait for it.
+
+### `yard init` after an interrupted init
+
+- `yard init` now continues when an earlier one was interrupted while it created the instance, before the
+  yard's first start. Before, it failed with `operation plan is stale`, or, if the yard had been removed
+  with `yard teardown` before, with `applied identity hint belongs to another native yard`.
 
 ### Installation without `jq`
 
@@ -44,6 +58,24 @@
     `yard update --version 0.28.1 && yard update --version 0.42.0 && yard update`
 - If an earlier update of such an installation is unfinished, the refusal prints how to finish it
   first.
+
+### Updates keep the test VMs
+
+- `yard update` no longer deletes and rebuilds the test-VM yard. It updates the broker in place: leases,
+  VMs, base images, open SSH sessions and settings stay. If the broker itself did not change, only its
+  executable is replaced. New leases use the new release at once; an old base image is deleted after
+  its last lease ends.
+- The update downloads the broker's packages first. If a package source does not answer, the broker
+  keeps working as it was, the update finishes with a warning that names the failure, and
+  `yard update` repeats the step.
+- An Incus upgrade inside the test-VM yard no longer ends held leases. The update tells you when it
+  waits for test VMs that are being created, at most 30 minutes, and refuses new leases meanwhile. If
+  they take longer, the test yard keeps working as it was and `yard update` repeats the step.
+- A test-VM request that is refused with `resource=disk` now also prints the reason, for example that
+  Incus in the test yard does not answer or is being updated.
+- `yard service install test-vms` after `yard service remove test-vms` no longer fails with "host
+  namespace ownership could not be verified" for a test yard created before 0.26.0. If yours already
+  fails, run `yard update`, then repeat `yard service install test-vms`.
 
 ### `yard start` without a password
 
@@ -138,6 +170,27 @@
 - `session.prepare` with kind `ssh` returns the yard's SSH endpoint and pinned host key without a project.
 - `operation.plan` accepts `sync` of Herdr and Orca.
 - `yard.readiness` reports an app that is not installed as `absent`.
+
+### Orca link from a desktop client
+
+- A desktop client can now request the Orca pairing link without a terminal. It receives the link once,
+  after the restart succeeded, and only when Orca uses a Tailscale address. The link enters no Yard
+  RPC message, log or record.
+- The plan of `yard orca pair` now says whether agents run inside the Orca service, which the restart
+  ends. In a terminal the link is still the last line.
+
+### GitHub setup from a desktop client
+
+- A desktop client can now connect a GitHub App without a terminal, on this computer or on a connected
+  host. The plan shows both identifiers and every host that can read the key; the key itself is sent
+  only after the confirmation and never enters Yard RPC. See
+  [Setup from a desktop client](github.md#setup-from-a-desktop-client). Terminal setup is unchanged.
+- `profile.list` describes the fields that such a setup needs. The host needs this release.
+
+### Yard RPC: network state
+
+- `network.status` returns whether yards are isolated, the links and ports between them, the host and
+  LAN services that stay open to them, whether the policy is applied, and the yards that could not be checked with the reason.
 
 ### Faster commands
 
