@@ -146,7 +146,7 @@ func setupRefusals(err error) ([]audit.SetupRefusal, bool) {
 	refusals := make([]audit.SetupRefusal, 0, len(data.Refusals))
 	for _, refusal := range data.Refusals {
 		if !slices.ContainsFunc(refusals, func(seen audit.SetupRefusal) bool {
-			return seen.Code == refusal.Code && slices.Equal(seen.Names, refusal.Names)
+			return seen.Source == refusal.Source && seen.Code == refusal.Code && slices.Equal(seen.Names, refusal.Names)
 		}) {
 			refusals = append(refusals, audit.SetupRefusal{Source: refusal.Source, Code: refusal.Code, Names: refusal.Names})
 		}
