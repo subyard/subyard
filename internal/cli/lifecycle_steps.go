@@ -293,6 +293,17 @@ func (execution *teardownExecution) steps(yard domain.Context) []domain.Operatio
 	return steps
 }
 
+// networkSteps is the removal of the yard from the saved network policy, the
+// only work left when an earlier teardown failed after the physical removal.
+// yard init --reset keeps that policy and so does not list it.
+func (execution *teardownExecution) networkSteps(yard domain.Context) []domain.OperationStep {
+	removal := execution.networkRemoval()
+	if removal == nil || !removal.Cleanup {
+		return nil
+	}
+	return []domain.OperationStep{{ID: "network-policy", Target: "yard/" + yard.YardName + "/network-policy", Observed: "present", Desired: "absent", Decision: domain.StepApply, Preconditions: []string{"saved network policy is unchanged"}, Verify: "yard absent from the saved network policy", Consequence: strings.Join(removal.Consequences, "; ")}}
+}
+
 func (cli *CLI) verifyTeardown(ctx context.Context, loaded config.Loaded, execution *teardownExecution) error {
 	if execution.completedReset {
 		return nil

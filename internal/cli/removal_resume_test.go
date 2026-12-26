@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,8 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/uninstall"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
+	"github.com/Subyard/Subyard/internal/yardnetwork/yardnetworktest"
 )
 
 // removalHost is a one-yard host with one boot service that the removal of the
@@ -147,5 +150,52 @@ func TestHardCleanupFinishesAfterAFailedRemoval(t *testing.T) {
 				t.Fatalf("removals=%d yard=%s, want refusal %q: %+v", host.teardowns, uuid, test.refusal, second)
 			}
 		})
+	}
+}
+
+// yard teardown of an isolated host's last yard finishes when it is repeated
+// after everything except the saved network policy was already removed.
+func TestTeardownFinishesWhenOnlyTheNetworkPolicyIsLeft(t *testing.T) {
+	fixture := newFixture(t)
+	incus := lifecycleIncus()
+	incus.Instances = nil
+	loaded, err := fixture.New(Options{Incus: incus, NetworkPolicy: allowTestNetworkPolicy()}).loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	yard := networkYard(loaded.Context)
+	foreign := yardnetwork.Network{Name: "foreign", Type: "bridge", Managed: true, Config: map[string]string{"ipv4.address": "10.90.0.1/24"}}
+	host := yardnetworktest.NewHost(yardnetwork.Snapshot{Firewall: "nftables",
+		Networks: map[string]yardnetwork.Network{"foreign": foreign, yard.Network: {Name: yard.Network, Type: "bridge", Managed: true, Config: map[string]string{"ipv4.address": "10.80.0.1/24"}}},
+		Yards: []yardnetwork.ObservedYard{{Yard: yard, ProjectFound: true, ProfileFound: true, InstanceFound: true, InstanceInfo: ports.InstanceInfo{Status: "Stopped"},
+			ProjectConfig: map[string]string{"restricted": "true"}, ProfileDevices: map[string]map[string]string{"eth0": {"type": "nic", "network": yard.Network}}}}})
+	service := yardnetworktest.Service(yardnetwork.IDKeyedHost{Host: host, IDs: func() (map[string]string, error) { return map[string]string{}, nil }})
+	isolation := true
+	change, err := service.Prepare(t.Context(), []yardnetwork.Yard{yard}, yardnetwork.Change{Isolation: &isolation})
+	if err == nil {
+		err = service.Apply(t.Context(), change)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	removals := 0
+	options := Options{NetworkPolicy: &service, Incus: projectIncus{isolatedYardIncus: &isolatedYardIncus{Incus: incus, host: host}},
+		ObserveCoreProducers: func(config.Loaded, uninstall.RecoveryPlan, []string, int) ([]uninstall.RecoveryService, error) {
+			return nil, nil
+		},
+		AdapterRunner: runnerFunc(func(request domain.AdapterRequest) error {
+			if request.Action != "apply" {
+				return nil
+			}
+			removals++
+			host.Snapshot.Yards[0] = yardnetwork.ObservedYard{Yard: yard}
+			return errors.New("interrupted")
+		})}
+	if first := fixture.Run(options, "teardown", "--yes"); first.Code != 1 || !strings.Contains(first.Stderr, "interrupted") || len(host.Stored.Policy.Bindings) != 1 {
+		t.Fatalf("bindings=%v: %+v", host.Stored.Policy.Bindings, first)
+	}
+	second := fixture.Run(options, "teardown", "--yes")
+	if second.Code != 0 || removals != 1 || len(host.Stored.Policy.Bindings) != 0 || !reflect.DeepEqual(host.Snapshot.Networks["foreign"], foreign) {
+		t.Fatalf("removals=%d bindings=%v networks=%v: %+v", removals, host.Stored.Policy.Bindings, host.Snapshot.Networks, second)
 	}
 }

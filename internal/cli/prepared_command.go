@@ -1149,7 +1149,7 @@ func (prepared *preparedCommand) prepareTeardown(ctx context.Context, _ *initBoo
 		if execution.full {
 			return execution.installationSteps(prepared.CLI)
 		}
-		return execution.steps(prepared.Loaded.Context)
+		return append(execution.steps(prepared.Loaded.Context), execution.networkSteps(prepared.Loaded.Context)...)
 	}
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
 		return prepared.CLI.executeTeardown(ctx, orchestrator, prepared.Loaded, prepared.Plan, execution, diagnostics)
