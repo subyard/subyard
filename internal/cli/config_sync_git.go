@@ -24,8 +24,12 @@ const maxConfigGitDiagnosticBytes = 4096
 const configGitStatusTimeout = 15 * time.Second
 const configGitCandidatePrefix = ".subyard-config-git-candidate-"
 
-var errConfigGitFetch = errors.New("fetch isolated Git candidate")
+var (
+	errConfigGitFetch = errors.New("fetch isolated Git candidate")
+	errConfigGitClone = errors.New("Git clone failed; configure Git authentication on this owner host")
+)
 
+// configGitRefusal is a refusal of the Git server. Failures of the local checkout stay plain.
 type configGitRefusal struct {
 	error
 	class string

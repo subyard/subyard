@@ -724,20 +724,6 @@
       "group": "release-gate"
     }
   },
-  "refusalCodes": {
-    "config-git-network": {
-      "since": 7
-    },
-    "config-git-auth": {
-      "since": 7
-    },
-    "config-git-key-locked": {
-      "since": 7
-    },
-    "config-git-host-key": {
-      "since": 7
-    }
-  },
   "events": {
     "snapshot.ready": {
       "since": 3

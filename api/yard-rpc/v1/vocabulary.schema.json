@@ -27,7 +27,6 @@
       }
     },
     "errorCodes": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/entry"}},
-    "refusalCodes": {"type": "object", "additionalProperties": {"$ref": "#/$defs/entry"}},
     "events": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/entry"}}
   },
   "$defs": {
