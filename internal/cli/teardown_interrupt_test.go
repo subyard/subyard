@@ -53,9 +53,7 @@ func newTeardownCase(t *testing.T, command ...string) (*teardownCase, config.Loa
 		t.Fatal(err)
 	}
 	base := lifecycleIncus()
-	// Another installation's instance keeps the shared bridge.
-	base.Instances = map[string]ports.InstanceInfo{"other/neighbor": {Name: "neighbor", Project: "other"}}
-	base.Reconcile.HostNetworkFound = true
+	base.Instances = nil // nothing but the saved network policy survives the removal
 	test := &teardownCase{fixture: fixture, host: host, service: &service, command: command,
 		incus: projectIncus{isolatedYardIncus: &isolatedYardIncus{Incus: base, host: host, volume: strings.Repeat("a", 64)}}}
 	test.effects = map[string]func() error{"apply": func() error {

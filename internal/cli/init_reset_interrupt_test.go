@@ -20,7 +20,7 @@ func TestInitResetFinishesAfterEveryInterruption(t *testing.T) {
 		},
 		Signature: func(_ *testing.T, test hardCleanupCase) any { return test.yardState() },
 		Completed: func(t *testing.T, test hardCleanupCase, o interrupt.Outcome) {
-			want := []string{"teardown yard", "teardown state"}
+			want := []string{"teardown producer", "teardown yard", "teardown state"}
 			for _, stage := range application.InitStages(domain.Context{}) {
 				want = append(want, "stage "+string(stage.ID))
 			}
@@ -29,7 +29,7 @@ func TestInitResetFinishesAfterEveryInterruption(t *testing.T) {
 			}
 		},
 		Interrupted: func(t *testing.T, test hardCleanupCase, p interrupt.Point, o interrupt.Outcome) {
-			if whole := test.yardState() == "original "+cleanupWitness+" registered=true"; o.Code != 1 || whole != (p.Name == "teardown yard" && p.Seam == "before") {
+			if whole := test.yardState() == "original "+cleanupWitness+" registered=true"; o.Code != 1 || whole != (p.Name == "teardown producer" || p.Name == "teardown yard" && p.Seam == "before") {
 				t.Fatalf("%s: %s: %+v", p, test.yardState(), o)
 			}
 		},

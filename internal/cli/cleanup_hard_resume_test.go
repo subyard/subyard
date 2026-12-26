@@ -32,6 +32,7 @@ type cleanupWorld struct {
 	ports.YardExecutor
 	in       *interrupt.Injector
 	stateDir string
+	producer string // host service unit that the teardown removes first
 
 	effects  []string
 	fail     string // interrupts once "before" or "after" the named effect
@@ -151,8 +152,16 @@ func (world *cleanupWorld) Execute(_ context.Context, _ domain.Context, request 
 	return result, err
 }
 
-// Teardown removes the yard before its registration, as scripts/teardown-physical.sh does.
+// Teardown removes in the order of scripts/teardown-physical.sh: the producer, the yard, its registration.
 func (world *cleanupWorld) Teardown(context.Context) error {
+	if err := world.effect("teardown producer", func() error {
+		if err := os.Remove(world.producer); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
 	if err := world.effect("teardown yard", func() error {
 		delete(world.Instances, "subyard/yard")
 		world.Reconcile, world.data, world.binds = ports.ReconcileState{}, "", false
@@ -205,14 +214,19 @@ func newHardCleanupCase(t *testing.T) hardCleanupCase {
 	platform := newInitPlatformFixture()
 	platform.converged[ports.ReconcileStageProject] = true
 	world := &cleanupWorld{Incus: &testkit.Incus{Instances: map[string]ports.InstanceInfo{}}, initPlatformFixture: platform,
-		in: &interrupt.Injector{}, data: cleanupWitness, binds: true}
+		in: &interrupt.Injector{}, data: cleanupWitness, binds: true, producer: fixture.Write("units/producer.service", "unit\n")}
 	world.create("original")
 	if err := world.Incus.SetInstancePower(t.Context(), "subyard", "yard", "start", false); err != nil {
 		t.Fatal(err)
 	}
 	options := Options{Incus: world, InitPlatform: world, ProjectData: world, NetworkPolicy: allowTestNetworkPolicy(),
 		ObserveCoreProducers: func(config.Loaded, uninstall.RecoveryPlan, []string, int) ([]uninstall.RecoveryService, error) {
-			return nil, nil
+			// The product reports a producer only while one of its files exists.
+			artifact, err := uninstall.CaptureArtifact(world.producer)
+			if err != nil || len(artifact.Entries) == 0 {
+				return nil, err
+			}
+			return []uninstall.RecoveryService{{Scope: "system", Units: []string{"producer.service"}, Artifacts: []ports.TeardownArtifact{artifact}}}, nil
 		}}
 	loaded, err := fixture.New(options).loadContext("default")
 	if err != nil {
@@ -325,7 +339,7 @@ func TestHardCleanupResumesAtEveryInterruption(t *testing.T) {
 			}
 		},
 		MinPoints: 75,
-		Require:   []string{"copy", "teardown yard", "teardown state", "guest restore", "binds", "hooks", "release"},
+		Require:   []string{"copy", "teardown producer", "teardown yard", "teardown state", "guest restore", "binds", "hooks", "release"},
 	})
 }
 
