@@ -188,6 +188,11 @@
   no confirmation. If the project list changes while `orca sync` runs, it can stop and ask you to run it
   again.
 
+### Herdr Core 0.1.23
+
+- `yard herdr up` now installs Herdr Core 0.1.23. In a yard with an older Core, `yard status` names
+  the repair: `yard herdr up` updates it and keeps its terminals.
+
 ### Yard RPC: apps of a yard and their clients
 
 - `resource.list` returns every app of the shipped profiles with its state, the verbs that can be
