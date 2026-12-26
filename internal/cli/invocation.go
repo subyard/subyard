@@ -11,6 +11,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/cleanup"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/application/readiness"
@@ -275,7 +276,7 @@ func (cli *CLI) admitStage(inv *invocation) (int, bool) {
 	}
 	if !readOnly && !request.Help && request.Shared {
 		home := firstNonempty(cli.env["SUBYARD_HOME"], filepath.Join(firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), ".subyard"))
-		pending, err := hardCleanupJournalPaths(home)
+		pending, err := cleanup.PendingJournals(home)
 		if err != nil || len(pending) > 0 {
 			cli.errorf("hard cleanup is pending; finish selected-yard recovery before changing shared owner configuration or runtime")
 			return 1, true
@@ -567,7 +568,7 @@ func (cli *CLI) resolveTarget(inv *invocation) (invocationTarget, int, bool) {
 		}
 	}
 	if err == nil && loaded.Context.AccessKind == domain.AccessLocal && !readOnly && family != command.FamilyCleanup && !request.Help {
-		if err := pendingHardCleanup(loaded.Context); err != nil {
+		if err := cleanup.CheckPending(loaded.Context); err != nil {
 			cli.errorf("%v", err)
 			return target, 1, true
 		}

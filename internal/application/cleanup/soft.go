@@ -1,4 +1,4 @@
-package cli
+package cleanup
 
 import (
 	"context"
@@ -11,36 +11,15 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
-	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 )
 
-func cleanupMode(arguments []string) (bool, error) {
-	soft, hard := false, false
-	for _, argument := range arguments {
-		switch argument {
-		case "--yes", "-y":
-		case "--soft":
-			soft = true
-		case "--hard":
-			hard = true
-		default:
-			return false, domain.UsageError{Cause: fmt.Errorf("unknown cleanup option %q", argument)}
-		}
-	}
-	if soft && hard {
-		return false, domain.UsageError{Cause: errors.New("choose either --soft or --hard")}
-	}
-	return hard, nil
-}
-
-func pendingHardCleanup(yard domain.Context) error {
-	if _, err := os.Lstat(hardCleanupPath(yard)); err == nil {
+func CheckPending(yard domain.Context) error {
+	if _, err := os.Lstat(JournalPath(yard)); err == nil {
 		return errors.New("project-preserving hard cleanup is pending for this yard; resume cleanup --hard")
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -48,10 +27,10 @@ func pendingHardCleanup(yard domain.Context) error {
 	return nil
 }
 
-func (cli *CLI) cleanupPaths(loaded config.Loaded) ([]string, error) {
+func (service *Service) declaredPaths(loaded config.Loaded) ([]string, error) {
 	var paths []string
 	for _, name := range strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"]) {
-		pkg, err := profile.ResolvePackage(cli.options.RepositoryRoot, name)
+		pkg, err := profile.ResolvePackage(service.Setup.RepositoryRoot, name)
 		if err != nil {
 			return nil, err
 		}
@@ -82,30 +61,23 @@ func (cli *CLI) cleanupPaths(loaded config.Loaded) ([]string, error) {
 	return merged, nil
 }
 
-func (prepared *preparedCommand) prepareCleanup(ctx context.Context, _ *setup.Draft) error {
-	hard, err := cleanupMode(prepared.Arguments)
+// PrepareSoft plans the removal of the caches that the yard's profiles declare
+// disposable.
+func (service *Service) PrepareSoft(ctx context.Context, loaded config.Loaded) (*Operation, error) {
+	if err := CheckPending(loaded.Context); err != nil {
+		return nil, err
+	}
+	paths, err := service.declaredPaths(loaded)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if hard {
-		return prepared.prepareHardCleanup(ctx)
-	}
-	cli, loaded := prepared.CLI, prepared.Loaded
-	if err := pendingHardCleanup(loaded.Context); err != nil {
-		return err
-	}
-	paths, err := cli.cleanupPaths(loaded)
+	payload, err := os.ReadFile(filepath.Join(service.Setup.RepositoryRoot, "scripts/lib/yard-cleanup.py"))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	payload, err := os.ReadFile(filepath.Join(cli.options.RepositoryRoot, "scripts/lib/yard-cleanup.py"))
-	if err != nil {
-		return err
-	}
-	data := cli.projectDataPlane()
 	assess := func(ctx context.Context) ([]byte, error) {
 		request := ports.InstanceExecRequest{Command: append([]string{"python3", "-c", string(payload), "assess"}, paths...)}
-		result, err := data.Execute(ctx, loaded.Context, request)
+		result, err := service.Guest(ctx, loaded.Context, request)
 		if err != nil || result.ExitCode != 0 {
 			return nil, fmt.Errorf("assess cleanup directories: %w", errors.Join(err, errors.New(string(result.Stderr))))
 		}
@@ -124,18 +96,18 @@ func (prepared *preparedCommand) prepareCleanup(ctx context.Context, _ *setup.Dr
 	}
 	roots, err := assess(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	consequences := []string{"remove only explicitly declared disposable cache contents; an active build may need a retry"}
 	for _, path := range paths {
 		consequences = append(consequences, "clear "+path)
 	}
-	prepared.policy.Consequences = consequences
-	prepared.exactState = appoperation.StateDigest([]any{loaded.Environment, paths, string(payload), string(roots)})
-	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
+	operation := &Operation{Consequences: consequences}
+	operation.ExactState = appoperation.StateDigest([]any{loaded.Environment, paths, string(payload), string(roots)})
+	operation.Assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		return "yard.cleanup.soft", domain.ActionDelta{Changed: len(paths) != 0, Consequences: consequences}, nil
 	}
-	prepared.refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
+	operation.Refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		current, err := assess(ctx)
 		if err != nil {
 			return "", domain.ActionDelta{}, err
@@ -143,10 +115,9 @@ func (prepared *preparedCommand) prepareCleanup(ctx context.Context, _ *setup.Dr
 		if string(current) != string(roots) {
 			return "", domain.ActionDelta{}, domain.ErrPlanStale
 		}
-		return prepared.assess(ctx)
+		return operation.Assess(ctx)
 	}
-	prepared.stepsComplete = true
-	prepared.steps = func() []domain.OperationStep {
+	operation.Steps = func() []domain.OperationStep {
 		var steps []domain.OperationStep
 		for index, path := range paths {
 			desired := "remove disposable contents while preserving directory metadata and nested mounts"
@@ -154,11 +125,11 @@ func (prepared *preparedCommand) prepareCleanup(ctx context.Context, _ *setup.Dr
 		}
 		return steps
 	}
-	prepared.execute = func(ctx context.Context, _ *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
-		if _, _, err := prepared.refresh(ctx); err != nil {
+	operation.Execute = func(ctx context.Context, operationID string, diagnostics io.Writer) (domain.AdapterResult, error) {
+		if _, _, err := operation.Refresh(ctx); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		result, err := data.Execute(ctx, loaded.Context, ports.InstanceExecRequest{Command: []string{"python3", "-c", string(payload), "apply"}, Stdin: roots})
+		result, err := service.Guest(ctx, loaded.Context, ports.InstanceExecRequest{Command: []string{"python3", "-c", string(payload), "apply"}, Stdin: roots})
 		if err != nil || result.ExitCode != 0 {
 			return domain.AdapterResult{}, fmt.Errorf("clear declared yard directories: %w", errors.Join(err, errors.New(string(result.Stderr))))
 		}
@@ -178,7 +149,7 @@ func (prepared *preparedCommand) prepareCleanup(ctx context.Context, _ *setup.Dr
 			fmt.Fprintf(diagnostics, "Filesystem at %s: available-space change %+d bytes (concurrent changes included).\n", filesystem.Path, filesystem.Change)
 		}
 		fmt.Fprintln(diagnostics, "Space may remain held by hardlinks, open files or shared storage.")
-		return domain.AdapterResult{Schema: 1, OperationID: prepared.Plan.OperationID, Status: "ok"}, nil
+		return domain.AdapterResult{Schema: 1, OperationID: operationID, Status: "ok"}, nil
 	}
-	return nil
+	return operation, nil
 }

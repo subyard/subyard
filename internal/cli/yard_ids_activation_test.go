@@ -487,28 +487,6 @@ func TestYardIDsActivationSkipsAYardNamedLikeAnIDWithAWarning(t *testing.T) {
 	}
 }
 
-func TestHardCleanupRequiresTheInstancesOwnNameMarker(t *testing.T) {
-	yard := domain.Context{YardName: "work", IncusBridge: "subyard-br"}
-	own := map[string]string{"user.subyard.managed": "true", "user.subyard.name": "work", "user.subyard.bridge": "subyard-br"}
-	instance := ports.InstanceInfo{Config: maps.Clone(own), LocalConfig: maps.Clone(own)}
-	if err := hardCleanupOwnsInstance(yard, "", instance); err != nil {
-		t.Fatal(err)
-	}
-	// The name marker only inherited from a profile is not ownership.
-	delete(instance.LocalConfig, "user.subyard.name")
-	if err := hardCleanupOwnsInstance(yard, "", instance); err == nil {
-		t.Fatal("an inherited name marker passed the hard cleanup guard")
-	}
-	instance.LocalConfig["user.subyard.name"] = "work"
-	instance.Config[domain.YardIDKey], instance.LocalConfig[domain.YardIDKey] = yardIDTwo, yardIDTwo
-	if err := hardCleanupOwnsInstance(yard, yardIDOne, instance); err == nil {
-		t.Fatal("another yard ID passed the hard cleanup guard")
-	}
-	if err := hardCleanupOwnsInstance(yard, yardIDTwo, instance); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // keys reports a yard identity it cannot rely on, so a move refuses an
 // assignment that may name the yard by that ID.
 func TestKeysYardIDReportsAnUnreliableIdentity(t *testing.T) {

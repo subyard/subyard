@@ -20,6 +20,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/remotecontrol"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/cleanup"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/audit"
@@ -351,7 +352,7 @@ func (cli *CLI) acquireOwnerMutation(ctx context.Context, admission ownerWriteAd
 
 func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandRequest) (_ *preparedCommand, err error) {
 	if request.Definition.Family != command.FamilyCleanup && !request.ReadOnly {
-		if err := pendingHardCleanup(request.Loaded.Context); err != nil {
+		if err := cleanup.CheckPending(request.Loaded.Context); err != nil {
 			return nil, err
 		}
 	}

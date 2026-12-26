@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/cleanup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -266,13 +267,13 @@ func (test hardCleanupCase) yardState() string {
 	return fmt.Sprintf("%s %s registered=%t", generation, test.world.data, err == nil)
 }
 
-func (test hardCleanupCase) journal(t *testing.T) (config.Loaded, *hardCleanupJournal) {
+func (test hardCleanupCase) journal(t *testing.T) (config.Loaded, *cleanup.Journal) {
 	t.Helper()
 	loaded, err := test.fixture.New(test.options).loadContext("default")
 	if err != nil {
 		t.Fatal(err)
 	}
-	journal, err := readHardCleanup(hardCleanupPath(loaded.Context))
+	journal, err := cleanup.ReadJournal(cleanup.JournalPath(loaded.Context))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +293,7 @@ func TestHardCleanupResumesAtEveryInterruption(t *testing.T) {
 		// A finished cleanup leaves nothing to resume; running it again starts a new one.
 		Resume: func(t *testing.T, test hardCleanupCase) interrupt.Outcome {
 			if loaded, journal := test.journal(t); journal == nil {
-				if receipt, err := readHardRetirement(loaded.Context); err != nil || receipt == nil {
+				if receipt, err := cleanup.ReadRetirement(loaded.Context); err != nil || receipt == nil {
 					t.Fatalf("neither a journal nor a receipt remains: %v", err)
 				}
 				return interrupt.Outcome{}
@@ -301,7 +302,7 @@ func TestHardCleanupResumesAtEveryInterruption(t *testing.T) {
 		},
 		Signature: func(t *testing.T, test hardCleanupCase) any {
 			loaded, journal := test.journal(t)
-			receipt, err := readHardRetirement(loaded.Context)
+			receipt, err := cleanup.ReadRetirement(loaded.Context)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -382,7 +383,7 @@ func TestHardCleanupRefusesAnotherState(t *testing.T) {
 		{"unknown phase", "teardown yard", "unknown hard cleanup checkpoint", func(t *testing.T, test hardCleanupCase) {
 			loaded, journal := test.journal(t)
 			journal.Phase = "future"
-			if err := saveHardCleanup(hardCleanupPath(loaded.Context), journal); err != nil {
+			if err := cleanup.SaveJournal(cleanup.JournalPath(loaded.Context), journal); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -397,10 +398,10 @@ func TestHardCleanupRefusesAnotherState(t *testing.T) {
 			}
 			refusal.arrange(t, test)
 			loaded, _ := test.journal(t)
-			before, _ := os.ReadFile(hardCleanupPath(loaded.Context)) // absent without a cut
+			before, _ := os.ReadFile(cleanup.JournalPath(loaded.Context)) // absent without a cut
 			test.world.effects = nil
 			o := test.run(&interrupt.Injector{})
-			after, _ := os.ReadFile(hardCleanupPath(loaded.Context))
+			after, _ := os.ReadFile(cleanup.JournalPath(loaded.Context))
 			if o.Code != 1 || !strings.HasSuffix(o.Output, ": "+refusal.want+"\n") || len(test.world.effects) != 0 || (before != nil) != (refusal.cut != "") || !bytes.Equal(before, after) {
 				t.Fatalf("outcome=%+v effects=%v, want %q", o, test.world.effects, refusal.want)
 			}

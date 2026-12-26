@@ -1,4 +1,4 @@
-package cli
+package cleanup
 
 import (
 	"encoding/json"
@@ -15,7 +15,7 @@ import (
 	"github.com/Subyard/Subyard/internal/safefs"
 )
 
-type hardCleanupRetirement struct {
+type Retirement struct {
 	Schema                                                          int
 	Yard, Project, Instance, Bridge, Pool, Volume                   string
 	OriginalUUID, NewUUID, Token                                    string
@@ -23,12 +23,12 @@ type hardCleanupRetirement struct {
 	Bindings                                                        []releasetransition.RegisteredYardJournalBinding
 }
 
-func hardRetirementPath(yard domain.Context) string {
-	return filepath.Join(filepath.Dir(hardCleanupPath(yard)), "retired.json")
+func RetirementPath(yard domain.Context) string {
+	return filepath.Join(filepath.Dir(JournalPath(yard)), "retired.json")
 }
 
-func readHardRetirement(yard domain.Context) (*hardCleanupRetirement, error) {
-	path := hardRetirementPath(yard)
+func ReadRetirement(yard domain.Context) (*Retirement, error) {
+	path := RetirementPath(yard)
 	if err := cleanupAncestors(path); err != nil {
 		return nil, err
 	}
@@ -51,7 +51,7 @@ func readHardRetirement(yard domain.Context) (*hardCleanupRetirement, error) {
 	}
 	decoder := json.NewDecoder(io.LimitReader(file, 32<<20))
 	decoder.DisallowUnknownFields()
-	var receipt hardCleanupRetirement
+	var receipt Retirement
 	if err := decoder.Decode(&receipt); err != nil {
 		return nil, err
 	}
@@ -61,7 +61,7 @@ func readHardRetirement(yard domain.Context) (*hardCleanupRetirement, error) {
 	return &receipt, nil
 }
 
-func (cli *CLI) captureHardRetirement(loaded config.Loaded, journal *hardCleanupJournal, store *releasetransition.POSIXV2Store) error {
+func captureHardRetirement(loaded config.Loaded, journal *Journal, store *releasetransition.POSIXV2Store) error {
 	binding, err := store.CaptureRegisteredYardBinding("yard." + loaded.Context.YardName)
 	if err != nil {
 		return err
@@ -72,7 +72,7 @@ func (cli *CLI) captureHardRetirement(loaded config.Loaded, journal *hardCleanup
 		}
 		return nil
 	}
-	previous, err := readHardRetirement(loaded.Context)
+	previous, err := ReadRetirement(loaded.Context)
 	if err != nil {
 		return err
 	}
@@ -98,7 +98,7 @@ func (cli *CLI) captureHardRetirement(loaded config.Loaded, journal *hardCleanup
 	return nil
 }
 
-func (cli *CLI) publishHardRetirement(loaded config.Loaded, journal *hardCleanupJournal) error {
+func publishHardRetirement(loaded config.Loaded, journal *Journal) error {
 	if journal.Retirement == nil || journal.ReplacementUUID == "" {
 		return errors.New("hard cleanup has no bound retirement proof")
 	}
@@ -111,9 +111,9 @@ func (cli *CLI) publishHardRetirement(loaded config.Loaded, journal *hardCleanup
 		return err
 	}
 	defer release()
-	if err := cli.captureHardRetirement(loaded, journal, store); err != nil {
+	if err := captureHardRetirement(loaded, journal, store); err != nil {
 		return err
 	}
-	receipt := hardCleanupRetirement{Schema: 1, Yard: loaded.Context.YardName, Project: journal.Native.Project, Instance: journal.Native.Instance, Bridge: loaded.Context.IncusBridge, Pool: journal.Native.Pool, Volume: journal.Native.Volume, OriginalUUID: journal.Native.OriginalUUID, NewUUID: journal.ReplacementUUID, Token: journal.Token, Bindings: journal.RetiredBindings, SourceBinding: journal.SourceBinding, StateBinding: journal.StateBinding, PreservationBinding: appoperation.StateDigest(journal.Preserved), NativeBinding: appoperation.StateDigest(journal.Native)}
-	return saveCleanupRecord(hardRetirementPath(loaded.Context), receipt)
+	receipt := Retirement{Schema: 1, Yard: loaded.Context.YardName, Project: journal.Native.Project, Instance: journal.Native.Instance, Bridge: loaded.Context.IncusBridge, Pool: journal.Native.Pool, Volume: journal.Native.Volume, OriginalUUID: journal.Native.OriginalUUID, NewUUID: journal.ReplacementUUID, Token: journal.Token, Bindings: journal.RetiredBindings, SourceBinding: journal.SourceBinding, StateBinding: journal.StateBinding, PreservationBinding: appoperation.StateDigest(journal.Preserved), NativeBinding: appoperation.StateDigest(journal.Native)}
+	return SaveRecord(RetirementPath(loaded.Context), receipt)
 }

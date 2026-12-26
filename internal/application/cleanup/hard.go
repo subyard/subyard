@@ -1,4 +1,4 @@
-package cli
+package cleanup
 
 import (
 	"bytes"
@@ -16,13 +16,11 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/application/yards"
-	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -34,21 +32,21 @@ import (
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
 
-type cleanupStateEntry struct {
+type StateEntry struct {
 	Path      string
 	Mode      uint32
 	GID       int
 	Content   []byte
 	Directory bool
 }
-type hardCleanupJournal struct {
+type Journal struct {
 	Schema                                                   int
 	Token, Phase, ConfigBinding, SourceBinding, StateBinding string
 	Context                                                  domain.Context
 	Environment                                              map[string]string
 	Native                                                   ports.YardCleanupBackup
 	Projects                                                 []domain.ProjectRecord
-	State                                                    []cleanupStateEntry
+	State                                                    []StateEntry
 	Preserved                                                json.RawMessage
 	Reset                                                    *uninstall.RecoveryPlan
 	Retirement                                               *releasetransition.RegisteredYardJournalBinding
@@ -76,11 +74,11 @@ func cleanupAncestors(path string) error {
 	return nil
 }
 
-func captureCleanupState(root string) ([]cleanupStateEntry, error) {
+func captureCleanupState(root string) ([]StateEntry, error) {
 	if err := cleanupAncestors(root); err != nil {
 		return nil, err
 	}
-	var entries []cleanupStateEntry
+	var entries []StateEntry
 	var size int64
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if errors.Is(err, os.ErrNotExist) && path == root {
@@ -98,7 +96,7 @@ func captureCleanupState(root string) ([]cleanupStateEntry, error) {
 			return errors.New("project registry backup requires owned ordinary files and directories")
 		}
 		relative, _ := filepath.Rel(root, path)
-		item := cleanupStateEntry{Path: relative, Mode: uint32(info.Mode().Perm()), GID: int(st.Gid), Directory: info.IsDir()}
+		item := StateEntry{Path: relative, Mode: uint32(info.Mode().Perm()), GID: int(st.Gid), Directory: info.IsDir()}
 		if !info.IsDir() {
 			size += info.Size()
 			if size > 16<<20 {
@@ -115,7 +113,7 @@ func captureCleanupState(root string) ([]cleanupStateEntry, error) {
 	return entries, err
 }
 
-func restoreCleanupState(root string, entries []cleanupStateEntry) error {
+func restoreCleanupState(root string, entries []StateEntry) error {
 	if err := cleanupAncestors(root); err != nil {
 		return err
 	}
@@ -167,7 +165,7 @@ func restoreCleanupState(root string, entries []cleanupStateEntry) error {
 
 // restoreCleanupFile publishes one file with its exact recorded mode and group.
 // It does not sync the directory, which may be execute-only; the root is synced last.
-func restoreCleanupFile(target string, entry cleanupStateEntry) error {
+func restoreCleanupFile(target string, entry StateEntry) error {
 	pending, err := safefs.Create(target, safefs.Options{
 		Mode: os.FileMode(entry.Mode), ExactMode: true,
 		Owner:       &safefs.Ownership{UID: -1, GID: entry.GID},
@@ -183,21 +181,21 @@ func restoreCleanupFile(target string, entry cleanupStateEntry) error {
 	return pending.Publish()
 }
 
-func hardCleanupPath(yard domain.Context) string {
+func JournalPath(yard domain.Context) string {
 	key := sha256.Sum256([]byte(yard.IncusProject + "\x00" + yard.YardInstanceName))
 	return filepath.Join(yard.Paths.DataHome, "cleanup", hex.EncodeToString(key[:12]), "journal.json")
 }
 
-// hardCleanupJournalPaths are the pending journals that block shared owner
+// PendingJournals are the pending journals that block shared owner
 // configuration and runtime changes.
-func hardCleanupJournalPaths(dataHome string) ([]string, error) {
+func PendingJournals(dataHome string) ([]string, error) {
 	return filepath.Glob(filepath.Join(dataHome, "cleanup", "*", "journal.json"))
 }
 
-// inspectHardCleanupJournals returns the pending journal of each cleanup
+// InspectJournals returns the pending journal of each cleanup
 // directory by name, and every journal or directory that hard cleanup recovery
 // cannot read, without a lock or replay.
-func inspectHardCleanupJournals(dataHome string) ([]string, error) {
+func InspectJournals(dataHome string) ([]string, error) {
 	root := filepath.Join(dataHome, "cleanup")
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -217,14 +215,14 @@ func inspectHardCleanupJournals(dataHome string) ([]string, error) {
 			continue
 		}
 		pending = append(pending, entry.Name())
-		if _, err := readHardCleanup(path); err != nil {
+		if _, err := ReadJournal(path); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", path, err))
 		}
 	}
 	return pending, domain.CollectRefusals(failures...)
 }
 
-func readHardCleanup(path string) (*hardCleanupJournal, error) {
+func ReadJournal(path string) (*Journal, error) {
 	if err := cleanupAncestors(path); err != nil {
 		return nil, err
 	}
@@ -248,7 +246,7 @@ func readHardCleanup(path string) (*hardCleanupJournal, error) {
 	}
 	decoder := json.NewDecoder(io.LimitReader(file, 32<<20))
 	decoder.DisallowUnknownFields()
-	var journal hardCleanupJournal
+	var journal Journal
 	if err := decoder.Decode(&journal); err != nil {
 		return nil, err
 	}
@@ -258,15 +256,15 @@ func readHardCleanup(path string) (*hardCleanupJournal, error) {
 	return &journal, nil
 }
 
-func saveHardCleanup(path string, journal *hardCleanupJournal) error {
-	return saveCleanupRecord(path, journal)
+func SaveJournal(path string, journal *Journal) error {
+	return SaveRecord(path, journal)
 }
 
 // admitCleanupDirectories finishes narrower owned cleanup directories outermost
 // first, so the lookup of the inner directory does not fail on an outer one
 // without search permission. The inner directory is touched only after the
 // outer one passes the recovery directory rules. Every refusal is left to
-// saveCleanupRecord.
+// SaveRecord.
 func admitCleanupDirectories(outer, inner string) {
 	if cleanupAncestors(outer) != nil {
 		return
@@ -283,7 +281,7 @@ func admitCleanupDirectories(outer, inner string) {
 	_ = safefs.AdmitDir(inner, 0o700)
 }
 
-func saveCleanupRecord(path string, record any) error {
+func SaveRecord(path string, record any) error {
 	parent := filepath.Dir(path)
 	admitCleanupDirectories(filepath.Dir(parent), parent)
 	if err := cleanupAncestors(path); err != nil {
@@ -325,7 +323,7 @@ func saveCleanupRecord(path string, record any) error {
 	return safefs.WriteFile(path, append(content, '\n'), safefs.Options{TempPattern: ".journal-*"})
 }
 
-func cleanupConfigBinding(loaded config.Loaded) string {
+func ConfigBinding(loaded config.Loaded) string {
 	values := map[string]string{}
 	for name, setting := range loaded.Settings {
 		values[name] = setting.EffectiveValue
@@ -333,7 +331,7 @@ func cleanupConfigBinding(loaded config.Loaded) string {
 	return appoperation.StateDigest([]any{loaded.Context, values})
 }
 
-func cleanupSourceBinding(root string) (string, error) {
+func SourceBinding(root string) (string, error) {
 	hash := sha256.New()
 	for _, directory := range []string{"scripts", "config"} {
 		err := filepath.WalkDir(filepath.Join(root, directory), func(path string, entry os.DirEntry, err error) error {
@@ -371,67 +369,68 @@ func cleanupSourceBinding(root string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func (prepared *preparedCommand) prepareHardCleanup(ctx context.Context) error {
-	cli, loaded := prepared.CLI.hardCleanupOperation(), prepared.Loaded
+// PrepareHard plans the recreation of a yard that keeps its projects, or the
+// rest of an interrupted one.
+func (service *Service) PrepareHard(ctx context.Context, loaded config.Loaded) (*Operation, error) {
 	if loaded.Context.AccessKind != domain.AccessLocal {
-		return errors.New("hard cleanup must execute on the selected yard owner")
+		return nil, errors.New("hard cleanup must execute on the selected yard owner")
 	}
-	if err := cli.checkNativeTargets(loaded, false, nil); err != nil {
-		return err
+	if err := service.CheckTarget(loaded); err != nil {
+		return nil, err
 	}
-	reader, _ := cli.statusPorts()
+	reader := service.Setup.Incus()
 	native, ok := reader.(ports.YardBackupManager)
 	if !ok {
-		return errors.New("native independent yard backup is unavailable")
+		return nil, errors.New("native independent yard backup is unavailable")
 	}
-	path := hardCleanupPath(loaded.Context)
-	journal, err := readHardCleanup(path)
+	path := JournalPath(loaded.Context)
+	journal, err := ReadJournal(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	source, err := cleanupSourceBinding(cli.options.RepositoryRoot)
+	source, err := SourceBinding(service.Setup.RepositoryRoot)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	inspector, err := os.ReadFile(filepath.Join(cli.options.RepositoryRoot, "scripts/lib/yard-cleanup-hard.py"))
+	inspector, err := os.ReadFile(filepath.Join(service.Setup.RepositoryRoot, "scripts/lib/yard-cleanup-hard.py"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := os.Lstat(loaded.Context.Paths.DataHome + ".uninstall"); err == nil {
-		return errors.New("finish full installation recovery before hard cleanup")
+		return nil, errors.New("finish full installation recovery before hard cleanup")
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		return nil, err
 	}
 	if _, pending, err := configsync.AssessHostIDRenameRecovery(loaded.Context.Paths.ConfigHome); err != nil {
-		return err
+		return nil, err
 	} else if pending {
-		return errors.New("finish owner HostID rename recovery before hard cleanup")
+		return nil, errors.New("finish owner HostID rename recovery before hard cleanup")
 	}
 	if journal == nil {
-		baseline, err := cli.teardown().PrepareReset(ctx, loaded)
+		baseline, err := service.Setup.Teardown().PrepareReset(ctx, loaded)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, resource := range baseline.Resources() {
 			if resource.Kind == "instance" && resource.Name != loaded.Context.YardInstanceName {
-				return errors.New("hard cleanup refuses additional instances in selected project")
+				return nil, errors.New("hard cleanup refuses additional instances in selected project")
 			}
 		}
 		store, err := state.NewFileStore(loaded.Context.Paths.StateDir)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		projects, err := store.ListReadOnly(ctx)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		entries, err := captureCleanupState(loaded.Context.Paths.StateDir)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var random [16]byte
 		if _, err := rand.Read(random[:]); err != nil {
-			return err
+			return nil, err
 		}
 		token := hex.EncodeToString(random[:])
 		binds := map[string]string{}
@@ -442,39 +441,39 @@ func (prepared *preparedCommand) prepareHardCleanup(ctx context.Context) error {
 		}
 		plan, err := native.PrepareYardBackup(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName, loaded.Environment["SRV_POOL"], loaded.Environment["SRV_VOLUME"], token, binds)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		instance, err := reader.Instance(ctx, plan.Project, plan.Instance)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := hardCleanupOwnsInstance(loaded.Context, yards.LocalID(loaded.Context), instance); err != nil {
-			return err
+		if err := ownsInstance(loaded.Context, yards.LocalID(loaded.Context), instance); err != nil {
+			return nil, err
 		}
 		for _, project := range projects {
 			if project.Mode == domain.ProjectBind && instance.Devices[state.WorkspaceDeviceFor(project)]["path"] != project.YardPath {
-				return errors.New("registered host bind destination differs")
+				return nil, errors.New("registered host bind destination differs")
 			}
 		}
-		journal = &hardCleanupJournal{Schema: 1, Token: token, Phase: "backup", Context: loaded.Context, Environment: loaded.Environment, ConfigBinding: cleanupConfigBinding(loaded), SourceBinding: source, State: entries, StateBinding: appoperation.StateDigest(entries), Projects: projects, Native: plan, Provision: map[string]profile.ProvisionBinding{}}
+		journal = &Journal{Schema: 1, Token: token, Phase: "backup", Context: loaded.Context, Environment: loaded.Environment, ConfigBinding: ConfigBinding(loaded), SourceBinding: source, State: entries, StateBinding: appoperation.StateDigest(entries), Projects: projects, Native: plan, Provision: map[string]profile.ProvisionBinding{}}
 		for _, name := range strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"]) {
-			pkg, err := profile.ResolvePackage(cli.options.RepositoryRoot, name)
+			pkg, err := profile.ResolvePackage(service.Setup.RepositoryRoot, name)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if pkg.Provision != nil {
 				binding, err := config.ProfileProvisionBinding(pkg, loaded.Environment)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				journal.Provision[name] = binding
 			}
 		}
-	} else if journal.ConfigBinding != cleanupConfigBinding(loaded) || journal.SourceBinding != source || journal.Context.IncusProject != loaded.Context.IncusProject || journal.Context.YardInstanceName != loaded.Context.YardInstanceName {
-		return fmt.Errorf("%w: restore the original configuration and runtime before resuming cleanup", domain.ErrPlanStale)
+	} else if journal.ConfigBinding != ConfigBinding(loaded) || journal.SourceBinding != source || journal.Context.IncusProject != loaded.Context.IncusProject || journal.Context.YardInstanceName != loaded.Context.YardInstanceName {
+		return nil, fmt.Errorf("%w: restore the original configuration and runtime before resuming cleanup", domain.ErrPlanStale)
 	}
 	check := func(ctx context.Context) error {
-		current, err := cleanupSourceBinding(cli.options.RepositoryRoot)
+		current, err := SourceBinding(service.Setup.RepositoryRoot)
 		if err != nil {
 			return err
 		}
@@ -497,45 +496,44 @@ func (prepared *preparedCommand) prepareHardCleanup(ctx context.Context) error {
 		return nil
 	}
 	if err := check(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	consequences := []string{"stop selected yard; independently back up and verify complete registered project wrappers and registration", "delete selected environment and recreate it through the current lifecycle using its known configuration", "restore project bytes, Git data, file modes, symlinks, reservations and exact external binds; discard all other guest data", "retain independent backup and recovery checkpoint on interruption; rerun cleanup --hard with the same selected yard"}
-	prepared.policy.Consequences = consequences
-	prepared.exactState = appoperation.StateDigest(journal)
-	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
+	operation := &Operation{Consequences: consequences}
+	operation.ExactState = appoperation.StateDigest(journal)
+	operation.Assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		return "yard.cleanup.hard", domain.ActionDelta{Changed: true, Consequences: consequences}, nil
 	}
-	prepared.refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
+	operation.Refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		if err := check(ctx); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
-		return prepared.assess(ctx)
+		return operation.Assess(ctx)
 	}
-	prepared.stepsComplete = true
-	prepared.steps = func() []domain.OperationStep { return hardCleanupSteps(loaded.Context) }
-	prepared.execute = func(ctx context.Context, _ *application.Orchestrator, out io.Writer) (domain.AdapterResult, error) {
+	operation.Steps = func() []domain.OperationStep { return hardSteps(loaded.Context) }
+	operation.Execute = func(ctx context.Context, operationID string, out io.Writer) (domain.AdapterResult, error) {
 		if err := check(ctx); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		if cli.options.InitPlatform == nil {
-			if err := cli.prepareSudoPrivileges(ctx, out, cli.effectiveUID(), "cleanup"); err != nil {
+		if !service.Setup.Supplied {
+			if err := service.PrepareSudo(ctx, out); err != nil {
 				return domain.AdapterResult{}, err
 			}
 		}
-		if err := saveHardCleanup(path, journal); err != nil {
+		if err := SaveJournal(path, journal); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		if err := cli.applyHardCleanup(ctx, loaded, journal, path, native, inspector, out); err != nil {
+		if err := service.ApplyHard(ctx, loaded, journal, path, native, inspector, out); err != nil {
 			return domain.AdapterResult{}, fmt.Errorf("hard cleanup retained its backup/checkpoint; rerun cleanup --hard for the same yard: %w", err)
 		}
-		return domain.AdapterResult{Schema: 1, OperationID: prepared.Plan.OperationID, Status: "ok"}, nil
+		return domain.AdapterResult{Schema: 1, OperationID: operationID, Status: "ok"}, nil
 	}
-	return nil
+	return operation, nil
 }
 
-// hardCleanupSteps are the steps of yard cleanup --hard, whose
+// hardSteps are the steps of yard cleanup --hard, whose
 // consequences its operation plan shows before it deletes anything.
-func hardCleanupSteps(yard domain.Context) []domain.OperationStep {
+func hardSteps(yard domain.Context) []domain.OperationStep {
 	var steps []domain.OperationStep
 	for _, phase := range []string{"backup", "verify", "reset", "restore"} {
 		consequence := "recreate selected environment while restoring registered projects from verified backup"
@@ -548,30 +546,28 @@ func hardCleanupSteps(yard domain.Context) []domain.OperationStep {
 	return steps
 }
 
-func (cli *CLI) boundHardCleanupRecovery(_ context.Context, loaded config.Loaded, arguments []string) (bool, error) {
-	hard, err := cleanupMode(arguments)
-	if err != nil || !hard {
-		return false, err
-	}
-	journal, err := readHardCleanup(hardCleanupPath(loaded.Context))
+// BoundRecovery reports a pending hard cleanup of the yard that its
+// configuration and runtime sources can resume.
+func BoundRecovery(repositoryRoot string, loaded config.Loaded) (bool, error) {
+	journal, err := ReadJournal(JournalPath(loaded.Context))
 	if err != nil || journal == nil {
 		return false, err
 	}
 	if !slices.Contains([]string{"backup", "reset", "recreate", "restored", "verified"}, journal.Phase) {
 		return false, errors.New("unknown hard cleanup checkpoint")
 	}
-	source, err := cleanupSourceBinding(cli.options.RepositoryRoot)
+	source, err := SourceBinding(repositoryRoot)
 	if err != nil {
 		return false, err
 	}
-	if journal.ConfigBinding != cleanupConfigBinding(loaded) || journal.SourceBinding != source {
+	if journal.ConfigBinding != ConfigBinding(loaded) || journal.SourceBinding != source {
 		return false, domain.ErrPlanStale
 	}
 	return true, nil
 }
 
-func (cli *CLI) cleanupPower(ctx context.Context, loaded config.Loaded, action string) error {
-	reader, _ := cli.statusPorts()
+func (service *Service) cleanupPower(ctx context.Context, loaded config.Loaded, action string) error {
+	reader := service.Setup.Incus()
 	instance, err := reader.Instance(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName)
 	if err != nil {
 		return err
@@ -580,8 +576,8 @@ func (cli *CLI) cleanupPower(ctx context.Context, loaded config.Loaded, action s
 	if strings.EqualFold(instance.Status, desired) {
 		return nil
 	}
-	if cli.options.InitPlatform == nil {
-		runtime := cli.initPlatform(loaded, nil).(reconcileruntime.Runtime)
+	if !service.Setup.Supplied {
+		runtime := service.Setup.Open(loaded, nil).(setup.Platform)
 		return runtime.RunMigrationPhysicalLifecycle(ctx, action)
 	}
 	power, ok := reader.(ports.InstancePowerManager)
@@ -591,8 +587,8 @@ func (cli *CLI) cleanupPower(ctx context.Context, loaded config.Loaded, action s
 	return power.SetInstancePower(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName, action, false)
 }
 
-func (cli *CLI) cleanupGuest(ctx context.Context, loaded config.Loaded, phase string, request ports.InstanceExecRequest) ([]byte, error) {
-	result, err := cli.projectDataPlane().Execute(ctx, loaded.Context, request)
+func (service *Service) cleanupGuest(ctx context.Context, loaded config.Loaded, phase string, request ports.InstanceExecRequest) ([]byte, error) {
+	result, err := service.Guest(ctx, loaded.Context, request)
 	if err != nil || result.ExitCode != 0 {
 		var failures []error
 		if err != nil {
@@ -677,12 +673,12 @@ fi
 exit "$failed"
 `
 
-func (cli *CLI) inspectCleanupBackup(ctx context.Context, loaded config.Loaded, journal *hardCleanupJournal, payload []byte, restore bool) (json.RawMessage, error) {
-	if _, err := cli.cleanupGuest(ctx, loaded, "prepare inspection", ports.InstanceExecRequest{Command: []string{"sh", "-ec", "command -v python3 >/dev/null && command -v tar >/dev/null || { apt-get update >&2; DEBIAN_FRONTEND=noninteractive apt-get install -y python3 tar >&2; }"}}); err != nil {
+func (service *Service) inspectCleanupBackup(ctx context.Context, loaded config.Loaded, journal *Journal, payload []byte, restore bool) (json.RawMessage, error) {
+	if _, err := service.cleanupGuest(ctx, loaded, "prepare inspection", ports.InstanceExecRequest{Command: []string{"sh", "-ec", "command -v python3 >/dev/null && command -v tar >/dev/null || { apt-get update >&2; DEBIAN_FRONTEND=noninteractive apt-get install -y python3 tar >&2; }"}}); err != nil {
 		return nil, err
 	}
 	if journal.Native.ContentType == "block" {
-		if _, err := cli.cleanupGuest(ctx, loaded, "mount backup", ports.InstanceExecRequest{Command: []string{"sh", "-ec", cleanupBackupMountScript}}); err != nil {
+		if _, err := service.cleanupGuest(ctx, loaded, "mount backup", ports.InstanceExecRequest{Command: []string{"sh", "-ec", cleanupBackupMountScript}}); err != nil {
 			return nil, err
 		}
 	}
@@ -691,7 +687,7 @@ func (cli *CLI) inspectCleanupBackup(ctx context.Context, loaded config.Loaded, 
 	if restore {
 		action = "restore"
 	}
-	result, err := cli.cleanupGuest(ctx, loaded, action+" backup", ports.InstanceExecRequest{Command: []string{"python3", "-c", string(payload), action, "/mnt/subyard-cleanup-backup"}, Stdin: request})
+	result, err := service.cleanupGuest(ctx, loaded, action+" backup", ports.InstanceExecRequest{Command: []string{"python3", "-c", string(payload), action, "/mnt/subyard-cleanup-backup"}, Stdin: request})
 	if err != nil {
 		return nil, err
 	}
@@ -703,31 +699,25 @@ func (cli *CLI) inspectCleanupBackup(ctx context.Context, loaded config.Loaded, 
 	return canonical, err
 }
 
-func (cli *CLI) detachCleanupBackup(ctx context.Context, loaded config.Loaded, journal *hardCleanupJournal, native ports.YardBackupManager, uuid string) error {
+func (service *Service) detachCleanupBackup(ctx context.Context, loaded config.Loaded, journal *Journal, native ports.YardBackupManager, uuid string) error {
 	if journal.Native.ContentType == "block" {
-		if _, err := cli.cleanupGuest(ctx, loaded, "unmount backup", ports.InstanceExecRequest{Command: []string{"sh", "-ec", "if mountpoint -q /mnt/subyard-cleanup-backup; then umount /mnt/subyard-cleanup-backup; fi"}}); err != nil {
+		if _, err := service.cleanupGuest(ctx, loaded, "unmount backup", ports.InstanceExecRequest{Command: []string{"sh", "-ec", "if mountpoint -q /mnt/subyard-cleanup-backup; then umount /mnt/subyard-cleanup-backup; fi"}}); err != nil {
 			return err
 		}
 	}
 	return native.DetachYardBackup(ctx, journal.Native, uuid)
 }
 
-// hardCleanupOperation preserves reporting-only values throughout recovery,
-// including recreation, so an authorized rollback remains readable.
-func (cli *CLI) hardCleanupOperation() *CLI {
-	return cli.child(childHardCleanup)
-}
-
 // Bootstrap the base guest before restoring projects: ordinary lifecycle and
 // integration inspection require its user and Docker substrate. Restore before
 // preparing normal init so its project metadata and hooks bind the restored data.
-func (cli *CLI) recreateCleanupProjects(ctx context.Context, loaded config.Loaded, restore func(context.Context) error, out io.Writer) error {
+func (service *Service) RecreateProjects(ctx context.Context, loaded config.Loaded, restore func(context.Context) error, out io.Writer) error {
 	stages := application.InitStages(loaded.Context)
 	end := slices.IndexFunc(stages, func(stage application.ReconcileStage) bool { return stage.ID == ports.ReconcileStageMounts }) + 1
 	if end == 0 {
 		return errors.New("host mounts lifecycle stage is missing")
 	}
-	platform := cli.initPlatform(loaded, nil)
+	platform := service.Setup.Open(loaded, nil)
 	base, ok := platform.(interface{ ProvisionBase(context.Context) error })
 	if !ok {
 		return errors.New("base guest provisioning is unavailable")
@@ -746,25 +736,24 @@ func (cli *CLI) recreateCleanupProjects(ctx context.Context, loaded config.Loade
 	if err := restore(ctx); err != nil {
 		return err
 	}
-	service := cli.setup()
-	request, err := parseInitArguments([]string{"--yes"})
+	request, err := service.Recreation()
 	if err != nil {
 		return err
 	}
-	execution, err := service.Prepare(ctx, loaded, request, nil)
+	execution, err := service.Setup.Prepare(ctx, loaded, request, nil)
 	if err != nil {
 		return err
 	}
-	return execution.Run(ctx, service, out)
+	return execution.Run(ctx, service.Setup, out)
 }
 
-func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, journal *hardCleanupJournal, path string, native ports.YardBackupManager, inspector []byte, out io.Writer) error {
-	save := func(phase string) error { journal.Phase = phase; return saveHardCleanup(path, journal) }
+func (service *Service) ApplyHard(ctx context.Context, loaded config.Loaded, journal *Journal, path string, native ports.YardBackupManager, inspector []byte, out io.Writer) error {
+	save := func(phase string) error { journal.Phase = phase; return SaveJournal(path, journal) }
 	if journal.Phase == "backup" {
 		if err := native.CheckYardBackupSource(ctx, journal.Native); err != nil {
 			return err
 		}
-		if err := cli.cleanupPower(ctx, loaded, "stop"); err != nil {
+		if err := service.cleanupPower(ctx, loaded, "stop"); err != nil {
 			return err
 		}
 		if err := native.DetachYardBackup(ctx, journal.Native, journal.Native.OriginalUUID); err != nil {
@@ -777,27 +766,27 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 			return err
 		}
 		// Boot on the original disk before hot-plugging its read-only duplicate.
-		if err := cli.cleanupPower(ctx, loaded, "start"); err != nil {
+		if err := service.cleanupPower(ctx, loaded, "start"); err != nil {
 			return err
 		}
 		if err := native.AttachYardBackup(ctx, journal.Native, journal.Native.OriginalUUID); err != nil {
 			return err
 		}
-		preserved, err := cli.inspectCleanupBackup(ctx, loaded, journal, inspector, false)
+		preserved, err := service.inspectCleanupBackup(ctx, loaded, journal, inspector, false)
 		if err != nil {
 			return err
 		}
 		journal.Preserved = preserved
-		if err := cli.detachCleanupBackup(ctx, loaded, journal, native, journal.Native.OriginalUUID); err != nil {
+		if err := service.detachCleanupBackup(ctx, loaded, journal, native, journal.Native.OriginalUUID); err != nil {
 			return err
 		}
-		if err := cli.cleanupPower(ctx, loaded, "stop"); err != nil {
+		if err := service.cleanupPower(ctx, loaded, "stop"); err != nil {
 			return err
 		}
 		if err := native.CheckYardBackupSource(ctx, journal.Native); err != nil {
 			return err
 		}
-		baseline, err := cli.teardown().PrepareReset(ctx, loaded)
+		baseline, err := service.Setup.Teardown().PrepareReset(ctx, loaded)
 		if err != nil {
 			return err
 		}
@@ -810,7 +799,7 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 		if err != nil {
 			return err
 		}
-		err = cli.captureHardRetirement(loaded, journal, store)
+		err = captureHardRetirement(loaded, journal, store)
 		release()
 		if err != nil {
 			return err
@@ -830,7 +819,7 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 				return err
 			}
 			defer release()
-			if err := cli.captureHardRetirement(loaded, journal, store); err != nil {
+			if err := captureHardRetirement(loaded, journal, store); err != nil {
 				return err
 			}
 			if err := native.CheckYardBackup(ctx, journal.Native); err != nil {
@@ -840,19 +829,19 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 				return errors.New("missing exact teardown checkpoint")
 			}
 			execution := &teardown.Execution{RecoveryPlan: *journal.Reset, Assessed: true}
-			cli.teardown().SelectYard(execution, loaded)
+			service.Setup.Teardown().SelectYard(execution, loaded)
 			baseline := &teardown.ResetBaseline{Loaded: loaded, Execution: execution}
-			if err := baseline.Check(ctx, cli.teardown()); err != nil {
+			if err := baseline.Check(ctx, service.Setup.Teardown()); err != nil {
 				return err
 			}
-			platform := cli.initPlatform(loaded, nil)
-			if runtime, ok := platform.(reconcileruntime.Runtime); ok {
+			platform := service.Setup.Open(loaded, nil)
+			if runtime, ok := platform.(setup.Platform); ok {
 				platform = runtime.WithInitApproval(ports.InitApproval{Reset: baseline.Approval()})
 			}
 			if err := platform.Teardown(ctx); err != nil {
 				return err
 			}
-			if err := baseline.Verify(ctx, cli.teardown()); err != nil {
+			if err := baseline.Verify(ctx, service.Setup.Teardown()); err != nil {
 				return err
 			}
 			return save("recreate")
@@ -864,14 +853,14 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 		if err := native.CheckYardBackup(ctx, journal.Native); err != nil {
 			return err
 		}
-		reader, _ := cli.statusPorts()
+		reader := service.Setup.Incus()
 		if current, err := reader.Instance(ctx, journal.Native.Project, journal.Native.Instance); err == nil {
 			if journal.ReplacementUUID != "" && current.Config["volatile.uuid"] != journal.ReplacementUUID {
 				return domain.ErrPlanStale
 			}
 			if current.Devices["cleanup-backup"] != nil {
 				if strings.EqualFold(current.Status, "running") {
-					if err := cli.detachCleanupBackup(ctx, loaded, journal, native, current.Config["volatile.uuid"]); err != nil {
+					if err := service.detachCleanupBackup(ctx, loaded, journal, native, current.Config["volatile.uuid"]); err != nil {
 						return err
 					}
 				} else if err := native.DetachYardBackup(ctx, journal.Native, current.Config["volatile.uuid"]); err != nil {
@@ -885,7 +874,7 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 			return err
 		}
 		restoreProjects := func(ctx context.Context) error {
-			reader, _ := cli.statusPorts()
+			reader := service.Setup.Incus()
 			instance, err := reader.Instance(ctx, journal.Native.Project, journal.Native.Instance)
 			if err != nil {
 				return err
@@ -900,25 +889,25 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 					return err
 				}
 			}
-			if err := cli.cleanupPower(ctx, loaded, "start"); err != nil {
+			if err := service.cleanupPower(ctx, loaded, "start"); err != nil {
 				return err
 			}
 			if err := native.AttachYardBackup(ctx, journal.Native, uuid); err != nil {
 				return err
 			}
-			restored, err := cli.inspectCleanupBackup(ctx, loaded, journal, inspector, true)
+			restored, err := service.inspectCleanupBackup(ctx, loaded, journal, inspector, true)
 			if err != nil {
 				return err
 			}
 			if !bytes.Equal(restored, journal.Preserved) {
 				return errors.New("project restore differs from verified backup")
 			}
-			if err := cli.detachCleanupBackup(ctx, loaded, journal, native, uuid); err != nil {
+			if err := service.detachCleanupBackup(ctx, loaded, journal, native, uuid); err != nil {
 				return err
 			}
 			return native.RestoreYardBinds(ctx, journal.Native, uuid)
 		}
-		if err := cli.recreateCleanupProjects(ctx, loaded, restoreProjects, out); err != nil {
+		if err := service.RecreateProjects(ctx, loaded, restoreProjects, out); err != nil {
 			return err
 		}
 		if err := save("restored"); err != nil {
@@ -926,14 +915,14 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 		}
 	}
 	if journal.Phase == "restored" {
-		if err := cli.cleanupPower(ctx, loaded, "start"); err != nil {
+		if err := service.cleanupPower(ctx, loaded, "start"); err != nil {
 			return err
 		}
-		if err := cli.hardProvisionProfiles(ctx, loaded, journal, out); err != nil {
+		if err := service.hardProvisionProfiles(ctx, loaded, journal, out); err != nil {
 			return err
 		}
 		request, _ := json.Marshal(map[string]any{"projects": journal.Projects})
-		current, err := cli.cleanupGuest(ctx, loaded, "verify restored projects", ports.InstanceExecRequest{Command: []string{"python3", "-c", string(inspector), "inspect", "/srv"}, Stdin: request})
+		current, err := service.cleanupGuest(ctx, loaded, "verify restored projects", ports.InstanceExecRequest{Command: []string{"python3", "-c", string(inspector), "inspect", "/srv"}, Stdin: request})
 		if err != nil {
 			return err
 		}
@@ -952,15 +941,15 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 		if appoperation.StateDigest(entries) != journal.StateBinding {
 			return errors.New("project registry changed during recreation; backup is retained")
 		}
-		if _, err := cli.cleanupGuest(ctx, loaded, "sync restored projects", ports.InstanceExecRequest{Command: []string{"sync", "-f", "/srv/workspaces"}}); err != nil {
+		if _, err := service.cleanupGuest(ctx, loaded, "sync restored projects", ports.InstanceExecRequest{Command: []string{"sync", "-f", "/srv/workspaces"}}); err != nil {
 			return err
 		}
 		if journal.Native.DesiredPower == "stopped" {
-			if err := cli.cleanupPower(ctx, loaded, "stop"); err != nil {
+			if err := service.cleanupPower(ctx, loaded, "stop"); err != nil {
 				return err
 			}
 		}
-		if err := cli.publishHardRetirement(loaded, journal); err != nil {
+		if err := publishHardRetirement(loaded, journal); err != nil {
 			return err
 		}
 		if err := save("verified"); err != nil {
@@ -988,11 +977,10 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 	return nil
 }
 
-func (cli *CLI) hardProvisionProfiles(ctx context.Context, loaded config.Loaded, journal *hardCleanupJournal, diagnostics io.Writer) error {
-	definition := command.Definition{Family: command.FamilyProvision}
-	runner := cli.operationOrchestrator(journal.Token, loaded, nil, &definition).Runner
-	contextValues := structuredCommandContext(loaded)
-	contextValues["SUBYARD_DISPATCHER_PATH"] = cli.options.DispatcherPath
+func (service *Service) hardProvisionProfiles(ctx context.Context, loaded config.Loaded, journal *Journal, diagnostics io.Writer) error {
+	runner, commands := service.ProvisionRunner(journal.Token, loaded), service.Setup.Teardown()
+	contextValues := commands.CommandContext(loaded)
+	contextValues["SUBYARD_DISPATCHER_PATH"] = commands.DispatcherPath
 	for _, name := range strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"]) {
 		binding, exists := journal.Provision[name]
 		if !exists {
@@ -1015,16 +1003,16 @@ func (cli *CLI) hardProvisionProfiles(ctx context.Context, loaded config.Loaded,
 					return fmt.Errorf("profile %s did not converge after recreation", name)
 				}
 			} else {
-				writeAdapterDiagnostics(diagnostics, output)
+				commands.Diagnostics(diagnostics, output)
 			}
 		}
 	}
 	return nil
 }
 
-// hardCleanupOwnsInstance requires the instance's own markers, never only
+// ownsInstance requires the instance's own markers, never only
 // inherited ones, to name the selected yard and to carry any known stable ID.
-func hardCleanupOwnsInstance(yard domain.Context, id string, instance ports.InstanceInfo) error {
+func ownsInstance(yard domain.Context, id string, instance ports.InstanceInfo) error {
 	for key, want := range map[string]string{"user.subyard.managed": "true", "user.subyard.name": yard.YardName, "user.subyard.bridge": yard.IncusBridge} {
 		if instance.Config[key] != want || instance.LocalConfig[key] != want {
 			return errors.New("selected yard native ownership differs from registration")

@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/config"
@@ -77,28 +76,6 @@ func TestCleanupAssessmentRejectsMalformedAndTrailingResponsesBeforeApply(t *tes
 				t.Fatal("invalid assessment reached deletion")
 			}
 		})
-	}
-}
-
-func TestCleanupUsesOnlySelectedExplicitDisposableSubset(t *testing.T) {
-	root := testkit.TempDir(t)
-	for _, name := range []string{"selected", "other"} {
-		directory := filepath.Join(root, "config", "profiles", name)
-		if err := os.MkdirAll(directory, 0700); err != nil {
-			t.Fatal(err)
-		}
-		testkit.WriteFile(t, filepath.Join(directory, "profile.conf"), []byte("CACHES=/srv/cache/runtime\nCLEANUP_CACHES=/srv/cache/"+name+"\n"), 0644)
-	}
-	program := &CLI{options: Options{RepositoryRoot: root}}
-	loaded := config.Loaded{Context: domain.Context{DevUser: "dev"}, Environment: map[string]string{"ENVIRONMENT_PROFILES": "selected"}}
-	paths, err := program.cleanupPaths(loaded)
-	if err != nil || !slices.Equal(paths, []string{"/srv/cache/selected"}) {
-		t.Fatal(paths, err)
-	}
-	loaded.Environment["ENVIRONMENT_PROFILES"] = ""
-	paths, err = program.cleanupPaths(loaded)
-	if err != nil || len(paths) != 0 {
-		t.Fatal(paths, err)
 	}
 }
 

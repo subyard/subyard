@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/application/cleanup"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -315,8 +316,10 @@ func (cli *CLI) admitRPCOperation(ctx context.Context, loaded config.Loaded, def
 	yard, arguments := loaded.Context.YardName, request.Args
 	cleanupRecovery := false
 	if definition.Family == command.FamilyCleanup {
-		_, err := cli.boundHardCleanupRecovery(ctx, loaded, arguments)
-		cleanupRecovery, _ = cleanupMode(arguments)
+		var err error
+		if cleanupRecovery, err = cleanupMode(arguments); cleanupRecovery {
+			_, err = cleanup.BoundRecovery(cli.options.RepositoryRoot, loaded)
+		}
 		if err != nil {
 			return operationRPCError(rpc.CodeCleanupRecoveryFailed, err)
 		}
