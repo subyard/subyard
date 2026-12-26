@@ -23,6 +23,14 @@
   operation ends. Clients without the variable and commands in a terminal work as before. See
   [Root password dialog](../api/yard-rpc/v1/README.md#root-password-dialog).
 
+### Root password of a remote server from a desktop client
+
+- A client can now run one confirmed operation that needs root on a remote server whose account has a
+  password: it starts `yard rpc --root-password` over SSH and sends the password after the plan is
+  confirmed. Subyard uses it for that operation only and stores it nowhere. A server that also asks for
+  a one-time code still needs a terminal. See
+  [Root password of a remote owner](../api/yard-rpc/v1/README.md#root-password-of-a-remote-owner).
+
 ### Ctrl+C stops all work
 
 - Ctrl+C, SIGTERM and a closed terminal now stop everything a `yard` command started, on the host and
@@ -176,6 +184,12 @@
   command that changes something, such as `yard emu revoke`. `yard emu status` and agents inside a yard
   are not affected. Ctrl-C stops the wait.
 
+### Node 24 in the subyard-dev profile
+
+- The `subyard-dev` profile now installs Node.js 24 with npm from nodejs.org instead of the distribution's
+  older Node. Run `yard provision subyard-dev` to get it in an existing yard. The distribution's package stays
+  installed, and a Node 24 or newer in `/usr/local` that another profile installed is kept.
+
 ### Telemetry of emulator and test-VM leases
 
 - On a busy machine, telemetry no longer loses which agent run used an emulator or test-VM lease.
@@ -187,6 +201,11 @@
 - `yard herdr sync` and `yard orca sync` now show their steps and check the result. They still ask for
   no confirmation. If the project list changes while `orca sync` runs, it can stop and ask you to run it
   again.
+
+### Herdr Core 0.1.23
+
+- `yard herdr up` now installs Herdr Core 0.1.23. In a yard with an older Core, `yard status` names
+  the repair: `yard herdr up` updates it and keeps its terminals.
 
 ### Yard RPC: apps of a yard and their clients
 

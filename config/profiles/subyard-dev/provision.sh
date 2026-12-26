@@ -220,13 +220,48 @@ bootstrap_rustup() (
     timeout 600 "$tool/rustup-init" -y --profile minimal --default-toolchain none
 )
 
+# Node comes from nodejs.org, because distributions package other majors. A Node of this major or
+# newer that another profile installed is kept; the copy recorded here follows the pin.
+NODE_VERSION=24.24.0
+NODE_RECORD="$SYSTEM_ROOT/usr/local/lib/subyard-dev/node-version"
+node_ready() {
+  local version
+  version="$(PATH="$SYSTEM_ROOT/usr/local/bin:$PATH" node --version 2>/dev/null)" || return 1
+  [[ $version =~ ^v([0-9]+)\. ]] && [ "${BASH_REMATCH[1]}" -ge "${NODE_VERSION%%.*}" ] || return 1
+  [ "$version" = "v$NODE_VERSION" ] || [ "$version" != "$(cat "$NODE_RECORD" 2>/dev/null)" ]
+}
+
+install_node() (
+  case "$(uname -m)" in x86_64) machine=x64 ;; aarch64) machine=arm64 ;; *) exit 2 ;; esac
+  name="node-v$NODE_VERSION-linux-$machine" url="https://nodejs.org/dist/v$NODE_VERSION"
+  tool="$(mktemp -d)"
+  trap 'rm -rf -- "$tool"' EXIT
+  for attempt in 1 2 3; do
+    if curl --fail --silent --show-error --location --connect-timeout 15 \
+      --speed-limit 1024 --speed-time 120 --continue-at - \
+      "$url/$name.tar.gz" -o "$tool/$name.tar.gz"; then break; fi
+    [ "$attempt" != 3 ] || exit 1
+    sleep 2
+  done
+  curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 --max-time 180 \
+    "$url/SHASUMS256.txt" -o "$tool/node.sha256"
+  (cd "$tool" && grep -F "  $name.tar.gz" node.sha256 | sha256sum --check --quiet)
+  install -d -m 0755 "$SYSTEM_ROOT/usr/local" "$(dirname "$NODE_RECORD")"
+  # Unpacking keeps files that a new release dropped, which breaks npm.
+  rm -rf -- "$SYSTEM_ROOT/usr/local/lib/node_modules/npm" "$SYSTEM_ROOT/usr/local/lib/node_modules/corepack"
+  tar -xzf "$tool/$name.tar.gz" -C "$SYSTEM_ROOT/usr/local" --strip-components=1 \
+    --no-same-owner --no-overwrite-dir "$name/bin" "$name/include" "$name/lib" "$name/share"
+  printf 'v%s\n' "$NODE_VERSION" > "$NODE_RECORD"
+)
+
 if [ "$check_only" -eq 1 ]; then
   changed=0
   command -v go >/dev/null 2>&1 || changed=1
   command -v shellcheck >/dev/null 2>&1 || changed=1
-  for tool in jq rg readelf pipx node; do
+  for tool in jq rg readelf pipx; do
     command -v "$tool" >/dev/null 2>&1 || changed=1
   done
+  node_ready || changed=1
   if [ "$with_rust" = 1 ]; then
     [ -n "$RUSTUP_PROGRAM" ] && run_rustup_as_dev --version >/dev/null 2>&1 || changed=1
   fi
@@ -271,7 +306,8 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install --no-remove -y -qq golang-go shellcheck jq ripgrep binutils curl ca-certificates pipx nodejs
+apt-get install --no-remove -y -qq golang-go shellcheck jq ripgrep binutils curl ca-certificates pipx
+if ! node_ready; then install_node; fi
 
 install -d -o "$DEV_USER" -g "$DEV_GROUP" "$GOCACHE" "$GOMODCACHE" "$DEV_HOME/.config/go"
 install -d -o "$DEV_USER" -g "$DEV_GROUP" "$SUBYARD_NPM_PUBLIC_CACHE"
