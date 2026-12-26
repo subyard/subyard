@@ -360,25 +360,13 @@ worktree_tab_ids() {
   jq -r --arg worktree "$1" '.snapshots[] | select(.worktree == $worktree) | .tabs[] | .id' <<<"$snapshots"
 }
 
-# Create a saved Codex chat in one exact worktree and print its tab ID. Stock Orca saves no
+# Create a saved Claude chat in one exact worktree and print its tab ID. Stock Orca saves no
 # terminal output without a GUI client, so a chat is the saved user session a cleanup retains.
+# Orca starts the agent with the chat, so it must be one this yard installs.
 seed_saved_chat_tab() {
   local worktree="$1" before after tab
   before="$(worktree_tab_ids "$worktree")" || return 1
-  guest_dev python3 -B - "id:$worktree" <<'YARD' >/dev/null || return 1
-import hashlib, json, sys, time, uuid
-sys.path.insert(0, "/usr/local/libexec/subyard/orca-registration")
-from transport import RuntimeRPC, call_busy_chat
-rpc = RuntimeRPC("/srv/agents/orca/config/orca/orca-runtime.json", timeout=30)
-session = str(uuid.uuid4())
-fields = {"worktree": sys.argv[1], "agent": "codex"}
-payload = {"method": "agentSession.create", "sessionId": session, "fields": fields}
-digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-# Stock Orca's durable ledger requires a timestamp and 32 hex entropy digits.
-envelope = {"sessionId": session, "clientOperationId": str(time.time_ns() // 1_000_000) + "-" + uuid.uuid4().hex,
-            "expectedRuntimeFence": None, "payloadFingerprint": digest}
-assert call_busy_chat(rpc, "agentSession.create", {**fields, "envelope": envelope}).get("ok") is True
-YARD
+  guest_dev /usr/bin/python3 -B /tmp/orca-projects-helper.py create-chat "$worktree" claude || return 1
   for _ in $(seq 1 30); do
     after="$(worktree_tab_ids "$worktree")" || return 1
     tab="$(comm -13 <(sort <<<"$before") <(sort <<<"$after") | sed -n '1p')"
