@@ -725,18 +725,14 @@ func (cli *CLI) prepareInitExecutionPlan(ctx context.Context, loaded config.Load
 		}
 	}
 	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {
-		runtime.InitProfile = request.profile
 		if mode == initReset {
 			execution.resetBaseline, err = cli.prepareResetTeardownBaseline(ctx, loaded)
 			if err != nil {
 				return nil, err
 			}
 			execution.teardownResources = execution.resetBaseline.resources()
-			runtime.TeardownResources = slices.Clone(execution.teardownResources)
-			runtime.TeardownArtifacts = execution.resetBaseline.artifacts()
-			runtime.TeardownServices = execution.resetBaseline.execution.snapshot().Services
 		}
-		execution.platform = runtime
+		execution.platform = runtime.WithInitApproval(execution.approval())
 	}
 	if mode == initReconcile && cli.options.InitPlatform == nil {
 		execution.orphanIngress, err = cli.resourceService().PrepareOrphanIngress(ctx, loaded)
@@ -1553,25 +1549,25 @@ func (execution *initExecution) checkReleaseConfigOwnership(ctx context.Context,
 
 func (execution *initExecution) rebuildPlatform(cli *CLI) {
 	execution.platform = cli.initPlatform(execution.loaded, execution.powerYards)
+	execution.approvePlatform()
+}
+
+// approvePlatform hands what this plan approves so far to its platform.
+func (execution *initExecution) approvePlatform() {
 	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {
-		runtime.RuntimePlan = execution.runtimePlan
-		runtime.HookPlan = execution.hookPlan
-		runtime.InitProfile = execution.requestedProfile
-		if execution.mode == initReset {
-			runtime.TeardownResources = slices.Clone(execution.teardownResources)
-			runtime.TeardownArtifacts = execution.resetBaseline.artifacts()
-			runtime.TeardownServices = execution.resetBaseline.execution.snapshot().Services
-		}
-		runtime.ProvisionProfile = execution.provisionProfile
-		runtime.ApprovedPersist = execution.approvedPersist
-		runtime.ResourceCommand = execution.resourceCommand
-		runtime.ResourceArguments = slices.Clone(execution.resourceArguments)
-		if execution.integrationAdoption.AdoptionFingerprint != "" {
-			runtime.AdoptLegacyIntegrations = true
-			runtime.LegacyIntegrationFingerprint = execution.integrationAdoption.AdoptionFingerprint
-		}
-		execution.platform = runtime
+		execution.platform = runtime.WithInitApproval(execution.approval())
 	}
+}
+
+func (execution *initExecution) approval() ports.InitApproval {
+	approval := ports.InitApproval{Runtimes: execution.runtimePlan, Hooks: execution.hookPlan, Persist: execution.approvedPersist,
+		LegacyIntegrations: execution.integrationAdoption.AdoptionFingerprint,
+		Profile:            execution.requestedProfile, ProvisionProfile: execution.provisionProfile,
+		ResourceCommand: execution.resourceCommand, ResourceArguments: execution.resourceArguments}
+	if execution.mode == initReset {
+		approval.Reset = execution.resetBaseline.approval()
+	}
+	return approval
 }
 
 // authorizeRoot asks for root before the first change of init when a step is

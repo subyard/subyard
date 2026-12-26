@@ -1,0 +1,52 @@
+package cli
+
+import (
+	"context"
+	"io"
+	"reflect"
+	"testing"
+
+	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/uninstall"
+)
+
+// The root request builds the platform anew; every approved value has to
+// survive that.
+func TestInitApprovalSurvivesTheRootRequest(t *testing.T) {
+	program := newFixture(t).New(Options{})
+	persist := "persist"
+	snapshot := &teardownSnapshot{
+		Resources: []ports.TeardownResource{{Kind: "instance", Name: "yard"}},
+		Artifacts: []ports.TeardownArtifact{{Path: "/artifact"}},
+		Services:  []uninstall.RecoveryService{{Scope: "user"}},
+	}
+	baseline := &resetTeardownBaseline{execution: &teardownExecution{activeYard: &uninstall.RecoveryYard{Snapshot: snapshot}}}
+	execution := &initExecution{
+		loaded: config.Loaded{Context: domain.Context{YardName: "default"}}, mode: initReset,
+		runtimePlan: &reconcileruntime.ProfileRuntimePlan{}, hookPlan: &reconcileruntime.ProjectHookPlan{},
+		approvedPersist: &persist, integrationAdoption: reconcileruntime.IntegrationPlan{AdoptionFingerprint: "adoption"},
+		requestedProfile: "selected", provisionProfile: "provisioned",
+		resourceCommand: "resource", resourceArguments: []string{"up"}, resetBaseline: baseline,
+	}
+	approval := reflect.ValueOf(execution.approval())
+	for index := range approval.NumField() {
+		if approval.Field(index).IsZero() {
+			t.Errorf("init approves no %s", approval.Type().Field(index).Name)
+		}
+	}
+	if err := execution.authorizeRoot(context.Background(), program, io.Discard, "init"); err != nil {
+		t.Fatal(err)
+	}
+	runtime := execution.platform.(reconcileruntime.Runtime)
+	want := reconcileruntime.Runtime{}.WithInitApproval(execution.approval())
+	for _, name := range []string{"RuntimePlan", "HookPlan", "ApprovedPersist", "AdoptLegacyIntegrations", "LegacyIntegrationFingerprint",
+		"InitProfile", "ProvisionProfile", "ResourceCommand", "ResourceArguments", "TeardownResources", "TeardownArtifacts", "TeardownServices"} {
+		got, approved := reflect.ValueOf(runtime).FieldByName(name), reflect.ValueOf(want).FieldByName(name)
+		if approved.IsZero() || !reflect.DeepEqual(got.Interface(), approved.Interface()) {
+			t.Errorf("%s = %v after the root request, approved %v", name, got, approved)
+		}
+	}
+}

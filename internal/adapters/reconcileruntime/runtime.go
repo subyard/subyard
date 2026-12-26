@@ -1199,6 +1199,20 @@ func (runtime Runtime) bridgeFirewallPreflight(ctx context.Context) error {
 	return refusal
 }
 
+// WithInitApproval binds the platform to an approved init plan.
+func (runtime Runtime) WithInitApproval(approval ports.InitApproval) Runtime {
+	runtime.RuntimePlan, _ = approval.Runtimes.(*ProfileRuntimePlan)
+	runtime.HookPlan, _ = approval.Hooks.(*ProjectHookPlan)
+	runtime.ApprovedPersist = approval.Persist
+	runtime.AdoptLegacyIntegrations = approval.LegacyIntegrations != ""
+	runtime.LegacyIntegrationFingerprint = approval.LegacyIntegrations
+	runtime.InitProfile, runtime.ProvisionProfile = approval.Profile, approval.ProvisionProfile
+	runtime.ResourceCommand, runtime.ResourceArguments = approval.ResourceCommand, slices.Clone(approval.ResourceArguments)
+	runtime.TeardownResources, runtime.TeardownArtifacts = slices.Clone(approval.Reset.Resources), approval.Reset.Artifacts
+	runtime.TeardownServices = approval.Reset.Services
+	return runtime
+}
+
 func (runtime Runtime) Teardown(ctx context.Context) error {
 	if runtime.TeardownResources == nil || runtime.TeardownArtifacts == nil {
 		return errors.New("approved exact reset teardown inventory is required")

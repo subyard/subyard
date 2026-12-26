@@ -66,11 +66,7 @@ func (cli *CLI) prepareResourceBootstrap(ctx context.Context, loaded config.Load
 	if bootstrap.init != nil {
 		bootstrap.init.resourceCommand = definition.Command
 		bootstrap.init.resourceArguments = slices.Clone(arguments)
-		if runtime, ok := bootstrap.init.platform.(reconcileruntime.Runtime); ok {
-			runtime.ResourceCommand = definition.Command
-			runtime.ResourceArguments = slices.Clone(arguments)
-			bootstrap.init.platform = runtime
-		}
+		bootstrap.init.approvePlatform()
 	}
 	return bootstrap, nil
 }
@@ -205,10 +201,7 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 	}
 	if resourceDefinition == nil {
 		execution.provisionProfile = profile
-		if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {
-			runtime.ProvisionProfile = profile
-			execution.platform = runtime
-		}
+		execution.approvePlatform()
 	}
 	if bootstrap.selectionPath != "" && execution.integrationSelection != nil {
 		write := execution.integrationSelection.write

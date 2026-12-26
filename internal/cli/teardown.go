@@ -117,6 +117,10 @@ func (baseline *resetTeardownBaseline) artifacts() []ports.TeardownArtifact {
 	return append([]ports.TeardownArtifact{}, baseline.execution.snapshot().Artifacts...)
 }
 
+func (baseline *resetTeardownBaseline) approval() ports.ResetApproval {
+	return ports.ResetApproval{Resources: baseline.resources(), Artifacts: baseline.artifacts(), Services: baseline.execution.snapshot().Services}
+}
+
 func (baseline *resetTeardownBaseline) check(ctx context.Context, cli *CLI) error {
 	return cli.observeTeardownExecution(ctx, baseline.loaded, baseline.execution)
 }

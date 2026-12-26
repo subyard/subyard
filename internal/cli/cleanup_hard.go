@@ -840,10 +840,7 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 			}
 			platform := cli.initPlatform(loaded, nil)
 			if runtime, ok := platform.(reconcileruntime.Runtime); ok {
-				runtime.TeardownResources = baseline.resources()
-				runtime.TeardownArtifacts = baseline.artifacts()
-				runtime.TeardownServices = execution.snapshot().Services
-				platform = runtime
+				platform = runtime.WithInitApproval(ports.InitApproval{Reset: baseline.approval()})
 			}
 			if err := platform.Teardown(ctx); err != nil {
 				return err

@@ -54,11 +54,7 @@ type RecoveryYard struct {
 	RestartBindings map[string]string `json:",omitempty"`
 }
 
-type RecoveryService struct {
-	Scope     string   `json:"scope"`
-	Units     []string `json:"units"`
-	Artifacts []ports.TeardownArtifact
-}
+type RecoveryService = ports.RecoveryService
 
 // RecoveryProfileCheck pins a shipped owner's read-only conditional proof to
 // the same public hook and nonsecret installation context approved by the plan.
