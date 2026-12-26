@@ -1744,9 +1744,33 @@ one confirmation, then refreshes the Git cache transactionally. `sync push` tran
 committed checkout changes to the exact upstream without force; it never exports local overrides
 or creates a commit. Its optional `-m`/`--message` argument remains accepted for compatibility.
 Use typed writers with `--git` to create and push a setting change. A commit that Subyard writes ends
-with a `Subyard-Host: <HostID>` line that names the host that made it. Dirty, conflicted, detached,
-upstream-less or diverged checkouts fail closed; Subyard does not stash, merge, rebase, reset or
-resolve conflicts.
+with a `Subyard-Host: <HostID>` line that names the host that made it.
+
+Dirty, conflicted, detached, upstream-less or diverged checkouts fail closed. Subyard does not merge,
+rebase or resolve conflicts, and it never replaces the shared version. `sync pull --set-aside` takes
+the shared version on a dirty or diverged checkout: it first stores the local commits and the
+uncommitted and untracked files under a local name, `set-aside/<date>`. Subyard never sends it, and
+neither does an ordinary `git push`, also with `--all` or `--tags`; `--mirror` does. Files are stored
+as `git add` would commit them; a different staged version of a file gets its own commit. Ignored files
+stay in the directory. The command refuses a merge, cherry-pick or revert in progress, conflicts, a Git
+repository inside the checkout, and an ignored file that is in the way of the shared version. If it is
+interrupted, run it again; if Git then reports a leftover `index.lock` and no Git process runs in the
+checkout, remove that file first.
+
+`sync status` lists the names. Use plain Git to look at them, take something back or delete them:
+
+```sh
+cd "$(yard config sync path)"
+git for-each-ref refs/set-aside                          # the names
+git log --stat @{upstream}..set-aside/2026-12-24         # what was set aside
+git checkout set-aside/2026-12-24 -- shared/config.env   # take one file back
+git cherry-pick <commit>                                 # put one commit on the shared version
+git update-ref -d refs/set-aside/2026-12-24              # delete the name
+```
+
+Then publish with `yard config sync push`, or save a setting again with `yard config set --git`.
+Subyard never deletes a name.
+
 Git scalar edits require a clean checkout at its upstream commit and a cache that matches
 the source outside the selected edit. Publish or reconcile pending checkout changes separately.
 Run `yard config sync pull` to reconcile any other differences before retrying the edit.
