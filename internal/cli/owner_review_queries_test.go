@@ -123,9 +123,8 @@ func TestSettingsValidateReportsBrokenYardsBesideHealthyOnes(t *testing.T) {
 		if row := rows["typed"]; row.Valid || row.Incomplete || !slices.Equal(codes, []string{"vm-features-require-vm", "block-storage-requires-size"}) {
 			t.Fatalf("typed=%#v", row)
 		}
-		// A source error has no typed refusal, so the row names the command that explains it.
-		if row := rows["odd"]; row.Valid || !row.Incomplete || len(row.Refusals) != 0 ||
-			row.Next != "check the setting SSH_PORT; run yard -Y odd config validate on the owner to see the full reason" {
+		if row := rows["odd"]; row.Valid || row.Incomplete || row.Next != "" || len(row.Refusals) != 1 ||
+			row.Refusals[0].Code != "source-invalid" || !slices.Equal(row.Refusals[0].Names, []string{"SSH_PORT"}) {
 			t.Fatalf("odd=%#v", row)
 		}
 		// Conflicting old and new names have an exact repair.

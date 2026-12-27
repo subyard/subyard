@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/credential"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/safefs"
@@ -380,7 +381,7 @@ func (runtime *Runtime) writeRevision(ctx context.Context, scope ledgerScope, sp
 	command.Dir = runtime.config.RepositoryRoot
 	command.Env = runtime.config.Environment
 	command.Stdout = pending.File()
-	stderr := &limitedBuffer{limit: maximumOutput}
+	stderr := &childwork.BoundedOutput{Limit: maximumOutput}
 	command.Stderr = stderr
 	if err := command.Run(); err != nil {
 		return domain.CredentialMetadata{}, errors.New(firstNonEmpty(strings.TrimSpace(stderr.String()), "SOPS could not encrypt credential revision"))

@@ -63,9 +63,9 @@ func TestOperationRPCErrorCarriesEveryTypedConfigRefusalWithoutValues(t *testing
 	want := []rpc.Refusal{
 		{Source: "config", Code: "profile-requires-host-access",
 			Text: domain.NewConfigRefusal(domain.ConfigProfileRequiresHostAccess, profile).Error(),
-			Next: domain.NewConfigRefusal(domain.ConfigProfileRequiresHostAccess, profile).Next()},
+			Next: domain.NewConfigRefusal(domain.ConfigProfileRequiresHostAccess, profile).Next(), Names: []string{"route-client"}},
 		{Source: "config", Code: "role-forbids-setting", Text: "selected yard role forbids non-empty HOST_LINKS",
-			Next: domain.NewConfigRefusal(domain.ConfigRoleForbidsSetting, setting).Next()},
+			Next: domain.NewConfigRefusal(domain.ConfigRoleForbidsSetting, setting).Next(), Names: []string{"HOST_LINKS"}},
 	}
 	if !reflect.DeepEqual(data.Refusals, want) || !data.Incomplete || data.Gate != nil {
 		t.Fatalf("data = %+v", data)

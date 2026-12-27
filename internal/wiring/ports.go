@@ -125,14 +125,14 @@ func (grants sshAgentGrants) CaptureLock(ctx context.Context) (*ports.CapturedGr
 }
 
 // SSHAgentGrants keeps the SSH-agent grant of a yard.
-func (Native) SSHAgentGrants(yard domain.Context, dispatcher string, environment []string, stdin io.Reader, stdout, stderr io.Writer) sessions.SSHAgentGrants {
+func (Native) SSHAgentGrants(yard domain.Context, dispatcher string, environment []string) sessions.SSHAgentGrants {
 	return sshAgentGrants{sshagentruntime.Manager{Config: sshagentruntime.Config{
 		Directory:  sshagentruntime.Directory(yard.Paths.DataHome, yard.YardName),
 		Executable: dispatcher,
 		SSHPort:    yard.SSHPort, Developer: yard.DevUser,
 		IdentityFile:   filepath.Join(yard.Paths.DataHome, "ssh", "id_ed25519"),
 		KnownHostsFile: filepath.Join(yard.Paths.DataHome, "ssh", "known_hosts"),
-	}, Stdin: stdin, Stdout: stdout, Stderr: stderr, Environment: environment}}
+	}, Environment: environment}}
 }
 
 // Terminal runs host programs on the operator's streams.

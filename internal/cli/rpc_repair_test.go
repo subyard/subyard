@@ -124,7 +124,7 @@ func TestRefusalRepairNamesTheYardOfItsRecovery(t *testing.T) {
 	fixture, handler := shippedCommandSession(t, withYards("next"))
 	fixture.Write(filepath.Join(fixture.ConfigHome, "yards/next/config.env"), "SSH_PORT=2301\n", 0o600)
 	fault := handler.offerRepairs(rpc.RefusalError(rpc.CodeOperationFailed, "refused", rpc.ErrorData{Refusals: []rpc.Refusal{
-		{Source: rpc.RefusalSourceHost, Code: "test", Text: "Refused.", Action: &rpc.RefusalAction{Verb: "init", Command: "yard -Y next init"}},
+		{Source: rpc.RefusalSourceGate, Code: "test", Text: "Refused.", Action: &rpc.RefusalAction{Verb: "init", Command: "yard -Y next init"}},
 	}}))
 	data, _ := rpc.DecodeErrorData(fault)
 	if len(data.Refusals) != 1 || data.Refusals[0].Repair == nil || data.Refusals[0].Repair.Command != "init" || data.Refusals[0].Repair.Yard != "next" {

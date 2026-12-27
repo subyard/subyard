@@ -341,27 +341,5 @@ func (service *Service) advanceCheckout(ctx context.Context, prepared *PreparedP
 			)
 		}
 	}
-	if err := hardenCheckout(prepared.Checkout); err != nil {
-		return configsync.Plan{}, fmt.Errorf(
-			"protect exported configuration checkout: %w", err,
-		)
-	}
-	options := prepared.options
-	options.SourceRoot = prepared.Checkout
-	options.SourceIdentityRoot = prepared.Checkout
-	plan, err := configsync.BuildPlan(options)
-	if err != nil {
-		return configsync.Plan{}, fmt.Errorf(
-			"revalidate exported configuration: %w", err,
-		)
-	}
-	if plan.Digest != prepared.Preview.Digest {
-		return configsync.Plan{}, errors.New(
-			"configuration source or live settings changed after preview; rerun push",
-		)
-	}
-	if err := configsync.Apply(plan); err != nil {
-		return configsync.Plan{}, err
-	}
-	return plan, nil
+	return applyMovedCheckout(prepared.options, prepared.Checkout, prepared.Preview.Digest, "exported", "push")
 }

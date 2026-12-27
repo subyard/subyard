@@ -52,6 +52,16 @@
 - Installing OpenCode or ccusage no longer fails when the download server has a short outage: the
   download is retried for up to two minutes.
 
+### The yard option after the command
+
+- `-Y NAME` and `--yard NAME` now also work after the command: `yard status -Y work` is the same as
+  `yard -Y work status`, and shell completion offers yard names there. Naming two different yards in one
+  command is refused, also when both stand in front; before, the last one was used. Arguments behind `--`,
+  of `yard usage` and behind the verb of a profile resource such as `yard emu run` stay with the inner
+  program. `emu run`, `emu acquire` and `emu view` have their own `--yard` label, so name the yard before
+  the verb there: `yard emu -Y work run`.
+- An empty yard name, such as `-Y "$NAME"` with `NAME` unset, is refused. Before, it meant the default yard.
+
 ### One plan for a pull of shared settings
 
 - The plan of `yard config sync pull` now shows, before you confirm it, the received commits and settings
@@ -398,6 +408,13 @@
 
 ### Desktop clients
 
+- A wrong value or unknown name of a setting is now the refusal `source-invalid` with the setting in
+  `names`, in the errors of planned operations and in `settings.validate`. A configuration refusal
+  about a known setting, profile or integration lists its name in `names`, and `vocabulary.json` lists
+  the configuration and host refusal codes. A client of an older release shows a newer owner's refusal
+  without its file and line: run `config validate` on the owner to see them.
+- A confirmed operation that fails over Yard RPC now answers `operation_failed` instead of `internal`.
+  The message does not change.
 - Yard RPC contract revision 7 adds `settings.validate`, which checks the configuration of every
   local yard even when it does not load, `host.list`, which lists the connected hosts and their
   pinned SSH keys, and a `summary` in `settings.list`. The `yard.status` schema now declares

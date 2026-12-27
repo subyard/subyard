@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -15,18 +16,17 @@ import (
 )
 
 // configRefusalData collects the typed configuration refusals of err through
-// config.Diagnose, in its collected order. Only domain.ConfigRefusal values enter
-// the data: their texts name validated names only. Source diagnostics need the
-// config home to hide paths and stay with the owner's own diagnostics, so the
-// home is not passed and any such cause marks the data incomplete.
+// config.Diagnose, in its collected order. Their texts name validated names only,
+// so sources that differ only in their path are one refusal. The owner's own
+// diagnostics name the paths; any untyped cause marks the data incomplete.
 func configRefusalData(err error) rpc.ErrorData {
 	diagnostic := config.Diagnose("", err)
 	data := rpc.ErrorData{Incomplete: !diagnostic.Complete()}
-	for _, refusal := range diagnostic.Typed {
-		data.Refusals = append(data.Refusals, rpc.Refusal{
-			Source: rpc.RefusalSourceConfig, Code: refusal.Code.Name(),
-			Text: refusal.Text, Next: refusal.Next,
-		})
+	for _, typed := range diagnostic.Typed {
+		refusal := rpc.Refusal{Source: rpc.RefusalSourceConfig, Code: typed.Code, Text: typed.Text, Next: typed.Next, Names: typed.Names}
+		if !slices.ContainsFunc(data.Refusals, func(seen rpc.Refusal) bool { return reflect.DeepEqual(seen, refusal) }) {
+			data.Refusals = append(data.Refusals, refusal)
+		}
 	}
 	return data
 }
@@ -162,6 +162,18 @@ func gateRPCRefusal(code releasetransition.OutcomeCode, resource, text, retry st
 	return refusal
 }
 
+// ownerRefusalData reads the owner's typed refusals for local stderr. A refused
+// source is left to the owner's message, which alone names its file and line.
+func ownerRefusalData(fault *rpc.Error) (rpc.ErrorData, bool) {
+	data, _ := rpc.DecodeErrorData(fault)
+	count := len(data.Refusals)
+	data.Refusals = slices.DeleteFunc(data.Refusals, func(refusal rpc.Refusal) bool {
+		return refusal.Source == rpc.RefusalSourceConfig && refusal.Code == config.SourceInvalidCode
+	})
+	data.Incomplete = data.Incomplete || len(data.Refusals) != count
+	return data, len(data.Refusals) != 0
+}
+
 // ownerErrorReport renders an error carrying an owner RPC error for local
 // stderr. The owner's code and message pass through rpc.BoundText; with valid
 // typed data the message, which repeats the refusals, becomes a fixed summary
@@ -174,7 +186,7 @@ func ownerErrorReport(err error) (string, []string, bool) {
 	// The longest message an owner sends is a self-contained gate refusal.
 	summary := rpc.BoundText(fault.Message, maxGateMessage)
 	lines := ownerRefusalLines(fault)
-	if data, ok := rpc.DecodeErrorData(fault); ok {
+	if data, ok := ownerRefusalData(fault); ok {
 		summary = "the owner refused this request"
 		if data.Gate != nil {
 			summary = "the owner's release gate refused this command"
@@ -198,7 +210,7 @@ func ownerRefusalLines(err error) []string {
 	if !errors.As(err, &fault) {
 		return nil
 	}
-	data, ok := rpc.DecodeErrorData(fault)
+	data, ok := ownerRefusalData(fault)
 	if !ok {
 		return nil
 	}

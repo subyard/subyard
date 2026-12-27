@@ -112,7 +112,7 @@ func TestDisposableGenerationAndReservationRemainUntilVerifiedDrain(t *testing.T
 	if _, _, err := store.BeginScheduledRecovery(first.SlotID, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.FinishRecovery(first.SlotID, nil, "", ""); err != nil {
+	if _, err := store.FinishRecovery(first.SlotID, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	second, err := store.AcquireV3Slot(spec, "next", "SHA256:next", "yard", "Project", "next", "tests", "slot-001")
@@ -358,7 +358,7 @@ func TestCancelledAllocationWaitsForNativeCreationAndFencesLateGuest(t *testing.
 			if !deleted {
 				t.Fatal("late matching guest survived recovery")
 			}
-			if _, err := store.FinishRecovery(grant.SlotID, nil, "", ""); err != nil {
+			if _, err := store.FinishRecovery(grant.SlotID, nil, ""); err != nil {
 				t.Fatal(err)
 			}
 			slot, err = storeSlot(store, grant.SlotID)

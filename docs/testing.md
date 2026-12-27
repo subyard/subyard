@@ -124,7 +124,8 @@ Rules for a new test:
 3. Each behavior has one owning level. Testing it at a second level needs a stated reason.
 4. Name the product change that would make the test fail. If you cannot, do not add the test.
 5. Do not assert source text, extracted functions or copies of constants, except in an explicit
-   source-level contract.
+   source-level contract. Pin refusal text only at `CLI.Run`, in `--check --json` and in contract
+   fixtures; package tests use `errors.Is`, `errors.As` or the refusal code.
 6. Tests of the test tooling cover only the honesty of its verdict, such as exit codes, candidate
    identity and lease cleanup, not its wording.
 7. Put scale and combination matrices on pure functions; run one representative case with real
@@ -1120,6 +1121,31 @@ subyard-github run -- gh run list --workflow periodic-e2e.yml --branch BRANCH --
   --json databaseId,displayTitle,status,conclusion
 subyard-github run -- gh run watch RUN_ID --exit-status
 ```
+
+##### Ledger of red runs
+
+`dev/ci/red-runs.py` records what each red Periodic E2E run on `master` found, so that a month of
+runs shows which checks find defects and which only make noise. It decides nothing about the checks.
+
+```sh
+python3 dev/ci/red-runs.py LEDGER.tsv --since 2026-01-01 --cache DIR
+```
+
+It adds a line for each failed check of the finished scheduled and dispatched runs, then prints per
+check the runs, failures and causes, and the lines without a cause. The ledger is a tab-separated
+file outside this repository. Edit `class`, `reason` and `fix` by hand; the script never changes an
+existing line, and lines that start with `#` are comments. The classes are:
+
+- `product`: a defect in what Subyard ships;
+- `test`: a defect in the check, its fixture or the runner setup;
+- `service`: an external service, upstream package or GitHub itself failed;
+- `unknown`: the log does not prove a cause; `reason` says what is missing;
+- `unclassified`: nobody has looked yet.
+
+An Intel retry counts for the run that started it, and a check that failed in several jobs of one
+run counts once. A failed check in a batch job has its own line. Cancelled runs are left out. A
+check that passed on Re-run stays in the ledger. `--cache` keeps the answers about finished runs,
+so a later call reads only the new ones.
 
 Agent compatibility regressions run locally with
 `go test ./internal/adapters/statusruntime` and `bash tests/codex-agent-provision.sh`.

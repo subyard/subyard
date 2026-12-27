@@ -18,7 +18,7 @@ Protocol `version` is `1`. An absent operation ID defaults to the request ID.
 Responses may arrive out of request order: correlate by ID. A typed error has
 `code` and `message`; clients must not derive state by parsing that message.
 [`vocabulary.json`](vocabulary.json) owns the protocol version, methods, capabilities,
-error codes and event names. Errors in its `release-gate` group require owner repair.
+error codes, event names and refusal codes. Errors in its `release-gate` group require owner repair.
 
 ## Error refusals
 
@@ -30,7 +30,13 @@ letters, digits, `-` and `_`, a non-empty value-free `text`, and optionally the
 refused `resource`, a `next` step and a typed `action` (a `verb` in the same
 charset and the rendered `command`, which starts with `yard `). Configuration
 refusals name only validated profile, setting, integration or yard-kind names,
-never a setting value, secret or path. At most 32 refusals are sent; `omitted`
+never a setting value, secret or path; `names` lists those names, at most 16, in the
+order of the text. `source-invalid` (source `config`) is a wrong value, an unknown name or
+another error in a configuration source: `names` holds its setting when the
+owner knows it, an unknown name is not repeated, and
+the owner's diagnostics give the file and line. [`vocabulary.json`](vocabulary.json) lists the
+codes of the sources `config` and `host` under `refusalCodes`; those of `release-gate` are the
+error codes of that group. A client handles an unknown code by its text. At most 32 refusals are sent; `omitted`
 counts the rest. Texts are at most 512 bytes and contain no control or format
 characters. The owner leaves out a refusal outside these rules and marks the
 data `incomplete`, which also means the error had causes that are not typed
@@ -59,6 +65,8 @@ ignore it, and older owners omit it, in which case clients keep their fixed text
 for the error `code`. A relay built before error data existed drops `data` from
 the errors it forwards, so a client behind it also falls back to that fixed text.
 
+An `operation.execute` that fails without a more specific code answers `operation_failed`;
+engines before contract revision 7 answer `internal` with the same message.
 The owner keeps each failed request's full local error text with its request
 ID, operation ID, method and code; `yard logs --rpc` on the owner shows them.
 Clients may keep their own log of the failures they show generically; it must
@@ -541,7 +549,8 @@ them as `yard config validate --all-local` does. It also answers in an
 `owner-services` session, where the workspace configuration does not load.
 `refusals` have the shape and bounds of configuration refusals in error data.
 `incomplete:true` means that some causes have no typed refusal; `next` then names
-the exact repair, or the command that prints the full reason on the owner. `notes`
+the command that prints the full reason on the owner. With one exact repair, `next`
+names it in either case. `notes`
 list assignments that load but are `dead`, `deprecated` or `ignored`, with their
 setting, scope and source; `notesOmitted` counts the others. `inventoryValid:false`
 means that the local yards could not all be listed. Results carry no assigned
@@ -804,7 +813,8 @@ supported contract, records every entry it shipped with. Capabilities declare `s
 (`workspace` or `owner-services`), and `deprecated`: `null`, or the revision that
 deprecated the capability, set once and never changed. Deprecation does not
 remove support. Explicit `ident` values resolve generated identifier collisions
-and remain stable. New manifest sections are allowed; DTOs and their schemas
+and remain stable. An entry of `refusalCodes` lists codes of one source; codes added after
+its release get a new entry, such as `config-8`, with their own `since`. New manifest sections are allowed; DTOs and their schemas
 remain handwritten. A parameter added to a released method needs a capability
 added after that release, like a new method. A new capability prevents clients
 from calling the new method or using the new parameter on an older engine.

@@ -453,7 +453,7 @@ func TestImagePruneRetainsCurrentExpiredAndUnknownReferences(t *testing.T) {
 				if err := store.BeginRecovery("slot-001"); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := store.FinishRecovery("slot-001", nil, "", ""); err != nil {
+				if _, err := store.FinishRecovery("slot-001", nil, ""); err != nil {
 					t.Fatal(err)
 				}
 				if err := runtime.pruneImages(context.Background(), store, &registry, true); err != nil {
