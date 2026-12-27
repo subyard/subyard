@@ -851,7 +851,7 @@ expect_pq_value() { # <label> <value>
     value="$(operator_env env SOPS_AGE_KEY_FILE="$PQ_IDENTITY" bash -c 'set -o pipefail
       head="$(jq -rs "[.[] as \$r | select(([.[].parents // []] | flatten | index(\$r.revisionId)) == null) | \$r.revisionId] | .[]" "$1/keys/shared/records/$2"/*.json)"
       "$3" decrypt --input-type json --output-type json "$1/keys/shared/records/$2/$head.json" | jq -er .payload | base64 -d' \
-      _ "$SETTINGS" "$PQ_CREDENTIAL" "$OPERATOR_HOME/.subyard/tools/bin/sops")" || die "$1: SOPS does not decrypt the post-quantum value"
+      _ "$SETTINGS" "$PQ_CREDENTIAL" "$SETTINGS/tools/bin/sops")" || die "$1: SOPS does not decrypt the post-quantum value"
   fi
   [ "$value" = "$2" ] || die "$1: the post-quantum value differs"
 }

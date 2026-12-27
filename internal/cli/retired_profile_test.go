@@ -7,11 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/profile"
+	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
@@ -89,5 +91,45 @@ func TestCommandsWithAShippedRemovedProfileSelected(t *testing.T) {
 	loaded, err := fixture.New(Options{Stdout: io.Discard, Stderr: io.Discard}).loadContext("default")
 	if err != nil || len(loaded.EnvironmentProfiles.Requested) != 0 {
 		t.Fatalf("still selected: %v %v", loaded.EnvironmentProfiles.Requested, err)
+	}
+}
+
+// The final inspection of an update loads each yard with the profiles applied in
+// its guest. The notice follows the selection the operator wrote, not that record.
+func TestActiveReleaseNoticeFollowsTheWrittenSelection(t *testing.T) {
+	components, err := profile.LoadRetired("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(components, func(component profile.RetiredComponent) bool { return component.Notice != "" })
+	if index < 0 {
+		t.Skip("no removed profile declares a notice")
+	}
+	removed := components[index].ID
+	for _, test := range []struct {
+		written string
+		applied []string
+		want    int
+	}{{removed, []string{}, 1}, {"", []string{removed}, 0}} {
+		fixture := newFixture(t, withCheckoutConfig())
+		fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "default", "config.env"),
+			"CODING_TOOL_INTEGRATIONS=\nENVIRONMENT_PROFILES='"+test.written+"'\n", 0o600)
+		incus := lifecycleIncus()
+		instance := incus.Instances["subyard/yard"]
+		instance.Status = "Running"
+		incus.Instances["subyard/yard"] = instance
+		program := fixture.New(Options{Incus: incus, Stdout: io.Discard, Stderr: io.Discard, InitPlatform: &appliedProfilesPlatformFixture{
+			appliedSelectionPlatformFixture: &appliedSelectionPlatformFixture{initPlatformFixture: newInitPlatformFixture()}, profiles: test.applied, known: true}})
+		request := releasetransition.ProcessRequest{Mode: releasetransition.ProcessInspect, Yard: "default", ConfigHome: fixture.ConfigHome}
+		program.activation = &releaseConfiguration{request: request, repair: true, yards: map[string]releaseYardConfiguration{}}
+		loaded, err := program.resolveReleaseTransitionContext(t.Context(), "default", fixture.ConfigHome)
+		if err != nil || !slices.Equal(loaded.EnvironmentProfiles.Requested, test.applied) {
+			t.Fatalf("the active release does not load the applied profiles: %v %v", loaded.EnvironmentProfiles.Requested, err)
+		}
+		observation, err := program.retiredLeftoversActivation(request).Observe(t.Context(),
+			releasetransition.ReleasePair{From: "release-a", Target: "release-a"}, releasetransition.ReleaseLinks{Active: "release-a"})
+		if err != nil || !observation.Converged || len(observation.Warnings) != test.want {
+			t.Fatalf("written %q, applied %q: %#v %v", test.written, test.applied, observation, err)
+		}
 	}
 }
