@@ -624,6 +624,12 @@ func TestMigrationChildAsksThroughAskpass(t *testing.T) {
 		}
 		program := asRootless(fixture.New(Options{Environment: environment}), true)
 		program.openTerminal = func() (*os.File, error) { t.Error("opened the private terminal"); return nil, os.ErrNotExist }
+		// A migration child ends with its work; in this process its refresh would reach later tests.
+		t.Cleanup(func() {
+			program.rootSession.mu.Lock()
+			defer program.rootSession.mu.Unlock()
+			program.rootSession.stopRefresh()
+		})
 		err := program.prepareSudoPrivileges(context.Background(), io.Discard, 1000, "update")
 		if data, _ := rootRefusalData(err); child != (err == nil) || !child && data.Refusals[0].Code != rootAuthorizationUnavailable {
 			t.Errorf("migration child %t: %v", child, err)
