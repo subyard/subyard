@@ -1231,7 +1231,7 @@ sessions. Installation checks do not certify an interactive approval UI:
 | Backend | Shipped yard setting | Limit of the evidence |
 | --- | --- | --- |
 | Claude Code | `permissions.defaultMode = "bypassPermissions"`, with Bash allow. Native managed commit/push ask rules are enabled only in `prompt` mode. | Native SDK checks cover bypass/default, repeated Git approval, session allow updates, local/project allows and preservation of user/project denies. Those checks also cover `auto` with a synthetic classifier and the installed managed binary; they use the client's own classifier requests, so server-side auto-mode review is not covered. A native terminal fixture with explicit ask settings exposes only Yes/No and repeats the prompt. The Orca `managed-agents` lane covers stock Orca terminal arguments and Orca's built-in Claude chat with a synthetic model. Other IDE clients remain unverified; Subyard publishes no single-use guarantee for them. |
-| OpenCode V1 | Global allow by default. In `prompt` mode, `permission.bash` adds commit/push ask patterns. | **Unsupported for the strict single-use contract.** Native `once` prompts again; `always` permits a later matching command without another prompt. Project/agent/UI overrides can weaken the defaults. Direct launch remains available. |
+| OpenCode 1.x and 2.x | Global allow by default. In `prompt` mode, `permission.bash` adds commit/push ask patterns. | **Unsupported for the strict single-use contract.** Native `once` prompts again; `always` permits a later matching command without another prompt. Project/agent/UI overrides can weaken the defaults. Direct launch remains available. |
 | pi | `defaultProjectTrust = "always"`. | **Unsupported for the strict single-use contract.** Project trust is not a per-command approval gate; Subyard supplies no verified outer gate. Pi support is partial. Direct launch remains available. |
 
 `bypassPermissions` is the standard Claude mode in a yard, with `autoCompactEnabled: true`. Claude Code can offer on first launch to make
@@ -1292,12 +1292,13 @@ response; a client that permits persistent approval does not provide the single-
 Run `opencode-permission-check` in the intended project to inspect its native resolved V1 defaults
 without printing configuration. It reports configured protected/ordinary decisions and the count
 of agent permission overrides, then exits 3 with `unsupported-single-use` even when all checked
-Git commands ask. An unavailable native config/schema exits 2 with `unverified`. This diagnostic
+Git commands ask. An unavailable native config/schema exits 2 with `unverified`; OpenCode 2.x always
+gives this result, because it no longer has the `--pure` option. This diagnostic
 uses `opencode debug config --pure` (external plugins disabled), bounds native output to 1 MiB
 and ten seconds, and emits only fixed decisions (`allow`, `ask`, `deny`, `unknown`). It does not inspect saved session
 approvals, enforce rules, or certify an active client. In direct OpenCode, choose `once` or reject
-each request; `always` and auto approval are outside the contract. Experimental V2 plugins are
-not a managed Subyard surface. These limits also apply when Orca launches OpenCode.
+each request; `always` and auto approval are outside the contract. OpenCode 2.x reads the shipped V1
+permission format and applies its ask patterns. V2 plugins are not a managed Subyard surface. These limits also apply when Orca launches OpenCode.
 Direct use remains available. Unsupported approval guarantees do not mean an agent cannot run,
 and none of these settings creates an OS security boundary.
 

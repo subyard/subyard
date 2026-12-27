@@ -6,9 +6,11 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import selectors
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -23,13 +25,26 @@ def environment():
                 XDG_STATE_HOME=f"{home}/.local/state")
 
 
+def client_text(text, limit=2000):
+    """The printable end of client output, for a failure message."""
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)
+    return "".join(c for c in text if c.isprintable() or c == "\n").strip()[-limit:]
+
+
 def command(arguments, cwd, env, timeout=60):
     process = subprocess.Popen(arguments, cwd=cwd, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
-        output, _ = process.communicate(timeout=timeout)
+        try:
+            output, errors = process.communicate(timeout=timeout)
+            result = f"exited {process.returncode}"
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            output, errors = process.communicate(timeout=5)
+            result = f"did not finish in {timeout} s"
         if process.returncode:
-            raise ValueError(f"{arguments[0]} native probe exited {process.returncode}")
+            raise ValueError(f"{' '.join(arguments[:3])} {result}\n"
+                             f"stderr: {client_text(errors)}\nstdout: {client_text(output)}")
         if len(output) > 8 * 1024 * 1024:
             raise ValueError("native probe output exceeds bound")
         return output
@@ -52,26 +67,35 @@ def check_metadata(skills, expected, client):
 
 
 def codex(cwd, env, expected):
+    errors = tempfile.TemporaryFile()
     process = subprocess.Popen(["codex", "app-server"], cwd=cwd, env=env,
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, start_new_session=True)
+                               stderr=errors, start_new_session=True)
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
     pending = b""
     total = 0
     deadline = time.monotonic() + 60
 
+    def failure(message, detail=""):
+        errors.seek(0)
+        return ValueError(f"Codex {message} {client_text(detail)}\n"
+                          f"stderr: {client_text(errors.read().decode(errors='replace'))}")
+
     def rpc(identifier, method, params):
         nonlocal pending, total
-        process.stdin.write((json.dumps(dict(id=identifier, method=method, params=params)) + "\n").encode())
-        process.stdin.flush()
+        try:
+            process.stdin.write((json.dumps(dict(id=identifier, method=method, params=params)) + "\n").encode())
+            process.stdin.flush()
+        except BrokenPipeError:
+            raise failure(f"exited before {method}") from None
         while time.monotonic() < deadline:
             while b"\n" in pending:
                 line, pending = pending.split(b"\n", 1)
                 response = json.loads(line)
                 if response.get("id") == identifier:
                     if "error" in response:
-                        raise ValueError(f"Codex {method} rejected")
+                        raise failure(f"{method} rejected:", json.dumps(response["error"]))
                     return response["result"]
             if not selector.select(max(0, deadline - time.monotonic())):
                 break
@@ -82,7 +106,7 @@ def codex(cwd, env, expected):
             if total > 8 * 1024 * 1024:
                 raise ValueError("Codex output exceeds bound")
             pending += chunk
-        raise ValueError(f"Codex {method} did not complete")
+        raise failure(f"{method} did not complete")
 
     try:
         rpc(0, "initialize", dict(clientInfo=dict(name="subyard-skill-probe", title="Subyard skill probe", version="1")))
@@ -91,7 +115,7 @@ def codex(cwd, env, expected):
         result = rpc(1, "skills/list", dict(cwds=[str(cwd)], forceReload=True))
         entries = result["data"]
         if len(entries) != 1 or entries[0].get("errors"):
-            raise ValueError("Codex native loader returned errors")
+            raise failure("native loader returned errors:", json.dumps([entry.get("errors") for entry in entries]))
         check_metadata(entries[0]["skills"], expected, "codex")
     finally:
         selector.close()
@@ -107,6 +131,8 @@ def codex(cwd, env, expected):
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
+        process.stdout.close()
+        errors.close()
 
 
 def strings(value):
@@ -187,8 +213,18 @@ def claude(cwd, env, expected):
 
 
 def opencode(cwd, env, expected):
-    output = command(["opencode", "debug", "skill"], cwd, env)
-    check_metadata(json.loads(output), expected, "opencode")
+    deadline = time.monotonic() + 60
+    try:
+        # The background server answers before it has registered the skills.
+        while True:
+            output = command(["opencode", "api", "skill.list", "--param", f"location[directory]={cwd}"], cwd, env)
+            skills = json.loads(output)["data"]
+            if expected.keys() <= {skill["name"] for skill in skills} or time.monotonic() >= deadline:
+                break
+            time.sleep(1)
+        check_metadata(skills, expected, "opencode")
+    finally:
+        command(["opencode", "service", "stop"], cwd, env)
 
 
 def main():
