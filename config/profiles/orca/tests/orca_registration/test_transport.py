@@ -504,7 +504,6 @@ class LostAddResendTests(unittest.TestCase):
         listener.listen()
         listener.settimeout(0.2)
         stopped = threading.Event()
-        self.addCleanup(stopped.set)
 
         def serve():
             while not stopped.is_set():
@@ -536,6 +535,7 @@ class LostAddResendTests(unittest.TestCase):
         worker = threading.Thread(target=serve, daemon=True)
         worker.start()
         self.addCleanup(worker.join, 10)
+        self.addCleanup(stopped.set)
 
         def run():
             rpc = RuntimeRPC(meta, timeout=3, deadline=time.monotonic() + 30)
