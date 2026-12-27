@@ -222,7 +222,8 @@ class StockProbeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "home").mkdir()
             (Path(directory) / "home/unpacked.asar").write_text("synthetic-private-payload")
-            process = subprocess.Popen(["sleep", "60"], start_new_session=True)
+            # The profile suite has a "sleep" in PATH that ends at once.
+            process = subprocess.Popen(["/usr/bin/sleep", "60"], start_new_session=True)
             try:
                 with contextlib.redirect_stderr(io.StringIO()) as output:
                     probe.print_stalled_session(process.pid, Path(directory), "state")
