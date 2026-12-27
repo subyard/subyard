@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -393,6 +394,18 @@ func TestInspectNetworkReturnsEndpointFailures(t *testing.T) {
 	_, err := New(fake.socket, "projects").InspectNetwork(context.Background(), nil)
 	if err == nil || !strings.Contains(err.Error(), "list default project networks") {
 		t.Fatalf("network endpoint failure = %v", err)
+	}
+
+	// Only Incus's answer that a project does not exist makes it missing.
+	delete(fake.failures, "GET /1.0/networks")
+	yard := yardnetwork.Yard{Name: "gone", Project: "gone", Instance: "yard-gone", Network: "incusbr0"}
+	for _, status := range []int{http.StatusNotFound, http.StatusForbidden, http.StatusServiceUnavailable} {
+		fake.failures["GET /1.0/projects/gone"] = status
+		snapshot, err := New(fake.socket, "projects").InspectNetwork(context.Background(), []yardnetwork.Yard{yard})
+		missing := err == nil && slices.ContainsFunc(snapshot.Yards, func(y yardnetwork.ObservedYard) bool { return y.Yard == yard && !y.ProjectFound })
+		if missing != (status == http.StatusNotFound) || (err == nil) != missing {
+			t.Fatalf("project read answered %d: missing = %t, %v", status, missing, err)
+		}
 	}
 }
 

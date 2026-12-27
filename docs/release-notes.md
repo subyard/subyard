@@ -1,5 +1,15 @@
 # Release notes
 
+## Unreleased
+
+### Isolated yards beside a deleted Incus project
+
+- With network isolation on, a yard whose Incus project was deleted outside Subyard no longer stops the
+  other yards from starting, also at boot. Before, each start failed with "yard NAME is missing its
+  project/profile". `yard init` of another yard, `yard teardown` and `yard network reconcile` work again too.
+- The saved network address of the missing yard stays reserved. `yard start` and `yard network status` name
+  the yard; run `yard -Y NAME teardown` to remove its saved network settings.
+
 ## 0.43.0
 
 ### The `openclaw` profile is removed
