@@ -24,7 +24,7 @@ func (cli *CLI) sshAgentGrant(loaded config.Loaded, definition command.Definitio
 	return sessions.SSHAgent{
 		Yard: loaded.Context, Remote: domain.RemotePolicy(definition.Remote),
 		Grants: cli.native().SSHAgentGrants(loaded.Context, cli.options.DispatcherPath,
-			environmentList(cli.env, map[string]string{"SSH_ASKPASS_REQUIRE": "never"}), cli.options.Stdin, cli.options.Stdout, cli.options.Stderr),
+			environmentList(cli.env, map[string]string{"SSH_ASKPASS_REQUIRE": "never"})),
 		Interactive: cli.operatorTerminal,
 		Incus:       cli.statusPorts,
 		Orchestrator: func() *application.Orchestrator {
@@ -116,7 +116,7 @@ func (cli *CLI) writeSSHAgentStatus(status domain.SSHAgentStatus, machine bool) 
 
 // sshAgentGrants inspects and revokes a yard's grant; it cannot unlock.
 func (cli *CLI) sshAgentGrants(yard domain.Context) sessions.SSHAgentGrants {
-	return cli.native().SSHAgentGrants(yard, "", nil, nil, nil, nil)
+	return cli.native().SSHAgentGrants(yard, "", nil)
 }
 
 // sshAgentStatus is the key grant of a local yard; nil when it cannot be read.

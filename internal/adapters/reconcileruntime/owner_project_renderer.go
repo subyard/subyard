@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/Subyard/Subyard/internal/childwork"
 )
 
 const ownerProjectRenderer = "scripts/lib/project-config.sh"
@@ -23,9 +25,9 @@ func (runtime Runtime) renderProjectConfig(ctx context.Context, helper []byte) (
 		command.Env[index] = runtime.bindingPath(command.Env[index])
 	}
 	command.Stdin = io.MultiReader(bytes.NewReader(helper), bytes.NewBufferString("\nsubyard_project_config_render\n"))
-	output := &profileRuntimeBoundedBuffer{limit: 32 << 20}
+	output := &childwork.BoundedOutput{Limit: 32 << 20}
 	command.Stdout, command.Stderr = output, io.Discard
-	if err := command.Run(); err != nil || output.exceeded {
+	if err := command.Run(); err != nil || output.Overflow {
 		return nil, errors.New("original owner project rendering unavailable")
 	}
 	return bytes.Clone(output.Bytes()), nil

@@ -108,6 +108,14 @@ func TestScanCheckoutsRefusalsAndProvenAbsence(t *testing.T) {
 	}
 }
 
+// A cut report must not be read as a complete one, even if the rest of it was padding.
+func TestDiscoveryRefusesAReportOverTheLimit(t *testing.T) {
+	fakeDiscovery(t, `{"errors":[]}`+strings.Repeat("\n", discoveryReportLimit))
+	if err := advanceDiscovery("/workspaces", "/state"); err == nil || err.Error() != "checkout discovery failed: output limit exceeded" {
+		t.Fatalf("oversized report: %v", err)
+	}
+}
+
 func TestRegistrationStateStaysReadableByEarlierReleases(t *testing.T) {
 	dir := testkit.TempDir(t)
 	testkit.WriteFile(t, filepath.Join(dir, "projects.json"), []byte(fmt.Sprintf(`{"example":{"id":%q,"pending":"space has live terminals"}}`, spaceID("example"))), 0o600)

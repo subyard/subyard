@@ -224,7 +224,7 @@ func (store LeaseStore) now() time.Time {
 
 func (store LeaseStore) Status() (LeasePool, error) {
 	var result LeasePool
-	err := store.withLock(true, func(pool *LeasePool) error {
+	err := store.withLock(func(pool *LeasePool) error {
 		result = *pool
 		result.Slots = append([]LeaseSlot(nil), pool.Slots...)
 		return nil
@@ -363,7 +363,7 @@ func (store LeaseStore) acquireSlot(
 		return LeaseGrant{}, errors.New("invalid display metadata")
 	}
 	var grant LeaseGrant
-	err := store.withLock(true, func(pool *LeasePool) error {
+	err := store.withLock(func(pool *LeasePool) error {
 		if err := store.updateFence(); err != nil {
 			return err
 		}
@@ -525,7 +525,7 @@ func (slot LeaseSlot) failedDrainState() SlotState {
 }
 
 func (store LeaseStore) FinishDrain(slotID string, stopErr error) error {
-	return store.withLock(true, func(pool *LeasePool) error {
+	return store.withLock(func(pool *LeasePool) error {
 		slot, err := findSlot(pool, slotID)
 		if err != nil {
 			return err
@@ -572,7 +572,7 @@ func PoolOperationBinding(pool LeasePool) string {
 // allocation scope. Existing renew/release remain valid. The ordinary broker
 // drain owns physical cleanup; no post-fence acquire can reuse a captured slot.
 func (store LeaseStore) FenceExpectedPool(expected string) error {
-	return store.withLock(true, func(pool *LeasePool) error {
+	return store.withLock(func(pool *LeasePool) error {
 		if len(expected) != 64 || PoolOperationBinding(*pool) != expected {
 			return ErrLeaseTargetStale
 		}
@@ -583,7 +583,7 @@ func (store LeaseStore) FenceExpectedPool(expected string) error {
 }
 
 func (store LeaseStore) OpenAdmission() error {
-	return store.withLock(true, func(pool *LeasePool) error {
+	return store.withLock(func(pool *LeasePool) error {
 		pool.AdmissionClosed = false
 		pool.SchemaVersion = LeaseSchemaVersion
 		return nil
@@ -591,7 +591,7 @@ func (store LeaseStore) OpenAdmission() error {
 }
 
 func (store LeaseStore) BeginDrainAll(reason string) error {
-	return store.withLock(true, func(pool *LeasePool) error {
+	return store.withLock(func(pool *LeasePool) error {
 		for index := range pool.Slots {
 			slot := &pool.Slots[index]
 			if slot.State != SlotHeld && slot.State != SlotProvisioning {
@@ -615,7 +615,7 @@ func (store LeaseStore) BeginExpectedDrain(
 		return false, err
 	}
 	started := false
-	err := store.withLock(true, func(pool *LeasePool) error {
+	err := store.withLock(func(pool *LeasePool) error {
 		slot, err := findSlot(pool, expected.SlotID)
 		if err != nil {
 			return err
@@ -662,7 +662,7 @@ func (store LeaseStore) SetQuarantineIncident(
 		!brokerRecordID.MatchString(incidentID) {
 		return errors.New("invalid quarantine incident identity")
 	}
-	return store.withLock(true, func(pool *LeasePool) error {
+	return store.withLock(func(pool *LeasePool) error {
 		slot, err := findSlot(pool, slotID)
 		if err != nil {
 			return err
@@ -683,7 +683,7 @@ func (store LeaseStore) InterruptRecovery(slotID string, cause error) error {
 	if cause == nil {
 		return errors.New("interrupted recovery cause is required")
 	}
-	return store.withLock(true, func(pool *LeasePool) error {
+	return store.withLock(func(pool *LeasePool) error {
 		slot, err := findSlot(pool, slotID)
 		if err != nil {
 			return err
@@ -705,7 +705,7 @@ func (store LeaseStore) BeginScheduledRecovery(
 ) (LeaseSlot, bool, error) {
 	var snapshot LeaseSlot
 	started := false
-	err := store.withLock(true, func(pool *LeasePool) error {
+	err := store.withLock(func(pool *LeasePool) error {
 		slot, err := findSlot(pool, slotID)
 		if err != nil {
 			return err
@@ -745,7 +745,7 @@ func (store LeaseStore) BeginExpectedRecovery(
 	}
 	var snapshot LeaseSlot
 	started := false
-	err := store.withLock(true, func(pool *LeasePool) error {
+	err := store.withLock(func(pool *LeasePool) error {
 		slot, err := findSlot(pool, expected.SlotID)
 		if err != nil {
 			return err
@@ -785,10 +785,10 @@ func slotMatchesLeaseIdentity(slot LeaseSlot, expected LeaseIdentity) bool {
 func (store LeaseStore) FinishRecovery(
 	slotID string,
 	cause error,
-	failureEventID, incidentID string,
+	failureEventID string,
 ) (LeaseSlot, error) {
 	var snapshot LeaseSlot
-	err := store.withLock(true, func(pool *LeasePool) error {
+	err := store.withLock(func(pool *LeasePool) error {
 		slot, err := findSlot(pool, slotID)
 		if err != nil {
 			return err
@@ -805,12 +805,6 @@ func (store LeaseStore) FinishRecovery(
 					return errors.New("invalid recovery failure event identity")
 				}
 				slot.LastFailureEventID = failureEventID
-			}
-			if incidentID != "" {
-				if !brokerRecordID.MatchString(incidentID) {
-					return errors.New("invalid recovery incident identity")
-				}
-				slot.IncidentID = incidentID
 			}
 			slot.NextRecoveryAt = now.Add(recoveryDelay(slot.RecoveryAttempt))
 			slot.RecoveryStartedAt = time.Time{}
@@ -965,7 +959,7 @@ func recoveryDelay(attempt uint64) time.Duration {
 func (store LeaseStore) mutateOwned(
 	grant LeaseGrant, mutate func(*LeaseSlot, time.Time) error,
 ) error {
-	return store.withLock(true, func(pool *LeasePool) error {
+	return store.withLock(func(pool *LeasePool) error {
 		slot, err := findSlot(pool, grant.SlotID)
 		if err != nil {
 			return err
@@ -978,7 +972,7 @@ func (store LeaseStore) mutateOwned(
 	})
 }
 
-func (store LeaseStore) withLock(write bool, operation func(*LeasePool) error) error {
+func (store LeaseStore) withLock(operation func(*LeasePool) error) error {
 	if store.SlotCount < 1 {
 		return errors.New("slot count must be positive")
 	}
@@ -986,16 +980,11 @@ func (store LeaseStore) withLock(write bool, operation func(*LeasePool) error) e
 		if err := reconcileSlotCount(pool, store.SlotCount); err != nil {
 			return err
 		}
-		before, _ := json.Marshal(*pool)
 		expireStale(pool, store.now())
 		if err := operation(pool); err != nil {
 			return err
 		}
-		after, _ := json.Marshal(*pool)
-		if write || string(before) != string(after) {
-			return store.writePool(*pool)
-		}
-		return nil
+		return store.writePool(*pool)
 	})
 }
 

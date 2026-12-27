@@ -26,24 +26,23 @@ import (
 )
 
 type verifiedPublishedCandidate struct {
-	commandManifestBound  bool
-	commandManifestDigest releasetransition.Fingerprint
-	projectCreatorDigest  [sha256.Size]byte
-	producerEvidence      uninstall.ProducerEvidence
-	candidate             publishedCandidate
-	root                  *os.File
-	engine                *os.File
-	manifestDigest        releasetransition.Fingerprint
-	registryDigest        releasetransition.Fingerprint
-	checkpointRaw         []byte
-	checkpointDigest      [sha256.Size]byte
-	rollbackRaw           []byte
-	rollbackDigest        [sha256.Size]byte
-	rollbackBound         bool
-	version               string
-	inventory             map[string]bool // true for directories
-	published             bool
-	updatePathRaw         []byte // manifest-bound update path table; nil when absent
+	commandManifestBound bool
+	projectCreatorDigest [sha256.Size]byte
+	producerEvidence     uninstall.ProducerEvidence
+	candidate            publishedCandidate
+	root                 *os.File
+	engine               *os.File
+	manifestDigest       releasetransition.Fingerprint
+	registryDigest       releasetransition.Fingerprint
+	checkpointRaw        []byte
+	checkpointDigest     [sha256.Size]byte
+	rollbackRaw          []byte
+	rollbackDigest       [sha256.Size]byte
+	rollbackBound        bool
+	version              string
+	inventory            map[string]bool // true for directories
+	published            bool
+	updatePathRaw        []byte // manifest-bound update path table; nil when absent
 }
 
 func (candidate *verifiedPublishedCandidate) Close() error {
@@ -165,7 +164,6 @@ func verifyOpenCandidateFiles(verified *verifiedPublishedCandidate, expectedDige
 			}
 			if err == nil && entry.path == "config/commands.registry" {
 				verified.commandManifestBound = true
-				verified.commandManifestDigest = releasetransition.Fingerprint(hex.EncodeToString(entry.digest[:]))
 			}
 			if err == nil && (entry.path == "config/systemd/subyard-power-reconcile.service.in" ||
 				entry.path == "config/systemd/subyard-keys-sync.service.in" || entry.path == "config/systemd/subyard-keys-sync.timer.in") {
@@ -641,7 +639,7 @@ func (runtime *Runtime) invokeVerifiedCandidateTransition(
 	if err != nil {
 		return releasetransition.ProcessResponse{}, err
 	}
-	var stdout boundedResponseBuffer
+	stdout := childwork.BoundedOutput{Limit: maximumCandidateResponseBytes + 1}
 	if err := runtime.runVerifiedCandidateRequest(
 		ctx, candidate, request.RuntimeRoot, []string{"_release-transition"},
 		bytes.NewReader(append(payload, '\n')), &stdout, grant, &request,
@@ -649,7 +647,7 @@ func (runtime *Runtime) invokeVerifiedCandidateTransition(
 		return releasetransition.ProcessResponse{},
 			fmt.Errorf("candidate release transition failed: %w", err)
 	}
-	if stdout.Len() > maximumCandidateResponseBytes {
+	if len(stdout.Bytes()) > maximumCandidateResponseBytes {
 		return releasetransition.ProcessResponse{}, errors.New("candidate release transition response is too large")
 	}
 	var response releasetransition.ProcessResponse
@@ -662,20 +660,6 @@ func (runtime *Runtime) invokeVerifiedCandidateTransition(
 }
 
 const maximumCandidateResponseBytes = 1 << 20
-
-type boundedResponseBuffer struct{ bytes.Buffer }
-
-func (buffer *boundedResponseBuffer) Write(payload []byte) (int, error) {
-	written := len(payload)
-	remaining := maximumCandidateResponseBytes + 1 - buffer.Len()
-	if remaining > len(payload) {
-		remaining = len(payload)
-	}
-	if remaining > 0 {
-		_, _ = buffer.Buffer.Write(payload[:remaining])
-	}
-	return written, nil
-}
 
 func (runtime *Runtime) pinCandidateRoot(candidate *verifiedPublishedCandidate) error {
 	if candidate == nil || candidate.root == nil {

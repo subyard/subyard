@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerpublication"
 	"github.com/Subyard/Subyard/internal/ownerroute"
@@ -682,7 +683,8 @@ func (runtime Runtime) readinessRecord(ctx context.Context, definition resource.
 		probe := exec.CommandContext(ctx, definition.HandlerPath(), "readiness")
 		probe.Env = runtime.probeEnvironment(definition)
 		probe.Stdout = &stdout
-		err = runBounded(probe)
+		childwork.Probe(probe)
+		err = probe.Run()
 	}
 	var readiness resource.Readiness
 	if err == nil && ctx.Err() == nil {
@@ -832,20 +834,7 @@ func (runtime Runtime) profileCheck(ctx context.Context, definition profile.Defi
 	if stderr != nil {
 		probe.Env, probe.Stderr = append(probe.Env, "SUBYARD_PROFILE_DIAGNOSTICS=1"), stderr
 	}
-	return runBounded(probe)
-}
-
-// runBounded runs a read-only profile probe in its own process group, so its
-// context ends every descendant.
-func runBounded(probe *exec.Cmd) error {
-	probe.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	probe.Cancel = func() error {
-		if probe.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-probe.Process.Pid, syscall.SIGKILL)
-	}
-	probe.WaitDelay = 2 * time.Second
+	childwork.Probe(probe)
 	return probe.Run()
 }
 

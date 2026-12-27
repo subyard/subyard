@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -15,13 +16,13 @@ import (
 // inspectVMQEMURollback refuses an older reader before it can mutate rollback
 // state when a reporting VM already carries the headless owner value.
 func (runtime *Runtime) inspectVMQEMURollback(ctx context.Context, target *verifiedPublishedCandidate, request releasetransition.ProcessRequest) ([]string, error) {
-	var output boundedResponseBuffer
+	output := childwork.BoundedOutput{Limit: maximumCandidateResponseBytes + 1}
 	metadataErr := runtime.runVerifiedCandidate(ctx, target, request.RuntimeRoot, []string{"--command-effect", "_vm-start-policy"}, nil, &output, "")
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	// This hidden command was introduced together with the headless reader.
-	if target.commandManifestBound && metadataErr == nil && output.Len() <= maximumCandidateResponseBytes && strings.TrimSpace(output.String()) == "mutate" {
+	if target.commandManifestBound && metadataErr == nil && len(output.Bytes()) <= maximumCandidateResponseBytes && strings.TrimSpace(output.String()) == "mutate" {
 		return nil, nil
 	}
 	root := runtime.config.RepositoryRoot

@@ -78,6 +78,33 @@ _yard() {
   fi
 
   cmd="${COMP_WORDS[cmdidx]}"
+  # A yard named after the command is no argument of it: drop it, so that the positions below
+  # are those of the command's own arguments. The engine says which commands take it there.
+  local yard_options index
+  yard_options="$("${COMP_WORDS[0]}" --command-yard "$cmd" 2>/dev/null || true)"
+  if [ -n "$yard_options" ]; then
+    [ "$cmdidx" -eq 1 ] || yard_options=''
+    words=()
+    for ((index = 0; index < cword; index++)); do
+      if [ "$index" -gt "$cmdidx" ]; then
+        case "${COMP_WORDS[index]}" in
+          --) yard_options=''; words+=("${COMP_WORDS[@]:index:cword-index}"); break ;;
+          -Y | --yard | --yard=*)
+            yard_options=''
+            case "${COMP_WORDS[index]}:${COMP_WORDS[index+1]}" in
+              --yard:=) index=$((index + 2)) ;;
+              -Y:* | --yard:*) index=$((index + 1)) ;;
+            esac
+            continue
+            ;;
+        esac
+      fi
+      words+=("${COMP_WORDS[index]}")
+    done
+    cword=${#words[@]}
+    local -a COMP_WORDS=("${words[@]}" "$cur")
+    prev="${COMP_WORDS[cword-1]}"
+  fi
   local provider command_options command_verbs filenames=false
   provider="$("${COMP_WORDS[0]}" --command-completion "$cmd" 2>/dev/null || true)"
   command_options="$("${COMP_WORDS[0]}" --command-options "$cmd" 2>/dev/null || true)"
@@ -205,6 +232,12 @@ _yard() {
       fi
       ;;  # otherwise: leave to default
   esac
+  if [ -n "$yard_options" ]; then
+    case "$provider:$cur" in
+      *:-* | teardown:* | stop:* | simple:* | status:*)
+        local IFS=$' \t\n'; COMPREPLY+=( $(compgen -W "$yard_options" -- "$cur") ) ;;
+    esac
+  fi
   # Do not mark commands, options, profiles or yard names as filenames: a matching
   # directory in the current checkout must not append '/' to those candidates.
   if $filenames; then compopt -o filenames 2>/dev/null || true; fi

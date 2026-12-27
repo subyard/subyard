@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -107,6 +108,53 @@ func TestRPCOperationCopiesMutableMaps(t *testing.T) {
 	}
 	if _, ok := program.ownerRoutes.Discovered["existing-owner"]; !ok || len(program.ownerRoutes.Discovered) != 1 {
 		t.Fatalf("operation changed session discovered owners: %#v", program.ownerRoutes.Discovered)
+	}
+}
+
+// The code tells a failed step from a cancelled one and a missed deadline.
+func TestRPCExecuteFailureHasItsOwnCode(t *testing.T) {
+	for _, test := range []struct {
+		cause error
+		want  rpc.Error
+	}{
+		{errors.New("the step failed"), rpc.Error{Code: rpc.CodeOperationFailed, Message: "the step failed"}},
+		{fmt.Errorf("step: %w", context.Canceled), rpc.Error{Code: rpc.CodeCancelled, Message: "operation cancelled"}},
+		{fmt.Errorf("step: %w", context.DeadlineExceeded), rpc.Error{Code: rpc.CodeDeadlineExceeded, Message: "operation deadline exceeded"}},
+	} {
+		t.Run(string(test.want.Code), func(t *testing.T) {
+			runner := &testkit.ScriptedAdapter{Steps: []testkit.AdapterStep{{Err: test.cause}}}
+			program := newFixture(t).New(Options{AdapterRunner: runner, Incus: powerScriptedIncus(runner, nil), NetworkPolicy: allowTestNetworkPolicy()})
+			loaded, err := program.loadContext("default")
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := &rpcHandler{cli: program, loaded: loaded, plans: make(map[string]*preparedCommand)}
+			client, server := net.Pipe()
+			defer client.Close()
+			go func() {
+				_ = (rpc.Session{Capabilities: rpc.CapabilitiesForSession("workspace"), Handler: handler}).Serve(context.Background(), server, server)
+			}()
+			codec := rpc.NewCodec(client, client)
+			var response rpc.Response
+			for _, request := range []rpc.Request{
+				{Method: rpc.MethodRpcNegotiate},
+				{Method: rpc.MethodOperationPlan, OperationID: "op", Params: json.RawMessage(`{"command":"start","arguments":[]}`)},
+				{Method: rpc.MethodOperationExecute, OperationID: "op", Params: json.RawMessage(`{"confirmed":true}`)},
+			} {
+				request.Version, request.Type, request.ID = rpc.ProtocolVersion, "request", request.Method
+				if err := codec.Write(request); err != nil {
+					t.Fatal(err)
+				}
+				for response = (rpc.Response{}); response.Type != "response"; {
+					if response, err = codec.ReadResponse(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if response.Error == nil || response.Error.Code != test.want.Code || response.Error.Message != test.want.Message {
+				t.Fatalf("error = %+v", response.Error)
+			}
+		})
 	}
 }
 

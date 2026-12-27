@@ -159,7 +159,7 @@ func TestLoopProtectionCountingRules(t *testing.T) {
 			if err != nil || !started {
 				t.Fatalf("begin recovery: %v %v", started, err)
 			}
-			_, err = store.FinishRecovery("slot-001", errors.New("still broken"), "", "")
+			_, err = store.FinishRecovery("slot-001", errors.New("still broken"), "")
 			brokerMust(t, err)
 		}
 		slot, _ := storeSlot(store, "slot-001")

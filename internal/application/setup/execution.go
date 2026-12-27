@@ -53,10 +53,9 @@ type Execution struct {
 	ApprovedPersist *string
 	Adoption        *yardAdoption
 	// legacyLeftover says a registered yard still has a legacy record to remove.
-	LegacyLeftover       bool
-	ResourceCommand      string
-	ResourceArguments    []string
-	ProvisionProfile     string
+	LegacyLeftover bool
+	// Continues says that another command runs after this init.
+	Continues            bool
 	RequestedProfile     string
 	ProfileProvision     *profiles.Provision
 	ProfileSetup         *ProfileSet
@@ -369,9 +368,7 @@ func (execution *Execution) ApprovePlatform() {
 
 func (execution *Execution) Approval() ports.InitApproval {
 	approval := ports.InitApproval{Runtimes: execution.RuntimePlan, Hooks: execution.HookPlan, Persist: execution.ApprovedPersist,
-		LegacyIntegrations: execution.IntegrationAdoption.Fingerprint,
-		Profile:            execution.RequestedProfile, ProvisionProfile: execution.ProvisionProfile,
-		ResourceCommand: execution.ResourceCommand, ResourceArguments: execution.ResourceArguments}
+		LegacyIntegrations: execution.IntegrationAdoption.Fingerprint}
 	if execution.Mode == Reset {
 		approval.Reset = execution.ResetBaseline.Approval()
 	}

@@ -140,42 +140,18 @@ func setupOutcome(ctx context.Context, result domain.AdapterResult, err error) a
 }
 
 // setupRefusals keeps the typed configuration refusals of err as codes and
-// names, and names each configuration source error by its setting alone
-// (code source-invalid); any other cause marks the outcome incomplete.
+// names; any other cause marks the outcome incomplete.
 func setupRefusals(err error) ([]audit.SetupRefusal, bool) {
-	diagnostic := config.Diagnose("", err)
-	refusals := make([]audit.SetupRefusal, 0, len(diagnostic.Typed))
-	for _, typed := range diagnostic.Typed {
-		refusals = append(refusals, audit.SetupRefusal{Source: "config", Code: typed.Code.Name(), Names: typed.Names})
-	}
-	seen := map[string]bool{}
-	visitErrors(err, func(cause error) {
-		source, ok := cause.(*config.SourceError)
-		if !ok || seen[source.Key] {
-			return
+	data := configRefusalData(err)
+	refusals := make([]audit.SetupRefusal, 0, len(data.Refusals))
+	for _, refusal := range data.Refusals {
+		if !slices.ContainsFunc(refusals, func(seen audit.SetupRefusal) bool {
+			return seen.Source == refusal.Source && seen.Code == refusal.Code && slices.Equal(seen.Names, refusal.Names)
+		}) {
+			refusals = append(refusals, audit.SetupRefusal{Source: refusal.Source, Code: refusal.Code, Names: refusal.Names})
 		}
-		if _, valid := domain.ConfigSettingName(source.Key); valid {
-			seen[source.Key] = true
-			refusals = append(refusals, audit.SetupRefusal{Source: "config", Code: "source-invalid", Names: []string{source.Key}})
-		}
-	})
-	return refusals, !diagnostic.Complete()
-}
-
-// visitErrors visits err and every error it wraps, depth first.
-func visitErrors(err error, visit func(error)) {
-	if err == nil {
-		return
 	}
-	visit(err)
-	switch wrapped := err.(type) {
-	case interface{ Unwrap() []error }:
-		for _, cause := range wrapped.Unwrap() {
-			visitErrors(cause, visit)
-		}
-	case interface{ Unwrap() error }:
-		visitErrors(wrapped.Unwrap(), visit)
-	}
+	return refusals, data.Incomplete
 }
 
 // publishAfterCommand refreshes the host-errors snapshot after a command

@@ -37,6 +37,14 @@
                 "next": {
                   "type": "string",
                   "maxLength": 512
+                },
+                "names": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "maxItems": 16
                 }
               },
               "required": [

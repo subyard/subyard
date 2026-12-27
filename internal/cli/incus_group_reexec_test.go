@@ -85,7 +85,7 @@ func TestIncusInstallationRetainsPreparedCommandEnvironment(t *testing.T) {
 			if scenario == "resource continuation" {
 				definition, _ := program.resources.Lookup("demo")
 				bootstrap, err := program.setup().PrepareResourceBootstrap(context.Background(), loaded, definition, arguments)
-				if err != nil || bootstrap == nil || bootstrap.Init == nil {
+				if err != nil || bootstrap == nil || bootstrap.Init == nil || !bootstrap.Init.Continues {
 					t.Fatalf("prepare resource bootstrap: %v", err)
 				}
 				program.options.InitPlatform = nil
@@ -113,12 +113,6 @@ func TestIncusInstallationRetainsPreparedCommandEnvironment(t *testing.T) {
 			}
 			if loaded.Environment["DEV_UID"] != "2001" || program.baseEnv["DEV_UID"] != "2001" {
 				t.Fatal("installer lost caller override")
-			}
-			if scenario == "resource continuation" {
-				runtime := nativeRuntime(platform)
-				if runtime.ResourceCommand != "demo" || !slices.Equal(runtime.ResourceArguments, arguments) {
-					t.Fatal("installer changed retained resource arguments")
-				}
 			}
 			yards, err := program.powerYardContexts(loaded)
 			if err != nil || len(yards) != 2 || yards[0].SSHPort != 2222 || yards[1].SSHPort != 2233 {

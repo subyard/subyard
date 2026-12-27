@@ -76,7 +76,7 @@ func TestInitPreparationFailureIsRecordedInSetupHistory(t *testing.T) {
 	fixture := newFixture(t)
 	configHome := environmentValue(fixture.Environment, "SUBYARD_CONFIG_HOME")
 	home := environmentValue(fixture.Environment, "SUBYARD_HOME")
-	writeConfigCommandFile(t, filepath.Join(configHome, "yards/broken/config.env"), "SSH_PORT=sentinel\n")
+	writeConfigCommandFile(t, filepath.Join(configHome, "yards/broken/config.env"), "SSH_PORT=sentinel\nSSH_PORT='sentinel'''\n")
 	var output bytes.Buffer
 	program := fixture.New(Options{Arguments: []string{"-Y", "broken", "init", "--yes"}, Stdout: &output, Stderr: &output})
 	if code := program.Run(context.Background()); code == 0 {
@@ -91,7 +91,7 @@ func TestInitPreparationFailureIsRecordedInSetupHistory(t *testing.T) {
 		t.Fatalf("setup history leaks the value: %s", payload)
 	}
 	if record.Yard != "broken" || record.Status != "failure" || record.Phase != "prepare" || record.ErrorCode != "configuration_invalid" ||
-		!record.Incomplete || len(record.Refusals) != 1 || record.Refusals[0].Code != "source-invalid" ||
+		record.Incomplete || len(record.Refusals) != 1 || record.Refusals[0].Code != "source-invalid" ||
 		strings.Join(record.Refusals[0].Names, ",") != "SSH_PORT" {
 		t.Fatalf("record=%#v", record)
 	}

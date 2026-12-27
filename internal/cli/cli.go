@@ -365,17 +365,9 @@ func (cli *CLI) mutationGateReleaseOptions() (migration.ReleaseOptions, bool, er
 	}
 	runtimeRoot = uninstall.RuntimeRootOf(cli.options.RepositoryRoot, filepath.Clean(runtimeRoot))
 	return migration.ReleaseOptions{
-		RegistryPath:   filepath.Join(cli.options.RepositoryRoot, "config", "migrations.json"),
-		RepositoryRoot: cli.options.RepositoryRoot,
-		RuntimeRoot:    runtimeRoot,
-		ConfigHome:     configHome,
-		DataHome:       filepath.Clean(dataHome),
-		Version:        Version,
-		Executable:     cli.options.DispatcherPath,
-		Incus:          "incus",
-		Environment:    environmentList(cli.env, nil),
-		Diagnostics:    cli.options.Stderr,
-		Stderr:         cli.options.Stderr,
+		RuntimeRoot: runtimeRoot,
+		ConfigHome:  configHome,
+		DataHome:    filepath.Clean(dataHome),
 	}, true, nil
 }
 
@@ -2109,7 +2101,7 @@ func (cli *CLI) globalQuery(arguments []string) (int, bool) {
 			fmt.Fprintln(cli.options.Stdout, definition.Row())
 		}
 		return 0, true
-	case "--command-completion", "--command-options", "--command-verbs", "--command-effect":
+	case "--command-completion", "--command-options", "--command-verbs", "--command-effect", "--command-yard":
 		if len(arguments) < 2 {
 			cli.errorf("%s needs a command", query)
 			return 2, true
@@ -2127,6 +2119,10 @@ func (cli *CLI) globalQuery(arguments []string) (int, bool) {
 			fmt.Fprintln(cli.options.Stdout, strings.Join(definition.Verbs, " "))
 		case "--command-effect":
 			fmt.Fprintln(cli.options.Stdout, definition.Effect)
+		case "--command-yard": // the selector options completion offers after the command
+			if grammar.YardAfterCommand(definition) {
+				fmt.Fprintln(cli.options.Stdout, "-Y --yard")
+			}
 		}
 		return 0, true
 	default:
@@ -2177,7 +2173,9 @@ Remote yards:
   Subcommands:  remote add <name> <user@host> [--yard <remote-yard>] | remote repair-key <name> | remote remove <name> | remote list
 
 Options:
-  -Y, --yard <name>  run the command against a named yard ('@<name>' first-token sugar)
+  -Y, --yard <name>  run the command against a named yard ('@<name>' first-token sugar);
+                     also accepted after the command, before '--'. Arguments passed on to
+                     another program (usage, profile resource verbs) are left as they are
   -h, --help         show this help and exit
   -l, --list         list command names (one per line) and exit
       --resources    list profile-resource commands + verbs and exit

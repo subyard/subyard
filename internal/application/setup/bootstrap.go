@@ -50,16 +50,7 @@ func (service *Service) PrepareResourceBootstrap(ctx context.Context, loaded con
 	if err := service.MissingTools(loaded.Context.YardName); err != nil {
 		return nil, err
 	}
-	bootstrap, err := service.PrepareBootstrap(ctx, loaded, definition.Profile, definition.Command, &definition, config.ScopeYard)
-	if err != nil {
-		return nil, err
-	}
-	if bootstrap.Init != nil {
-		bootstrap.Init.ResourceCommand = definition.Command
-		bootstrap.Init.ResourceArguments = slices.Clone(arguments)
-		bootstrap.Init.ApprovePlatform()
-	}
-	return bootstrap, nil
+	return service.PrepareBootstrap(ctx, loaded, definition.Profile, definition.Command, &definition, config.ScopeYard)
 }
 
 // boundBootstrap is a bootstrap with the call state it runs with.
@@ -196,10 +187,7 @@ func (service *Service) PrepareBootstrap(ctx context.Context, loaded config.Load
 	if err != nil {
 		return nil, err
 	}
-	if resourceDefinition == nil {
-		execution.ProvisionProfile = profile
-		execution.ApprovePlatform()
-	}
+	execution.Continues = true
 	if bootstrap.SelectionPath != "" && execution.IntegrationSelection != nil {
 		write := execution.IntegrationSelection.write
 		if write == nil {
