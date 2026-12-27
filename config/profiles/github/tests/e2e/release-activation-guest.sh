@@ -727,18 +727,21 @@ exec {engine}< "$2/bin/yard-engine"
 runuser -u "$3" -- env -i PATH=/usr/bin:/bin HOME="$7" \
   SUBYARD_REPOSITORY_ROOT="/proc/self/fd/$repository" SUBYARD_CONFIG_HOME="$4" \
   bash -c '[ "$(id -u)" = "$1" ] && [ "$(id -g)" = "$2" ] || exit 89; shift 2; exec -a yard "$@"' \
-  fd-reader "$5" "$6" "/proc/self/fd/$engine" version
+  fd-reader "$5" "$6" "/proc/self/fd/$engine" "${@:8}"
 '''
 try:
     results = []
-    for descriptor in (source_fd, empty_fd):
+    # The version is built into the engine; the setting is declared in the repository.
+    setting = ('config', 'fields', 'EMULATOR_GPU')
+    for descriptor, command in ((source_fd, ('version',)), (source_fd, setting), (empty_fd, setting)):
         result = subprocess.run(['sudo', '-n', 'bash', '-c', script, 'fd-readiness',
             anchor+str(descriptor), anchor+str(source_fd), operator.pw_name, config,
-            str(operator.pw_uid), str(operator.pw_gid), operator.pw_dir],
+            str(operator.pw_uid), str(operator.pw_gid), operator.pw_dir, *command],
             capture_output=True, text=True, timeout=30)
         results.append(result)
     assert results[0].returncode == 0 and results[0].stdout == f'yard {version}\n' and not results[0].stderr
-    assert results[1].returncode == 2 and not results[1].stdout and results[1].stderr.startswith('yard: initialize engine:')
+    assert results[1].returncode == 0 and 'EMULATOR_GPU' in results[1].stdout, results[1].stderr
+    assert results[2].returncode == 2 and not results[2].stdout and results[2].stderr.startswith('yard:'), results[2].stderr
     print('release_activation_fd_readiness engine=verified repository=verified invalid_repository=refused operator_identity=verified')
 finally:
     os.close(empty_fd)
