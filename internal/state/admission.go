@@ -66,6 +66,7 @@ func (store *FileStore) PreviewAdmission(
 	if err != nil {
 		return Admission{}, err
 	}
+	reservations, _ = splitAbandonedBind(reservations, source, mode, requestedName, explicit)
 	name, err := admissionName(records, reservations, workspaceNames, requestedName, explicit)
 	if err != nil {
 		return Admission{}, err
@@ -105,6 +106,14 @@ func (store *FileStore) Admit(
 	if err != nil {
 		return Admission{}, err
 	}
+	reservations, abandoned := splitAbandonedBind(reservations, source, mode, requestedName, explicit)
+	for _, reservation := range abandoned {
+		if reservation.OperationID == operationID {
+			reservations = append(reservations, reservation)
+		} else if err := store.removeReservation(reservation.OperationID); err != nil {
+			return Admission{}, err
+		}
+	}
 	for _, reservation := range reservations {
 		if reservation.Source == source {
 			if reservation.OperationID == operationID {
@@ -139,6 +148,27 @@ func (store *FileStore) Admit(
 		return Admission{}, err
 	}
 	return Admission{ProjectID: name, Name: name, Reservation: &reservation}, nil
+}
+
+// splitAbandonedBind separates the reservations of an interrupted identical bind. Bind is
+// host-local and holds the owner mutation lock from reservation to finalize or abort,
+// so a reservation that the next bind still finds has no running owner.
+func splitAbandonedBind(
+	reservations []ProjectReservation,
+	source string,
+	mode domain.ProjectMode,
+	requestedName string,
+	explicit bool,
+) (kept, abandoned []ProjectReservation) {
+	for _, reservation := range reservations {
+		if mode == domain.ProjectBind && reservation.Mode == mode && reservation.Source == source &&
+			reservation.Requested == requestedName && reservation.Explicit == explicit {
+			abandoned = append(abandoned, reservation)
+		} else {
+			kept = append(kept, reservation)
+		}
+	}
+	return kept, abandoned
 }
 
 func validateAdmissionRequest(source string, mode domain.ProjectMode, requestedName string) error {

@@ -306,8 +306,11 @@ func TestResetBaselineReadsTheBindingBeforeTheTeardown(t *testing.T) {
 			host.Stored.Policy.Bindings = []yardnetwork.Binding{{Yard: networkYard(loaded.Context)}}
 		}
 		baseline, err := program.teardown().PrepareReset(context.Background(), loaded)
-		if err != nil || baseline.Execution.Bound != bound {
-			t.Fatalf("bound=%t: baseline bound=%v err=%v", bound, baseline != nil && baseline.Execution.Bound, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := baseline.Check(context.Background(), program.teardown()); err != nil || baseline.Execution.Bound != bound {
+			t.Fatalf("bound=%t: baseline bound=%v err=%v", bound, baseline.Execution.Bound, err)
 		}
 	}
 }

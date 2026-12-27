@@ -1701,6 +1701,13 @@ print('\\n'.join(key+'='+value for key,value in fields.items()))
                 token=(root/'data-private/auth.token').read_bytes()
                 target=dict(user='next',uid=runtime.uid,gid=runtime.gid,home=str(runtime.home),group='next')
                 recipe=runtime.identity_observe(target,'a'*64)
+                for state in ('active','activating','deactivating','failed'):
+                    states[guest.COLLECTOR]['ActiveState']=state
+                    runtime.identity_check(recipe,'quiesce')
+                enabled=states[guest.COLLECTOR]['UnitFileState']
+                states[guest.COLLECTOR]['UnitFileState']='masked'
+                with self.assertRaisesRegex(ValueError,'service intent changed'):runtime.identity_check(recipe,'quiesce')
+                states[guest.COLLECTOR]['UnitFileState']=enabled
                 runtime.identity_apply(recipe,'quiesce')
                 self.assertEqual(states[guest.COLLECTOR]['ActiveState'],'inactive')
                 self.assertEqual(states[guest.MANAGER]['ActiveState'],'inactive')

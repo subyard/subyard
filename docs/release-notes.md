@@ -15,6 +15,24 @@
   Claude chat still has Full access then, each `yard orca up` and `yard orca restart` of Subyard 0.42.1
   restarts Orca again until you switch that chat to Ask.
 
+### Repeating an interrupted command
+
+- `yard init` interrupted right after it created the Incus project now finishes when repeated. Before, it
+  refused the project as not registered to this installation.
+- `yard init` interrupted while it first set up the guest now finishes when repeated. Before, it stopped
+  with "the guest facts hold no successful refresh of this yard's instance; run yard init".
+- `yard init` interrupted between the first start of a new yard and its restart for disk-backed `/tmp` now
+  makes that restart when repeated. Before, it failed and asked you to stop and start the yard.
+- `yard cleanup --hard` interrupted while it deletes the yard now finishes when repeated and restores the
+  projects from its backup. Before, every repeat could stop with "yard NAME is missing its project/profile",
+  "yard network policy is not converged" or "operation plan is stale".
+- `yard init`, `start`, `stop`, `teardown`, `cleanup` and `service`, repeated at once after Ctrl+C, now wait
+  up to a minute while Incus still finishes the interrupted work. Before, the repeat could fail with
+  `Instance is busy running a "create" operation`.
+- `yard init` that renames the developer now continues whatever state its services are in, for example
+  after a restart in between, and starts again the ones that ran.
+- `yard bind` after a crash of the same `yard bind` continues at once instead of refusing for up to six hours.
+
 ### Background Git fetch
 
 - The `git-fetch` profile now fetches each repository about every ten minutes instead of every five. An

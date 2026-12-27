@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -161,34 +162,80 @@ func TestAdmissionPrunesExpiredReservationBeforePendingModeCheck(t *testing.T) {
 	}
 }
 
-func TestRepeatedBindAdmissionKeepsExistingSemantics(t *testing.T) {
+func TestRepeatedBindAdmissionReturnsTheRegisteredProject(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	first, err := store.Admit(ctx, "first-op", "/work/bound", domain.ProjectBind, "Demo", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := admittedRecord(first, "/work/bound", domain.ProjectBind)
+	if err := store.FinalizeOperation(ctx, first.Reservation.OperationID, record); err != nil {
+		t.Fatal(err)
+	}
+	repeated, err := store.Admit(ctx, "second-op", "/work/bound", domain.ProjectBind, "Demo", false)
+	if err != nil || repeated.Existing == nil || repeated.Reservation != nil || repeated.ProjectID != first.ProjectID {
+		t.Fatalf("repeated admission = %#v, %v", repeated, err)
+	}
+}
+
+func TestIdenticalBindTakesOverAnInterruptedReservation(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("explicit=%t", explicit), func(t *testing.T) {
+			store := newTestStore(t)
+			ctx := context.Background()
+			abandoned, err := store.Admit(ctx, "cut-op", "/work/bound", domain.ProjectBind, "Demo", explicit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			preview, err := store.PreviewAdmission(ctx, "/work/bound", domain.ProjectBind, "Demo", explicit)
+			if err != nil || preview.Name != "Demo" {
+				t.Fatalf("preview = %#v, %v", preview, err)
+			}
+			if _, err := store.readReservation("cut-op"); err != nil {
+				t.Fatalf("preview changed the reservation: %v", err)
+			}
+			repeated, err := store.Admit(ctx, "next-op", "/work/bound", domain.ProjectBind, "Demo", explicit)
+			if err != nil || repeated.Name != "Demo" || repeated.Reservation == nil || repeated.Reservation.OperationID != "next-op" {
+				t.Fatalf("repeated admission = %#v, %v", repeated, err)
+			}
+			replayed, err := store.Admit(ctx, "next-op", "/work/bound", domain.ProjectBind, "Demo", explicit)
+			if err != nil || replayed.Reservation == nil || *replayed.Reservation != *repeated.Reservation {
+				t.Fatalf("replayed admission = %#v, %v", replayed, err)
+			}
+			record := admittedRecord(abandoned, "/work/bound", domain.ProjectBind)
+			if err := store.FinalizeOperation(ctx, "cut-op", record); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("finalize of the taken-over reservation = %v", err)
+			}
+			if err := store.FinalizeOperation(ctx, "next-op", record); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestBindKeepsADifferentPendingReservation(t *testing.T) {
 	for _, test := range []struct {
-		name   string
-		mode   domain.ProjectMode
-		source string
+		name      string
+		mode      domain.ProjectMode
+		requested string
+		explicit  bool
 	}{
-		{name: "bind", mode: domain.ProjectBind, source: "/work/bound"},
+		{"other name", domain.ProjectBind, "Other", false},
+		{"explicit name", domain.ProjectBind, "Demo", true},
+		{"sync of the source", domain.ProjectSync, "Demo", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store := newTestStore(t)
 			ctx := context.Background()
-			first, err := store.Admit(ctx, "first-op", test.source, test.mode, "Demo", false)
-			if err != nil {
+			if _, err := store.Admit(ctx, "first-op", "/work/bound", test.mode, test.requested, test.explicit); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := store.Admit(
-				ctx, "pending-op", test.source, test.mode, "Demo", false,
-			); !errors.Is(err, ErrAdmissionPending) {
-				t.Fatalf("pending repeated admission = %v", err)
+			if _, err := store.Admit(ctx, "next-op", "/work/bound", domain.ProjectBind, "Demo", false); !errors.Is(err, ErrAdmissionPending) {
+				t.Fatalf("admission = %v, want pending", err)
 			}
-			record := admittedRecord(first, test.source, test.mode)
-			if err := store.FinalizeOperation(ctx, first.Reservation.OperationID, record); err != nil {
-				t.Fatal(err)
-			}
-			repeated, err := store.Admit(ctx, "second-op", test.source, test.mode, "Demo", false)
-			if err != nil || repeated.Existing == nil || repeated.Reservation != nil ||
-				repeated.ProjectID != first.ProjectID {
-				t.Fatalf("repeated admission = %#v, %v", repeated, err)
+			if _, err := store.readReservation("first-op"); err != nil {
+				t.Fatalf("the refused bind removed the reservation: %v", err)
 			}
 		})
 	}

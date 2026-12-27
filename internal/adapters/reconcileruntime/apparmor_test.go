@@ -102,6 +102,29 @@ func TestAppArmorProbeConvergence(t *testing.T) {
 	}
 }
 
+func TestInstanceStageFinishesAnInterruptedFirstBoot(t *testing.T) {
+	for _, test := range []struct {
+		name, initialized, ever, policy string
+		want                            bool
+	}{
+		{name: "first boot unfinished", initialized: "false"},
+		{name: "first boot finished", initialized: "false", policy: "v1", want: true},
+		{name: "repeated init of a finished yard", initialized: "false", ever: "true", want: true},
+		{name: "finished yard", initialized: "true", ever: "true", want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime, incus := appArmorRuntime(t, "", false)
+			for key, value := range map[string]string{"initialized": test.initialized, "ever_initialized": test.ever, "disk_tmp": test.policy} {
+				incus.Reconcile.Instance.Config["user.subyard."+key] = value
+			}
+			converged, err := runtime.CheckStage(context.Background(), ports.ReconcileStageInstance)
+			if err != nil || converged != test.want {
+				t.Fatalf("converged=%v err=%v, want %v", converged, err, test.want)
+			}
+		})
+	}
+}
+
 func TestAppArmorFailurePrecedesInstanceDrift(t *testing.T) {
 	for _, drift := range []string{"none", "instance", "volume", "status", "srv", "nesting"} {
 		t.Run(drift, func(t *testing.T) {

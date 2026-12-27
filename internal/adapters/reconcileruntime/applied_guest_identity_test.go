@@ -43,7 +43,7 @@ func (fixture appliedIdentityExecutor) Exec(ctx context.Context, _, _ string, re
 }
 
 func TestAppliedGuestIdentityWithoutIntegrationInventory(t *testing.T) {
-	for _, scenario := range []string{"current", "renamed", "missing", "unsafe-mode", "symlink", "foreign-yard", "ambiguous-home", "incomplete", "incomplete-without-success", "incomplete-foreign-machine"} {
+	for _, scenario := range []string{"current", "renamed", "missing", "unsafe-mode", "symlink", "foreign-yard", "ambiguous-home", "incomplete", "incomplete-without-success", "incomplete-without-success-missing", "incomplete-without-success-foreign", "incomplete-foreign-machine"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := testkit.TempDir(t)
 			for _, path := range []string{"etc/subyard", "var/lib/subyard/agent-skills", filepath.Dir(guestFactsSource)} {
@@ -63,7 +63,7 @@ func TestAppliedGuestIdentityWithoutIntegrationInventory(t *testing.T) {
 				t.Fatal(err)
 			}
 			facts := map[string]any{"schema": 1, "machine_id": strings.Repeat("a", 32), "status": "current", "target": target, "last_success": target, "capabilities": "unknown", "readiness": "unknown"}
-			if scenario == "foreign-yard" {
+			if scenario == "foreign-yard" || scenario == "incomplete-without-success-foreign" {
 				target.(map[string]any)["yard"].(map[string]any)["instance"] = "foreign"
 			}
 			if scenario == "renamed" {
@@ -74,7 +74,8 @@ func TestAppliedGuestIdentityWithoutIntegrationInventory(t *testing.T) {
 				// A refresh after a successful one stopped before commit.
 				facts["status"] = "incomplete"
 			}
-			if scenario == "incomplete-without-success" {
+			if strings.HasPrefix(scenario, "incomplete-without-success") {
+				// The first init stopped before its first refresh finished.
 				facts["last_success"] = nil
 			}
 			if scenario == "incomplete-foreign-machine" {
@@ -88,7 +89,7 @@ func TestAppliedGuestIdentityWithoutIntegrationInventory(t *testing.T) {
 			}
 			receipt, _ := json.Marshal(map[string]any{"schema": 1, "home": home, "extra": false, "skills": map[string]any{"sample": map[string]string{"SKILL.md": strings.Repeat("b", 64)}}})
 			path := filepath.Join(root, "var/lib/subyard/agent-skills/core.json")
-			if scenario != "missing" {
+			if !strings.HasSuffix(scenario, "missing") {
 				testkit.WriteFile(t, path, receipt, 0o600)
 			}
 			if scenario == "unsafe-mode" {
@@ -111,14 +112,14 @@ func TestAppliedGuestIdentityWithoutIntegrationInventory(t *testing.T) {
 					t.Fatalf("foreign facts cause: %v", err)
 				}
 			}
-			if scenario == "current" || scenario == "renamed" || scenario == "incomplete" {
+			if scenario == "current" || scenario == "renamed" || scenario == "incomplete" || scenario == "incomplete-without-success" {
 				if err != nil || applied.Installed || applied.Settings != nil || applied.Identity["DEV_USER"] != "dev" || applied.Identity["DEV_UID"] != "1001" {
 					t.Fatalf("no-inventory identity: %#v %v", applied, err)
 				}
 				if err := runtime.CheckAppliedGuestIdentity(context.Background()); err != nil {
 					t.Fatal(err)
 				}
-			} else if scenario == "missing" {
+			} else if strings.HasSuffix(scenario, "missing") {
 				if err != nil || len(applied.Identity) != 0 {
 					t.Fatalf("missing evidence: %#v %v", applied, err)
 				}

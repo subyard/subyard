@@ -179,6 +179,28 @@ func (client *Client) SetInstancePower(
 	return nil
 }
 
+// WaitInstanceIdle waits up to limit for a task that an interrupted command left to Incus. A guest
+// command and a stop, which can be repeated or forced, do not count. A failed read is the caller's.
+func (client *Client) WaitInstanceIdle(ctx context.Context, project, name string, limit time.Duration, progress io.Writer) error {
+	server, err := client.connect(ctx, true)
+	for waited := time.Duration(0); err == nil && ctx.Err() == nil; waited += time.Second / 2 {
+		operations, _ := server.UseProject(project).GetOperations()
+		busy := slices.IndexFunc(operations, func(task api.Operation) bool {
+			return !task.StatusCode.IsFinal() && task.Class == api.OperationClassTask && task.Description != "Executing command" &&
+				task.Description != "Stopping instance" && slices.Contains(task.Resources["instances"], "/1.0/instances/"+name+"?project="+project)
+		})
+		if busy < 0 {
+			return nil
+		} else if waited >= limit {
+			return fmt.Errorf("Incus is still working on this yard (%s); wait until it finishes, then repeat the command", operations[busy].Description)
+		} else if waited == 0 {
+			fmt.Fprintf(progress, "  [ .. ] waiting for Incus: %s\n", operations[busy].Description)
+		}
+		time.Sleep(time.Second / 2)
+	}
+	return ctx.Err()
+}
+
 func (client *Client) ReconcileState(
 	ctx context.Context,
 	projectName string,

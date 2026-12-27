@@ -439,6 +439,15 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 		}
 		return prepared, nil
 	}
+	reader, _ := cli.statusPorts()
+	if waiter, ok := reader.(interface {
+		WaitInstanceIdle(context.Context, string, string, time.Duration, io.Writer) error
+	}); ok && prepared.Loaded.Context.AccessKind == domain.AccessLocal && slices.Contains([]command.Family{command.FamilyInit,
+		command.FamilyLifecycle, command.FamilyTeardown, command.FamilyCleanup, command.FamilyService}, prepared.Definition.Family) {
+		if err = waiter.WaitInstanceIdle(ctx, prepared.Loaded.Context.IncusProject, prepared.Loaded.Context.YardInstanceName, time.Minute, cli.options.Stderr); err != nil {
+			return nil, err
+		}
+	}
 	if err = behavior.prepare(prepared, ctx, request.Bootstrap); err != nil {
 		return nil, &appoperation.PreparationError{Phase: "prepare", Err: err}
 	}

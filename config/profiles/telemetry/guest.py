@@ -231,9 +231,9 @@ class Runtime:
             except ValueError:
                 if phase!='rebind':raise
                 fields=wanted.manager(unit)
-            before=recipe['manager'][unit]
-            if fields.get('UnitFileState','')!=before['UnitFileState'] or not (fields.get('ActiveState','') in (before['ActiveState'],'inactive') or (getattr(self,'identity_rebooted',False) and (fields.get('ActiveState')=='failed' or before['UnitFileState']=='enabled' and fields.get('ActiveState')=='active'))):
-                raise ValueError(f"telemetry identity service intent changed: {unit} is {fields.get('ActiveState')}/{fields.get('SubState')}, {fields.get('UnitFileState')}")
+            # The rename stops these units and a reboot can fail them: the active state is restored, never compared.
+            if fields.get('UnitFileState','')!=recipe['manager'][unit]['UnitFileState']:
+                raise ValueError(f"telemetry identity service intent changed: {unit} is {fields.get('UnitFileState')}")
         return wanted
 
     def identity_apply(self,recipe,phase):
@@ -259,7 +259,7 @@ class Runtime:
         for unit in (MANAGER,COLLECTOR):
             if recipe['manager'][unit]['ActiveState']=='active':systemctl('start',unit)
             elif wanted.manager(unit).get('ActiveState')!='inactive':systemctl('stop',unit)
-            if wanted.manager(unit).get('ActiveState')!=recipe['manager'][unit]['ActiveState']:raise ValueError('telemetry identity intent was not restored')
+            if (wanted.manager(unit).get('ActiveState')=='active')!=(recipe['manager'][unit]['ActiveState']=='active'):raise ValueError('telemetry identity intent was not restored')
 
     def asset_snapshot(self, path):
         return native.snapshot(path, max_bytes=self.asset_limit(path))
@@ -1086,7 +1086,6 @@ def main():
             journal,recipe=authority.load(source,'telemetry')
             account=recipe['original']
             runtime=Runtime(Path(__file__).resolve().parent,account['user'],selected=='1',agents.split(),account=SimpleNamespace(pw_uid=account['uid'],pw_gid=account['gid'],pw_dir=account['home']))
-            runtime.identity_rebooted=authority.rebooted(journal)
             phase='rebind' if journal['phase']=='account-ready' else 'quiesce'
             runtime.identity_check(recipe,phase)
         except FileNotFoundError:

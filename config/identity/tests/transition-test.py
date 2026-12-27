@@ -64,22 +64,6 @@ class IdentityTransitionTest(unittest.TestCase):
         for error in (ValueError("invalid literal for int() with base 10: 'secret'"),json.JSONDecodeError('Expecting value','secret',0),OSError('identity owner manager changed')):
             self.assertEqual(authority.refusal('Telemetry',error),generic)
 
-    def test_owner_reboot_allowance_requires_changed_native_boot(self):
-        import authority
-        journal={'plan':{'boot':self.transition.boot()}}
-        self.assertFalse(authority.rebooted(journal,self.root))
-        (self.root/'proc/sys/kernel/random/boot_id').unlink()
-        self.write('proc/sys/kernel/random/boot_id','22222222-2222-2222-2222-222222222222',0o444)
-        self.assertTrue(authority.rebooted(journal,self.root))
-        self.assertTrue(authority.active_allowed('active','inactive','enabled',True))
-        self.assertFalse(authority.active_allowed('active','inactive','disabled',True))
-        self.assertFalse(authority.active_allowed('active','inactive','enabled',False))
-        (self.root/'proc/sys/kernel/random/boot_id').unlink()
-        self.write('proc/sys/kernel/random/boot_id','foreign',0o444)
-        with self.assertRaises(ValueError):authority.rebooted(journal,self.root)
-        (self.root/'proc/sys/kernel/random/boot_id').unlink()
-        with self.assertRaises(FileNotFoundError):authority.rebooted(journal,self.root)
-
     def plan(self, owners=None):
         return self.transition.prepare('dev', 'next', self.uid, 'b'*64, dict(name='sample', project='project', instance='yard'), owners=owners)
 
