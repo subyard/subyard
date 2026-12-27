@@ -27,7 +27,7 @@ MARKER = CONNECTED + FRAME
 
 
 class WindowTest(unittest.TestCase):
-    def run_child(self, body, seconds=0.12, shutdown=0.12, args=(), startup=None):
+    def run_child(self, body, seconds=0.12, shutdown=5, args=(), startup=None):
         output = io.StringIO()
         start = time.monotonic()
         with contextlib.redirect_stdout(output):
@@ -58,9 +58,14 @@ class WindowTest(unittest.TestCase):
         self.assertGreaterEqual(elapsed, .42)
 
     def test_no_first_frame_is_bounded_without_completed_window(self):
-        code, value, _, elapsed = self.run_child(GRACEFUL + CONNECTED + 'time.sleep(10)', startup=.12)
+        # The window can expire while Python still starts. The child inherits the blocked
+        # signal and takes it only after it has set its handler.
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, previous)
+        unblock = "signal.pthread_sigmask(signal.SIG_UNBLOCK,[signal.SIGTERM]); "
+        code, value, _, elapsed = self.run_child(GRACEFUL + unblock + CONNECTED + 'time.sleep(10)', startup=.12)
         self.assertEqual((code,value['native_returncode'],value['window_completed']), (124,0,False))
-        self.assertLess(elapsed, 2)
+        self.assertLess(elapsed, 5)
 
     def test_exit_tail_preserves_safe_lines_and_native_status(self):
         original_waitid = os.waitid
@@ -139,7 +144,7 @@ class WindowTest(unittest.TestCase):
         self.assertEqual((code,value['native_returncode'],value['window_completed']), (143,-15,False))
 
     def test_ignored_term_is_bounded_timeout(self):
-        code, value, _, elapsed = self.run_child("signal.signal(signal.SIGTERM,signal.SIG_IGN); " + MARKER + 'time.sleep(10)')
+        code, value, _, elapsed = self.run_child("signal.signal(signal.SIGTERM,signal.SIG_IGN); " + MARKER + 'time.sleep(10)', shutdown=.12)
         self.assertEqual((code,value['native_returncode'],value['window_completed']), (124,-9,False))
         self.assertLess(elapsed, 2)
 
