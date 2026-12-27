@@ -12,6 +12,8 @@ subyard_require_engine_context
 . "$SCRIPT_DIR/lib/native-installed-stage.sh"
 # shellcheck source=scripts/lib/ui.sh
 . "$SCRIPT_DIR/lib/ui.sh"
+# shellcheck source=scripts/lib/download.sh
+. "$SCRIPT_DIR/lib/download.sh"
 
 TOOLS_DIR="${SUBYARD_KEYS_TOOLS_DIR:-$SUBYARD_HOME/tools}"
 BIN_DIR="$TOOLS_DIR/bin"
@@ -99,37 +101,19 @@ age_url="https://github.com/FiloSottile/age/releases/download/v$AGE_VERSION/$age
 sops_asset="sops-v$SOPS_VERSION.linux.$arch"
 sops_url="https://github.com/getsops/sops/releases/download/v$SOPS_VERSION/$sops_asset"
 
-# Pinned checksums verify every download, including resumed partial files.
-# A refusal such as GitHub's 403 can last a minute or more, so the pauses grow to two minutes in total.
-download() {
-  local pause http result
-  for pause in 5 15 40 60 0; do
-    # SOPS can outlast a fixed deadline on slow links; abort only a two-minute stall.
-    result=0
-    http="$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
-      --connect-timeout 20 --speed-limit 1024 --speed-time 120 --continue-at - \
-      --write-out '%{http_code}' --output "$2" "$1")" || result=$?
-    [ "$result" != 0 ] || return 0
-    # Waiting cannot help when the file does not exist or cannot be written (curl exit 23).
-    case "$result:$http" in 23:*|*:404|*:410) return 1 ;; esac
-    [ "$pause" != 0 ] || return 1
-    warn "download failed (curl exit $result, HTTP $http): $1; retrying in ${pause}s"
-    sleep "$pause"
-  done
+download() { # <checksum> <url> <destination> <name>
+  local status=0
+  subyard_download_https_atomic --checksum "$1" "$2" "$3" || status=$?
+  [ "$status" != 3 ] || die "checksum mismatch for $4 ($arch)"
+  [ "$status" = 0 ] || die "could not download $4"
 }
 
-download "$age_url" "$tmp/$age_archive" \
-  || die "could not download age v$AGE_VERSION"
-[ "$(sha256sum "$tmp/$age_archive" | cut -d' ' -f1)" = "$age_sha" ] \
-  || die "checksum mismatch for age v$AGE_VERSION ($arch)"
+download "$age_sha" "$age_url" "$tmp/$age_archive" "age v$AGE_VERSION"
 tar -xzf "$tmp/$age_archive" -C "$tmp"
 [ -x "$tmp/age/age" ] && [ -x "$tmp/age/age-keygen" ] \
   || die "age archive did not contain the expected binaries"
 
-download "$sops_url" "$tmp/sops" \
-  || die "could not download SOPS v$SOPS_VERSION"
-[ "$(sha256sum "$tmp/sops" | cut -d' ' -f1)" = "$sops_sha" ] \
-  || die "checksum mismatch for SOPS v$SOPS_VERSION ($arch)"
+download "$sops_sha" "$sops_url" "$tmp/sops" "SOPS v$SOPS_VERSION"
 chmod 0755 "$tmp/sops"
 
 install -d -m 700 "$TOOLS_DIR" "$BIN_DIR"

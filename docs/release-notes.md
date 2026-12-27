@@ -24,6 +24,8 @@
 
 - Installing OpenCode, ccusage or the Node of the `openclaw` profile no longer fails when the download
   server has a short outage: the download is retried for up to two minutes.
+- The other downloads of `yard init` and the profiles, such as Docker's installer, Herdr, Orca, the Android
+  SDK, Node and Rust, now wait out such an outage too. A failure names the address and the next step.
 
 ### The yard option after the command
 

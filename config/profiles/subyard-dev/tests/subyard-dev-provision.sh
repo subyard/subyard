@@ -98,39 +98,35 @@ printf '#!/bin/sh\necho v20.19.2\n' > "$tmp/fake-bin/node" # The distribution's 
 cat > "$tmp/fake-bin/curl" <<'CURL'
 #!/usr/bin/env bash
 set -euo pipefail
-speed='' seconds='' resume='' total=0
+speed='' seconds='' resume='' total=0 url=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    -o) output="$2"; shift 2 ;;
+    --output) output="$2"; shift 2 ;;
     --speed-limit) speed="$2"; shift 2 ;;
     --speed-time) seconds="$2"; shift 2 ;;
     --continue-at) resume="$2"; shift 2 ;;
     --max-time) total=1; shift 2 ;;
+    https://*) url="$1"; shift ;;
     *) shift ;;
   esac
 done
-case "$output" in */node*) log="$SUBYARD_DEV_NODE_LOG" ;; *) log="$SUBYARD_DEV_CURL_LOG" ;; esac
+case "$url" in https://nodejs.org/*) log="$SUBYARD_DEV_NODE_LOG" ;; *) log="$SUBYARD_DEV_CURL_LOG" ;; esac
 printf '%s\n' download >> "$log"
-case "$output" in
-  */node-v*.tar.gz)
-    [ "$speed:$seconds:$resume:$total" = '1024:120:-:0' ] || exit 98
-    name="$(basename "$output" .tar.gz)"; root="$(mktemp -d)"
+case "$url" in *.sha256|*SHASUMS256.txt) ;; *) [ "$speed:$seconds:$resume:$total" = '1024:120:-:0' ] || exit 98 ;; esac
+# Checksums come first, so they are those of the file that the next request returns.
+store="$SUBYARD_DEV_STORE"
+case "$url" in
+  */SHASUMS256.txt)
+    version="${url%/*}"; version="${version##*/}"
+    case "$(uname -m)" in x86_64) name="node-$version-linux-x64" ;; *) name="node-$version-linux-arm64" ;; esac
+    root="$(mktemp -d)"
     mkdir -p "$root/$name/bin" "$root/$name/include" "$root/$name/lib/node_modules/npm" "$root/$name/share"
-    printf '#!/bin/sh\necho %s\n' "$(cut -d- -f2 <<< "$name")" > "$root/$name/bin/node"
+    printf '#!/bin/sh\necho %s\n' "$version" > "$root/$name/bin/node"
     chmod 0755 "$root/$name/bin/node"
-    tar -czf "$output" -C "$root" "$name"; rm -rf -- "$root" ;;
-  */node.sha256)
-    cd "$(dirname "$output")"; sha256sum node-v*.tar.gz > node.sha256
-    [ "${SUBYARD_DEV_TEST_BAD_CHECKSUM:-0}" != 1 ] || sed -i 's/^[^ ]*/'"$(printf '%064d' 0)"'/' node.sha256 ;;
-  *.sha256)
-    if [ "${SUBYARD_DEV_TEST_BAD_CHECKSUM:-0}" = 1 ]; then
-      printf '%064d  rustup-init\n' 0 > "$output"
-    else
-      (cd "$(dirname "$output")" && sha256sum rustup-init) > "$output"
-    fi ;;
-  *)
-    [ "$speed:$seconds:$resume:$total" = '1024:120:-:0' ] || exit 98
-    cat > "$output" <<'INIT'
+    tar -czf "$store/$name.tar.gz" -C "$root" "$name"; rm -rf -- "$root"
+    (cd "$store" && sha256sum "$name.tar.gz") > "$output" ;;
+  */rustup-init.sha256)
+    cat > "$store/rustup-init" <<'INIT'
 #!/usr/bin/env bash
 set -euo pipefail
 [ "$CARGO_HOME" = "$HOME/.cargo" ] && [ "$RUSTUP_HOME" = "$HOME/.rustup" ] || exit 95
@@ -140,7 +136,11 @@ printf '%s\n' installed >> "$SUBYARD_DEV_INIT_LOG"
 install -m 0755 "$SUBYARD_DEV_RUSTUP_FIXTURE" "$CARGO_HOME/bin/rustup"
 printf 'export PATH="$HOME/.cargo/bin:$PATH"\n' > "$HOME/.profile"
 INIT
-  ;;
+    (cd "$store" && sha256sum rustup-init) > "$output" ;;
+  *) cp -- "$store/${url##*/}" "$output" ;;
+esac
+[ "${SUBYARD_DEV_TEST_BAD_CHECKSUM:-0}" != 1 ] || case "$url" in
+  *.sha256|*SHASUMS256.txt) sed -i 's/^[^ ]*/'"$(printf '%064d' 0)"'/' "$output" ;;
 esac
 CURL
 chmod +x "$tmp"/fake-bin/*
@@ -150,7 +150,8 @@ cp "$tmp/fake-bin/rustup" "$tmp/home/.cargo/bin/rustup"
 export SUBYARD_DEV_APT_LOG="$tmp/apt.log"
 export SUBYARD_DEV_GO_LOG="$tmp/go.log"
 export SUBYARD_DEV_RUSTUP_LOG="$tmp/rustup.log"
-export SUBYARD_DEV_CURL_LOG="$tmp/curl.log"
+export SUBYARD_DEV_CURL_LOG="$tmp/curl.log" SUBYARD_DEV_STORE="$tmp/store"
+mkdir "$SUBYARD_DEV_STORE"
 export SUBYARD_DEV_NODE_LOG="$tmp/node.log"
 export SUBYARD_DEV_INIT_LOG="$tmp/init.log"
 export SUBYARD_DEV_RUSTUP_FIXTURE="$tmp/fake-bin/rustup"

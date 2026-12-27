@@ -541,7 +541,7 @@ def main(arguments):
         print(api + '\t' + entries['jdk']['major'])
     elif action == 'plan':
         for name, entry in entries.items():
-            print(name + '\t' + entry['url'])
+            print(name + '\t' + entry['url'] + '\t' + entry['digest'])
     elif action == 'check':
         prefix = args[0] if args else ''
         ready = all(verify(prefix + e['destination'], n, e) and

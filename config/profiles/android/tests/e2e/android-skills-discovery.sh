@@ -13,7 +13,8 @@ for skill in subyard-preview subyard-android; do
   done
 done
 for client in codex opencode; do
-  guest timeout --kill-after=5 300 bash -s < "$runtime/config/agents/$client/provision.sh"
+  guest timeout --kill-after=5 300 bash -s \
+    < <(cat "$runtime/scripts/lib/download.sh" "$runtime/config/agents/$client/provision.sh")
 done
 
 # Reuse the checksum-pinned native Claude fixture version for native agent acceptance.

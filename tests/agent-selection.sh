@@ -53,7 +53,7 @@ printf 'unselected-hook\n' > "$tmp/unselected"
 TEST_CAPTURE_STATUS=0 CODING_TOOL_INTEGRATIONS=fixture \
   AGENT_fixture_PROVISION="$tmp/selected" AGENT_fixture_extra_PROVISION="$tmp/unselected" \
   bash "$ROOT/scripts/reconcile-integrations.sh" >/dev/null
-cmp -s "$tmp/selected" "$TEST_TRACE.payload" || fail "selected provision hook was not delivered"
+cat "$ROOT/scripts/lib/download.sh" "$tmp/selected" | cmp -s - "$TEST_TRACE.payload" || fail "selected provision hook was not delivered"
 [ "$(grep -Fxc exec "$TEST_TRACE")" = 1 ] || fail "unselected provision hook was delivered"
 
 printf 'ok: exact agent selection\n'

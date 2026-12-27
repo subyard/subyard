@@ -58,11 +58,11 @@ INSTALLER
 cat > "$fake_bin/curl" <<'CURL'
 #!/usr/bin/env bash
 set -euo pipefail
-out='' url='' arguments="$*"
+out='' url=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --output|-o) out="$2"; shift 2 ;;
-    --proto|--proto-redir|--retry|--retry-max-time|--connect-timeout|--max-time) shift 2 ;;
+    --proto|--proto-redir|--max-redirs|--connect-timeout|--max-time|--write-out) shift 2 ;;
     --*) shift ;;
     *) url="$1"; shift ;;
   esac
@@ -70,8 +70,6 @@ done
 [ -n "$out" ] && [ -n "$url" ]
 printf '%s\n' "$url" >> "$CODEX_TEST_CURL_LOG"
 [ "$url" = https://chatgpt.com/codex/install.sh ] || exit 90
-# curl's own bounded retries cover transient failures and Retry-After.
-case "$arguments" in *'--retry 5 --retry-all-errors --retry-max-time 120'*) ;; *) exit 91 ;; esac
 [ "${CODEX_TEST_DOWNLOAD_FAIL:-0}" = 0 ] || exit 22
 cp -- "$CODEX_TEST_INSTALLER" "$out"
 CURL
@@ -125,7 +123,7 @@ run_hook() { # <root> [environment assignments...]; the developer home is <root>
     CODEX_BIN_LINK="$install_root/usr/local/bin/codex" \
     CODEX_CHECK_PATH="$install_root/usr/local/bin/codex-policy-check" \
     CODEX_REQUIREMENTS_PATH="$install_root/etc/codex/requirements.toml" \
-    "$@" bash -euo pipefail -s < "$HOOK"
+    "$@" bash -euo pipefail -s < <(cat "$ROOT/scripts/lib/download.sh" "$HOOK")
 }
 check_as_dev() { PATH="$fake_bin:$original_path" "$1/usr/local/bin/codex-policy-check"; }
 

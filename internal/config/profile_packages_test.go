@@ -35,7 +35,8 @@ func TestProfileProvisionBindingCapturesSharedDeliverySource(t *testing.T) {
 	root := testkit.TempDir(t)
 	directory := filepath.Join(root, "config/profiles/sample")
 	helper := filepath.Join(root, "config/skills/deliver.py")
-	for _, path := range []string{directory, filepath.Dir(helper)} {
+	download := filepath.Join(root, "scripts/lib/download.sh")
+	for _, path := range []string{directory, filepath.Dir(helper), filepath.Dir(download)} {
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -62,12 +63,13 @@ func TestProfileProvisionBindingCapturesSharedDeliverySource(t *testing.T) {
 		t.Fatal("historical projection gained absent optional sources")
 	}
 	testkit.WriteFile(t, helper, []byte("shared delivery\n"), 0o644)
+	testkit.WriteFile(t, download, []byte("shared download\n"), 0o644)
 	binding, err := ProfileProvisionBinding(pkg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(binding.Sources) != 1 || binding.Sources["agent-skills.py"].Path != helper {
-		t.Fatal("missing shared delivery source")
+	if len(binding.Sources) != 2 || binding.Sources["agent-skills.py"].Path != helper || binding.Sources["download.sh"].Path != download {
+		t.Fatal("missing shared helper source")
 	}
 	// Historical transport does not discover a newly available helper.
 	if err := legacy.Check(); err != nil {

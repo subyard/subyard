@@ -612,20 +612,19 @@ cleanup() {
   [ -z "$stage" ] || rm -f -- "$stage"
 }
 trap cleanup EXIT
-# curl retries transient failures, including throttling, and honors Retry-After within two minutes.
-download() { # destination url
-  curl -fsSL --proto '=https' --proto-redir '=https' --retry 5 --retry-all-errors --retry-max-time 120 \
-    --connect-timeout 20 --max-time 60 --output "$1" "$2"
-}
+# Subyard streams this script behind the download helper; a direct run loads it.
+# shellcheck source=scripts/lib/download.sh
+declare -F subyard_download_https_atomic >/dev/null \
+  || . "$(dirname "${BASH_SOURCE[0]}")/../../../scripts/lib/download.sh"
 
 # The official installer verifies the binary against the release manifest's SHA-256 and runs
 # `claude install`, which publishes the layout Claude's own updater maintains.
 install_official() {
   local status attempt
-  download "$tmp/install.sh" "$INSTALLER_URL" || { reason="installer download from $INSTALLER_URL failed"; return 1; }
+  subyard_download_https_atomic "$INSTALLER_URL" "$tmp/install.sh" 0644 \
+    || { reason="installer download from $INSTALLER_URL failed"; return 1; }
   # The developer reads the root-owned copy.
   chmod 0711 "$tmp"
-  chmod 0644 "$tmp/install.sh"
   # The installer's own downloads may have no retry.
   for attempt in 1 2 3; do
     status=0

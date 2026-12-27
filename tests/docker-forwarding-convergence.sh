@@ -297,7 +297,7 @@ for TEST_DOWNLOAD in dns-recovery partial-recovery dns partial installer-failure
     subyard "$ROOT/scripts/lib/download.sh" "$installer" > "$TMP/stdout" 2> "$TMP/stderr" || status=$?
   case "$TEST_DOWNLOAD" in
     dns-recovery|partial-recovery) [ "$status" = 0 ] && [ "$(cat "$TMP/fetch-count")" = 2 ] ;;
-    dns|partial) [ "$status" = 1 ] && [ "$(cat "$TMP/fetch-count")" = 4 ] ;;
+    dns|partial) [ "$status" = 1 ] && [ "$(cat "$TMP/fetch-count")" = 5 ] ;;
     installer-failure) [ "$status" = 42 ] && [ "$(cat "$TMP/fetch-count")" = 1 ] ;;
     stalled) [ "$status" = 124 ] && [ "$(cat "$TMP/fetch-count")" = 1 ] ;;
     installed) [ "$status" = 0 ] && [ ! -e "$TMP/fetch-count" ] ;;

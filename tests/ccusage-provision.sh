@@ -55,26 +55,26 @@ sha_bad_binary="$(make_fixture 8.8.8 8.8.8 x64 8.8.7)"
 cat > "$fake_bin/curl" <<'CURL'
 #!/usr/bin/env bash
 set -euo pipefail
-out='' url='' speed='' seconds='' connect=''
+out='' url='' speed='' seconds=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --output|-o) out="$2"; shift 2 ;;
     --output=*) out="${1#*=}"; shift ;;
     --speed-limit) speed="$2"; shift 2 ;;
     --speed-time) seconds="$2"; shift 2 ;;
-    --connect-timeout) connect="$2"; shift 2 ;;
+    --proto|--proto-redir|--max-redirs|--connect-timeout|--continue-at|--write-out) shift 2 ;;
     --*) shift ;;
     *) url="$1"; shift ;;
   esac
 done
-[ "$speed:$seconds:$connect" = '1024:120:20' ]
+[ "$speed:$seconds" = '1024:120' ]
 [ -n "$out" ] && [ -n "$url" ]
 printf '%s\n' "$url" >> "$CCUSAGE_TEST_CURL_LOG"
-case "$url" in file://*) cp -- "${url#file://}" "$out" ;; *) exit 90 ;; esac
+case "$url" in https://registry.invalid/*) cp -- "$CCUSAGE_TEST_REGISTRY/${url#https://registry.invalid/}" "$out" ;; *) exit 90 ;; esac
 CURL
 chmod +x "$fake_bin/curl"
 original_path="$PATH"
-export CCUSAGE_TEST_CURL_LOG="$curl_log"
+export CCUSAGE_TEST_CURL_LOG="$curl_log" CCUSAGE_TEST_REGISTRY="$registry"
 
 fetch_count() {
   if [ -f "$curl_log" ]; then wc -l < "$curl_log"; else printf '0\n'; fi
@@ -87,7 +87,7 @@ run_hook() { # <version> <arch> <dest> <amd64-sha> <arm64-sha>
     CCUSAGE_VERSION="$1" \
     CCUSAGE_ARCH="$2" \
     CCUSAGE_INSTALL_PATH="$3" \
-    CCUSAGE_REGISTRY_URL="file://$registry" \
+    CCUSAGE_REGISTRY_URL=https://registry.invalid \
     CCUSAGE_SHA256_AMD64="$4" \
     CCUSAGE_SHA256_ARM64="$5" \
     bash "$HOOK" "${6:-}"

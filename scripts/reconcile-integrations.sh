@@ -64,7 +64,7 @@ for _agent in ${CODING_TOOL_INTEGRATIONS:-}; do
     --env YARD_VERSION="${YARD_VERSION:-}"
   )
   incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" "${_agent_env[@]}" \
-    -- "${SUBYARD_GUEST_WORK[@]}" bash -euo pipefail -s < "$_provision" \
+    -- "${SUBYARD_GUEST_WORK[@]}" bash -euo pipefail -s < <(cat "$SCRIPT_DIR/lib/download.sh" "$_provision") \
     || die "$_agent CLI provisioning failed"
   _check_var="AGENT_${_agent}_CHECK"
   _check="${!_check_var:-}"

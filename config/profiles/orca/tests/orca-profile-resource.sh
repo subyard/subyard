@@ -636,7 +636,7 @@ while [ "$#" -gt 0 ]; do
 done
 if [ -n "$out" ] && [ "$out" != /dev/null ]; then
   [ "$speed:$seconds:$resume:$forbidden" = '1024:120:-:0' ] || exit 91
-  if [ ! -f "$out" ]; then
+  if [ ! -s "$out" ]; then
     printf 'partial' > "$out"
     exit 28
   fi
@@ -674,12 +674,14 @@ chmod 0755 "$TMP/bin/"*
 
 # Exercise the real artifact downloader, including its checksum after a resumed stall.
 (
+  # shellcheck source=scripts/lib/download.sh
+  . "$ROOT/scripts/lib/download.sh"
   # shellcheck disable=SC1090
   . <(awk '/^download_release\(\) \{/ { copy=1 } copy { print }
     copy && /^\}$/ { exit } END { if (!copy) exit 1 }' "$ROOT/config/profiles/orca/resources/orca/handler.sh")
   info() { :; }
   die() { fail "$*"; }
-  export TMPDIR="$TMP"
+  export TMPDIR="$TMP" PATH="$TMP/bin:$PATH"
   export ORCA_RELEASE_URL=https://example.invalid/orca.deb
   export ORCA_RELEASE_SHA256
   ORCA_RELEASE_SHA256="$(printf 'partial complete\n' | sha256sum | cut -d' ' -f1)"

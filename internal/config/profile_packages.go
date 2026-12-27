@@ -76,15 +76,20 @@ func ProfileProvisionBinding(pkg profile.Package, base map[string]string) (profi
 	if err != nil {
 		return profile.ProvisionBinding{}, err
 	}
-	// Current provision hooks consume the shared static-delivery helper. Bind it
-	// with the resolved package before assessment; older source roots omit it.
-	helper := filepath.Join(pkg.Root, "..", "..", "skills", "deliver.py")
-	if _, err := os.Lstat(helper); err == nil {
-		if err := binding.AddSource("agent-skills.py", helper); err != nil {
+	// Current provision hooks consume the shared static-delivery and download helpers. Bind
+	// them with the resolved package before assessment; older source roots omit them.
+	root := filepath.Join(pkg.Root, "..", "..", "..")
+	for _, helper := range [][2]string{
+		{"agent-skills.py", filepath.Join(root, "config", "skills", "deliver.py")},
+		{"download.sh", filepath.Join(root, "scripts", "lib", "download.sh")},
+	} {
+		if _, err := os.Lstat(helper[1]); err == nil {
+			if err := binding.AddSource(helper[0], helper[1]); err != nil {
+				return profile.ProvisionBinding{}, err
+			}
+		} else if !os.IsNotExist(err) {
 			return profile.ProvisionBinding{}, err
 		}
-	} else if !os.IsNotExist(err) {
-		return profile.ProvisionBinding{}, err
 	}
 	declared, err := ProfileValues(pkg.Config, nil)
 	if err != nil {

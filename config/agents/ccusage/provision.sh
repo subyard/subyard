@@ -94,14 +94,14 @@ trap cleanup EXIT
 package="ccusage-linux-${PACKAGE_ARCH}"
 url="${REGISTRY_URL%/}/@ccusage/${package}/-/${package}-${VERSION}.tgz"
 archive="$tmp/${package}-${VERSION}.tgz"
-# Allow slow transfers, but do not leave provisioning hung on a stalled connection.
-curl --fail --silent --show-error --location --connect-timeout 20 \
-  --retry 5 --retry-all-errors --retry-max-time 120 --speed-limit 1024 --speed-time 120 --output "$archive" "$url" \
-  || die "download failed: $url"
-
-actual_sha256="$(sha256sum "$archive" | cut -d' ' -f1)"
-[ "$actual_sha256" = "$EXPECTED_SHA256" ] \
-  || die "checksum mismatch for $package@$VERSION"
+# Subyard streams this script behind the download helper; a direct run loads it.
+# shellcheck source=scripts/lib/download.sh
+declare -F subyard_download_https_atomic >/dev/null \
+  || . "$(dirname "${BASH_SOURCE[0]}")/../../../scripts/lib/download.sh"
+status=0
+subyard_download_https_atomic --checksum "$EXPECTED_SHA256" "$url" "$archive" || status=$?
+[ "$status" != 3 ] || die "checksum mismatch for $package@$VERSION"
+[ "$status" = 0 ] || die "download failed: $url"
 
 package_json="$(tar -xOzf "$archive" package/package.json 2>/dev/null)" \
   || die "package/package.json is missing from the archive"
