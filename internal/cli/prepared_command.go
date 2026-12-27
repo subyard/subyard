@@ -625,6 +625,7 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 			// Registered before the effect verification, so it records the final result.
 			defer func() { prepared.CLI.finishSetupHistory(ctx, history, result, err) }()
 		}
+		defer func() { prepared.finishRun(ctx, result, err) }()
 		// Still under the barrier: the repair left history as admitted.
 		effectCtx := ctx
 		defer func() {
@@ -699,6 +700,7 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 	if admission != nil && admission.kind == admissionRead && releasegate.PlanHasEffect(prepared.Plan) {
 		return domain.AdapterResult{}, errors.New("this invocation was admitted as read-only and cannot run its effects; rerun it without read-only options")
 	}
+	prepared.beginRun()
 	return prepared.commitResult(ctx, func() (domain.AdapterResult, error) { return prepared.execute(ctx, orchestrator, diagnostics) })
 }
 

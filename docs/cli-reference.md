@@ -106,7 +106,7 @@ Default --soft clears only explicitly declared disposable profile caches in the 
 
 ## logs
 
-tail yard runtime logs or show host update/audit/RPC error history.
+tail yard runtime logs or show host update/audit/RPC error history or the output of failed init/provision runs.
 
 ```text
 Usage: yard logs [-f] [-n LINES] [UNIT]
