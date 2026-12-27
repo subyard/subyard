@@ -8,6 +8,7 @@
     "settings": [
       {
         "name": "SSH_PORT",
+        "summary": "Host port for SSH connections to the yard",
         "kind": "scalar",
         "type": "port",
         "default": "2222",
@@ -40,6 +41,7 @@
       },
       {
         "name": "AGENT_fixture_PERSIST",
+        "summary": "Integration data kept on the host when the yard is rebuilt",
         "kind": "scalar",
         "type": "multiline",
         "default": "\n.fixture/sessions:/mnt/host/agent-sessions/fixture/sessions\n.fixture/cache:/mnt/host/agent-sessions/fixture/cache\n",
@@ -72,6 +74,7 @@
       },
       {
         "name": "HOST_LINKS",
+        "summary": "Links from the developer's home in the yard to mounted host data",
         "kind": "scalar",
         "type": "link-list",
         "default": "\n.fixture/sessions:/mnt/host/agent-sessions/fixture/sessions\n.fixture/cache:/mnt/host/agent-sessions/fixture/cache\n",

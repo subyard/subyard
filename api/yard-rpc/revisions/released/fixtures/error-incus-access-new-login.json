@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "plan",
+  "operationId": "op-plan",
+  "error": {
+    "code": "plan_failed",
+    "message": "plan start: this account cannot access the Incus socket",
+    "data": {
+      "schemaVersion": 1,
+      "incomplete": true,
+      "refusals": [
+        {
+          "source": "host",
+          "code": "incus-access-new-login",
+          "text": "this account received access to Incus, but its current login does not have it yet: log in again, or open a new connection to a remote host"
+        }
+      ]
+    }
+  }
+}

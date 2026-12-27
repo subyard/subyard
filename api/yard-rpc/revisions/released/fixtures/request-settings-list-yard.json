@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "settings-list-yard",
+  "method": "settings.list",
+  "params": {
+    "yard": "work"
+  }
+}

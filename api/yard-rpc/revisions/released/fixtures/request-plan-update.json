@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-update",
+  "operationId": "operation-update",
+  "method": "operation.plan",
+  "params": {
+    "command": "update",
+    "arguments": [],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

@@ -19,6 +19,10 @@
             "type": "string",
             "maxLength": 8192
           },
+          "summary": {
+            "type": "string",
+            "maxLength": 8192
+          },
           "kind": {
             "type": "string",
             "maxLength": 8192,

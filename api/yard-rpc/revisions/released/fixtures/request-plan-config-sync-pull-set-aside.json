@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-config-sync-pull-set-aside",
+  "operationId": "operation-config-sync-pull-set-aside",
+  "method": "operation.plan",
+  "params": {
+    "command": "config",
+    "arguments": [
+      "sync",
+      "pull",
+      "--set-aside"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}
