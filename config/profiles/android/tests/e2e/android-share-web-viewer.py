@@ -264,7 +264,8 @@ def main():
     result = dict(errors=[])
     browser = None
     try:
-        with tempfile.TemporaryDirectory(prefix='subyard-share-web.') as directory:
+        # Helper processes of the browser may still write to its profile while it is removed.
+        with tempfile.TemporaryDirectory(prefix='subyard-share-web.', ignore_cleanup_errors=True) as directory:
             browser = Browser(args.chromium, directory)
             try:
                 passed = measure(args, result, browser)
