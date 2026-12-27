@@ -2612,12 +2612,14 @@ policy and starts of a stopped isolated yard refuse until each record is valid a
 When Incus answers that the project of a yard with a saved binding does not exist, for example after
 it was deleted outside Subyard, the other yards still start, also at boot. `yard init` of another yard,
 `yard network reconcile` and teardown still work too, and every rule for the existing yards stays in
-force. The binding stays saved, so its address goes to no other yard. A start and a network change
-name each such yard and `yard -Y NAME teardown`, which removes the binding; until then
-`yard network status` and `yard security` report the policy as not converged. A start and `yard init`
-of the missing yard, and a new link to it, refuse. So does every start and policy change while another
-Incus instance uses the reserved address, which saved rules may still admit. Any other failure to read
-the project refuses.
+force. The binding stays saved while isolation stays on, so its address goes to no other yard. A start
+and a network change name each such yard and `yard -Y NAME teardown`, which removes the binding; until
+then `yard network status` and `yard security` report the policy as not converged. A start and `yard
+init` of the missing yard, and a new link to it, refuse. So does every start and policy change while
+another Incus instance uses the reserved address, which saved rules may still admit. Any other failure
+to read the project refuses. When the registration of the missing yard is gone too, `yard -Y NAME
+teardown` does not know it: `yard network isolation off`, then `yard network isolation on`, removes its
+binding and restarts running yards.
 
 `internal/yardnetwork` owns the policy, read-only planning, stale-state rejection and
 recovery. The default Incus project's `user.subyard.network_policy` key stores versioned

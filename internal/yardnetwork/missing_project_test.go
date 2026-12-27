@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,6 +73,52 @@ func TestStartBesideAMissingProject(t *testing.T) {
 				t.Fatalf("start changed the policy: %v", h.Events)
 			}
 		})
+	}
+}
+
+// The boot reconciler reads yard IDs from instances, so it knows the missing
+// yard only by its ID, which sorts before the names of its peers. The rules
+// that yard start wrote stay converged; an extra or repeated one does not.
+func TestBootBesideAMissingProjectOfAnIDKeyedPolicy(t *testing.T) {
+	const idA, idB, idC = "aaaaaaaa-6f5a-4b8e-9a51-0c3d2e1f4a5b", "bbbbbbbb-6f5a-4b8e-9a51-0c3d2e1f4a5b", "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
+	ctx := context.Background()
+	h, s, _ := isolatedEgressHost(t)
+	ids := map[string]string{"a": idA, "b": idB, "c": idC}
+	read := func() (map[string]string, error) { return ids, nil }
+	s.Host = IDKeyedHost{Host: h, IDs: read, Writable: func(context.Context) (map[string]string, error) { return read() }}
+	for _, peer := range []string{"b", "c"} {
+		plan, err := s.Prepare(ctx, fixtureYards(h), Change{Link: &Link{A: "a", B: peer}})
+		if err == nil {
+			err = s.Apply(ctx, plan)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.ApplyEgress(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	h.Snapshot.Yards[2] = ObservedYard{Yard: h.Snapshot.Yards[2].Yard, ACL: h.Snapshot.Yards[2].ACL}
+	if err := startRefusal(s, h); err != nil {
+		t.Fatalf("yard start = %v", err)
+	}
+	s.Host = IDKeyedHost{Host: h, IDs: func() (map[string]string, error) { return map[string]string{"a": idA, "b": idB}, nil }}
+	s.UseApprovedIngress = true
+	for _, yard := range fixtureYards(h)[:2] {
+		if err := s.WithStart(ctx, yard, func() error { return nil }); err != nil {
+			t.Fatalf("boot start of %s = %v", yard.Name, err)
+		}
+	}
+	rules := h.Snapshot.Yards[0].ACL.Ingress
+	for name, drifted := range map[string][]Rule{
+		"extra":    append(slices.Clone(rules), Rule{Action: "allow", State: "enabled", Source: "10.80.0.99/32"}),
+		"repeated": append(slices.Clone(rules), rules[0]),
+		"replaced": append(slices.Clone(rules[1:]), rules[1]),
+	} {
+		h.Snapshot.Yards[0].ACL.Ingress = drifted
+		if err := startRefusal(s, h); !errors.Is(err, ErrNotConverged) {
+			t.Fatalf("boot start with an %s rule = %v", name, err)
+		}
 	}
 }
 

@@ -2,6 +2,8 @@ package cli
 
 import (
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/uninstall"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
+	"github.com/Subyard/Subyard/internal/yardnetwork/yardnetworktest"
 )
 
 // With the Incus projects of two isolated yards deleted outside Subyard, yard
@@ -60,5 +63,37 @@ func TestStartAndTeardownBesideMissingProjects(t *testing.T) {
 	}
 	if status := fixture.Run(options, "network", "status"); status.Code != 0 || !strings.Contains(status.Stdout, "converged=true") {
 		t.Fatalf("status: %+v", status)
+	}
+}
+
+// A missing yard whose registration is gone too is known only by its stable
+// ID, which no teardown accepts: isolation off and on removes its binding.
+func TestIsolationToggleForgetsAnUnregisteredMissingYard(t *testing.T) {
+	const id = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
+	fixture, host, options := brokenYardsFixture(t)
+	options.NetworkPolicy.Egress = nil // the host rules need root
+	if err := os.RemoveAll(filepath.Join(fixture.ConfigHome, "yards", "beta")); err != nil {
+		t.Fatal(err)
+	}
+	policy := yardnetworktest.Clone(host.Stored.Policy)
+	index := slices.IndexFunc(policy.Bindings, func(b yardnetwork.Binding) bool { return b.Yard.Name == "beta" })
+	policy.Schema, policy.Bindings[index].Yard.Name = yardnetwork.SchemaIDKeyed, id
+	if _, err := host.WritePolicy(t.Context(), host.Stored, policy); err != nil {
+		t.Fatal(err)
+	}
+	host.Snapshot.Yards[2] = yardnetwork.ObservedYard{Yard: policy.Bindings[index].Yard}
+
+	status := fixture.Run(options, "network", "status")
+	if !strings.Contains(status.Stdout, "yard network isolation off and then on") || strings.Contains(status.Stdout, "-Y "+id) {
+		t.Fatalf("status: %+v", status)
+	}
+	for _, mode := range []string{"off", "on"} {
+		if result := fixture.Run(options, "network", "isolation", mode, "--yes"); result.Code != 0 {
+			t.Fatalf("isolation %s: %+v", mode, result)
+		}
+	}
+	bindings := host.Stored.Policy.Bindings
+	if len(bindings) != 3 || slices.ContainsFunc(bindings, func(b yardnetwork.Binding) bool { return b.Yard.Name == id }) {
+		t.Fatalf("bindings = %+v", bindings)
 	}
 }

@@ -59,8 +59,14 @@ type Plan struct {
 }
 
 // MissingProject says that the Incus project of a yard with a saved binding
-// does not exist and names the command that removes the binding.
+// does not exist and names the command that removes the binding. A name in the
+// ID form is that of a yard whose registration or instance was not found.
 func MissingProject(b Binding) error {
+	if domain.YardIDShape(b.Yard.Name) {
+		return fmt.Errorf("yard %s is missing its Incus project %s; its network address %s stays reserved until the teardown of the yard with this ID or, "+
+			"if it is not registered any more, yard network isolation off and then on, which restarts running yards",
+			b.Yard.Name, b.Yard.Project, b.IPv4)
+	}
 	return fmt.Errorf("yard %s is missing its Incus project %s; its network address %s stays reserved until yard -Y %s teardown removes it",
 		b.Yard.Name, b.Yard.Project, b.IPv4, b.Yard.Name)
 }
@@ -394,8 +400,19 @@ func ownedPublicIngress(y ObservedYard, binding Binding, contract resource.Proxy
 		y.InstanceInfo.LocalConfig[contract.OwnershipKey()] == contract.OwnershipValue(device)
 }
 
+// sameACL ignores the order of the ingress rules: all of them allow, and the
+// boot reconciler, which knows a yard without an instance only by its ID,
+// orders peers differently from the commands.
 func sameACL(a, b ACL) bool {
-	return a.Exists && maps.Equal(a.Config, b.Config) && reflect.DeepEqual(a.Ingress, b.Ingress) && reflect.DeepEqual(a.Egress, b.Egress)
+	return a.Exists && maps.Equal(a.Config, b.Config) && maps.Equal(countRules(a.Ingress), countRules(b.Ingress)) && reflect.DeepEqual(a.Egress, b.Egress)
+}
+
+func countRules(rules []Rule) map[Rule]int {
+	counts := map[Rule]int{}
+	for _, rule := range rules {
+		counts[rule]++
+	}
+	return counts
 }
 
 func planBindings(p *Policy, s Snapshot) error {
