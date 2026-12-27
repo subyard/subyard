@@ -1,5 +1,9 @@
 # Release notes
 
+## Unreleased
+
+- Bash completion offers the verbs of resource commands such as `yard emu` after a leading yard selector.
+
 ## 0.43.0
 
 ### The `openclaw` profile is removed
