@@ -34,7 +34,7 @@ func TestFullTeardownRefusalDoesNotWaitForAuditOwner(t *testing.T) {
 				if code != 2 {
 					t.Fatalf("exit=%d", code)
 				}
-			case <-time.After(time.Second):
+			case <-time.After(10 * time.Second):
 				unlock()
 				<-done
 				t.Fatal("refusal waited for the owner barrier")

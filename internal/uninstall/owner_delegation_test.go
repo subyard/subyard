@@ -46,7 +46,7 @@ func TestInheritedOwnerDescriptorHelper(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(root, "ready"), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(filepath.Join(root, "finish")); err == nil {
 			return
@@ -66,7 +66,7 @@ func TestInheritedOwnerBarrierSurvivesParentInterruption(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = parent.Process.Kill(); _ = parent.Wait() }()
-			deadline := time.Now().Add(3 * time.Second)
+			deadline := time.Now().Add(10 * time.Second)
 			var childPID int
 			for time.Now().Before(deadline) {
 				body, err := os.ReadFile(filepath.Join(root, "ready"))
@@ -97,7 +97,7 @@ func TestInheritedOwnerBarrierSurvivesParentInterruption(t *testing.T) {
 				t.Fatal(err)
 			}
 			testkit.WriteFile(t, filepath.Join(root, "finish"), nil, 0600)
-			ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			_, release, err = OwnerLock(ctx, filepath.Join(root, "data"), nil)
 			if err != nil {
@@ -174,7 +174,7 @@ func TestQueuedDirectInstallerRejectsCompletedUninstall(t *testing.T) {
 	defer func() { _ = command.Process.Kill() }()
 	// The native installer captures epoch/target generation before opening this
 	// descriptor. Observe that actual descriptor rather than racing a fixed sleep.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	waiting := false
 	var owns func(int) bool
 	owns = func(pid int) bool {

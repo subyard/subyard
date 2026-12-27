@@ -37,7 +37,7 @@ class TransportTests(unittest.TestCase):
                 for index in range(calls):
                     connection, _ = server.accept()
                     with connection:
-                        connection.settimeout(2)
+                        connection.settimeout(10)
                         with connection.makefile("rb") as reader:
                             request = json.loads(reader.readline())
                         answer = respond(request, index)
@@ -52,7 +52,7 @@ class TransportTests(unittest.TestCase):
         thread.start()
 
         def finish():
-            thread.join(3)
+            thread.join(10)
             self.assertFalse(thread.is_alive())
             if failures:
                 raise failures[0]
@@ -72,7 +72,7 @@ class TransportTests(unittest.TestCase):
             self.assertEqual(["fixture-token-one", "fixture-token-two"][index], request["authToken"])
             return b'{"_keepalive":true}\n' + self.frame(request, _meta={"runtimeId": "runtime-" + str(index + 1)})
         self.server(answer, 2)
-        client = self.client(self.metadata, timeout=1)
+        client = self.client(self.metadata, timeout=10)
         self.assertEqual({"repos": []}, client.call("repo.list"))
         self.write_metadata("runtime-2", "fixture-token-two")
         self.assertEqual({"repos": []}, client.call("repo.list"))
@@ -98,9 +98,31 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(["different"], answered)
         self.assertTrue(caught.exception.unknown)
 
+    def stalled_server(self):
+        """Serve one request without an answer; the returned call waits for that request."""
+        requests, received, release = [], threading.Event(), threading.Event()
+
+        def stall(request, _):
+            requests.append(request["method"])
+            received.set()
+            release.wait(10)
+
+        self.server(stall)
+        self.addCleanup(release.set)
+
+        def seen():
+            self.assertTrue(received.wait(10))
+            return requests
+        return seen
+
+    def stopped_clock(self):
+        # Only the socket's own timeout may end the call: a slow start must not use up the budget.
+        now = time.monotonic()
+        return patch("transport.time.monotonic", side_effect=lambda: now)
+
     def test_timeout_and_disconnect_after_write_are_unknown(self):
-        self.server(lambda request, _: time.sleep(0.15))
-        with self.assertRaises(self.error) as caught:
+        self.stalled_server()
+        with self.stopped_clock(), self.assertRaises(self.error) as caught:
             self.client(self.metadata, timeout=0.04).call("projectGroup.create", {"name": "Fixture"})
         self.assertTrue(caught.exception.unknown)
         self.assertTrue(caught.exception.timed_out)
@@ -108,22 +130,16 @@ class TransportTests(unittest.TestCase):
         self.assertNotIn("fixture-token", str(caught.exception))
 
     def test_read_timeout_is_known_and_never_retried_by_transport(self):
-        requests = []
-
-        def stall(request, _):
-            requests.append(request["method"])
-            time.sleep(0.15)
-
-        self.server(stall)
-        with self.assertRaises(self.error) as caught:
+        seen = self.stalled_server()
+        with self.stopped_clock(), self.assertRaises(self.error) as caught:
             self.client(self.metadata, timeout=0.04).call("session.tabs.listAll")
         self.assertFalse(caught.exception.unknown)
         self.assertTrue(caught.exception.timed_out)
-        self.assertEqual(["session.tabs.listAll"], requests)
+        self.assertEqual(["session.tabs.listAll"], seen())
 
     def test_fresh_terminal_inventory_timeout_is_known_read(self):
-        self.server(lambda request, _: time.sleep(0.15))
-        with self.assertRaises(self.error) as caught:
+        self.stalled_server()
+        with self.stopped_clock(), self.assertRaises(self.error) as caught:
             self.client(self.metadata, timeout=0.04).call("terminal.list", {
                 "requireFreshPtyLiveness": True, "includeVisualLayouts": False,
             })
@@ -307,35 +323,23 @@ class TransportTests(unittest.TestCase):
                     self.assertEqual({"repos": []}, client.call("repo.list"))
 
     def test_global_budget_timeout_preserves_read_timeout_flags(self):
-        requests = []
-
-        def stall(request, _):
-            requests.append(request["method"])
-            time.sleep(0.15)
-
-        self.server(stall)
-        with self.assertRaises(self.error) as caught:
+        seen = self.stalled_server()
+        with self.stopped_clock(), self.assertRaises(self.error) as caught:
             self.client(self.metadata, timeout=5, deadline=time.monotonic() + 0.04).call("session.tabs.listAll")
         self.assertEqual("Orca registration time budget exhausted", str(caught.exception))
         self.assertFalse(caught.exception.unknown)
         self.assertTrue(caught.exception.timed_out)
-        self.assertEqual(["session.tabs.listAll"], requests)
+        self.assertEqual(["session.tabs.listAll"], seen())
 
     def test_global_budget_timeout_preserves_unknown_write(self):
-        requests = []
-
-        def stall(request, _):
-            requests.append(request["method"])
-            time.sleep(0.15)
-
-        self.server(stall)
-        with self.assertRaises(self.error) as caught:
+        seen = self.stalled_server()
+        with self.stopped_clock(), self.assertRaises(self.error) as caught:
             self.client(self.metadata, timeout=5, deadline=time.monotonic() + 0.04).call(
                 "projectGroup.create", {"name": "Fixture"})
         self.assertEqual("Orca registration time budget exhausted", str(caught.exception))
         self.assertTrue(caught.exception.unknown)
         self.assertTrue(caught.exception.timed_out)
-        self.assertEqual(["projectGroup.create"], requests)
+        self.assertEqual(["projectGroup.create"], seen())
 
     def test_rpc_rejection_is_known_failure_without_server_secret_text(self):
         self.server(lambda request, _: self.frame(request, ok=False,
@@ -414,9 +418,13 @@ class TransportTests(unittest.TestCase):
         listener.bind(self.endpoint)
         listener.listen()
         self.addCleanup(listener.close)
-        client = self.client(self.metadata, timeout=5, deadline=time.monotonic() + 0.2)
-        with self.assertRaises(self.error) as raised:
-            client.call("repo.rm", {"repo": "id:fixture"}, before_send=lambda _: time.sleep(0.3))
+        now = [time.monotonic()]
+        client = self.client(self.metadata, timeout=5, deadline=now[0] + 0.2)
+
+        def spend(_):
+            now[0] += 0.3
+        with patch("transport.time.monotonic", side_effect=lambda: now[0]), self.assertRaises(self.error) as raised:
+            client.call("repo.rm", {"repo": "id:fixture"}, before_send=spend)
         self.assertEqual("Orca registration time budget exhausted", str(raised.exception))
         self.assertTrue(raised.exception.timed_out)
         self.assertFalse(raised.exception.unknown)
@@ -527,10 +535,10 @@ class LostAddResendTests(unittest.TestCase):
             listener.close()
         worker = threading.Thread(target=serve, daemon=True)
         worker.start()
-        self.addCleanup(worker.join, 3)
+        self.addCleanup(worker.join, 10)
 
         def run():
-            rpc = RuntimeRPC(meta, timeout=1.0, deadline=time.monotonic() + 30)
+            rpc = RuntimeRPC(meta, timeout=10, deadline=time.monotonic() + 30)
             reconcile(discover(str(workspaces), recursive=False), rpc, str(state), deadline=time.monotonic() + 30)
 
         publish("X")

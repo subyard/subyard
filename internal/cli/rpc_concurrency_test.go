@@ -56,7 +56,7 @@ func TestRPCConcurrentKeysPrepareKeepsSessionEnvironmentStable(t *testing.T) {
 	for range requests {
 		select {
 		case <-ready:
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("RPC preparations did not reach the concurrency barrier")
 		}
 	}
@@ -79,7 +79,7 @@ func TestRPCConcurrentKeysPrepareKeepsSessionEnvironmentStable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("RPC session did not stop after EOF")
 	}
 }

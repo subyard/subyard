@@ -54,7 +54,7 @@ func TestPublishLocksNestedDirectoriesInConsistentOrder(t *testing.T) {
 	if err := waitForOpenLockFiles(ctx, lockPath, 3); err != nil {
 		t.Errorf("publishers did not reach the parent lock: %v", err)
 	} else {
-		probeCtx, stopProbe := context.WithTimeout(ctx, 250*time.Millisecond)
+		probeCtx, stopProbe := context.WithTimeout(ctx, 5*time.Second)
 		unlockNested, err := LockKnownHosts(probeCtx, nestedStore)
 		stopProbe()
 		if err != nil {
@@ -106,7 +106,7 @@ func TestPublishCoalescesParentSymlinkAliases(t *testing.T) {
 	first := publicationCandidate(t, store, "owner.example")
 	second := publicationCandidate(t, aliasedStore, "yard.example")
 	manager := &Manager{Environment: os.Environ(), pending: []candidate{first, second}}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := manager.publish(ctx); err != nil {
 		t.Fatalf("physical store aliases must not self-deadlock: %v", err)
@@ -151,7 +151,7 @@ func TestPublishPreservesFinalSymlink(t *testing.T) {
 			first := publicationCandidate(t, original, "owner.example")
 			second := publicationCandidate(t, target, "yard.example")
 			manager := &Manager{Environment: os.Environ(), pending: []candidate{first, second}}
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			if err := manager.publish(ctx); err != nil {
 				t.Fatal(err)
@@ -272,7 +272,7 @@ func TestPublishCoalescesBindMountedStoreAliases(t *testing.T) {
 	unrelated := keyLine(t, "unrelated.example")
 	testkit.WriteFile(t, first.proposal.File, []byte(unrelated), 0o600)
 	manager := &Manager{Environment: os.Environ(), pending: []candidate{first, second}}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := manager.publish(ctx); err != nil {
 		t.Fatal(err)
@@ -298,7 +298,7 @@ func TestPublishDeduplicatesHardLinkedLockInodes(t *testing.T) {
 	}
 	request := publicationCandidate(t, store, "owner.example")
 	manager := &Manager{Environment: os.Environ(), pending: []candidate{request}}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := manager.publish(ctx); err != nil {
 		t.Fatal(err)

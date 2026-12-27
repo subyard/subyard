@@ -49,9 +49,9 @@ func TestMinimalCollectorCommitsOfficialOTLP(t *testing.T) {
 	r := plogotlp.NewExportRequest()
 	r.Logs().ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty().Body().SetStr("synthetic private body")
 	raw, _ := r.MarshalProto()
-	client := &http.Client{Timeout: time.Second}
+	client := &http.Client{Timeout: 10 * time.Second}
 	code := 0
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
 		req, _ := http.NewRequest("POST", "http://"+address+"/v1/logs", bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/x-protobuf")
 		req.Header.Set("Authorization", "Bearer "+token)

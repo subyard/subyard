@@ -164,7 +164,7 @@ func TestRemoteAddAuditedOwnerChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if code := program.Run(ctx); code != 0 {
 		t.Fatalf("actual native remote add failed code=%d: %s", code, stderr.String())
@@ -208,7 +208,7 @@ func auditedRemoteOwnerFixture(t *testing.T) (Options, remotecontrol.Runtime) {
  if [ -n "${REMOTE_GAP-}" ]; then
   : > "$REMOTE_GAP/entered"
   count=0
-  while [ ! -e "$REMOTE_GAP/release" ] && [ "$count" -lt 100 ]; do count=$((count+1)); sleep 0.02; done
+  while [ ! -e "$REMOTE_GAP/release" ] && [ "$count" -lt 1500 ]; do count=$((count+1)); sleep 0.02; done
   [ -e "$REMOTE_GAP/release" ]; exit $?
  fi
  exec "$REMOTE_OWNER_BINARY" -test.run=^TestRemoteAddAuditedOwnerChild$ ;;
@@ -221,7 +221,7 @@ cat "$SSH_RPC_RESPONSE"`, 1))
 	data := environmentValue(environment, "SUBYARD_HOME")
 	conf := environmentValue(environment, "SUBYARD_CONFIG_HOME")
 	environment = append(environment, "PATH="+bin+":"+os.Getenv("PATH"), "SSH_RPC_RESPONSE="+os.Getenv("SSH_RPC_RESPONSE"), "SSH_ASSESS_LINE="+trust.KnownHostsLine, "REMOTE_OWNER_CHILD=1", "REMOTE_OWNER_INPUT="+input, "REMOTE_OWNER_BINARY="+executable, "REMOTE_YARD_KEY="+strings.Replace(trust.KnownHostsLine, "owner-alias", "subyard-remote-self-fixture", 1), "REMOTE_KNOWN="+filepath.Join(data, "ssh", "known_hosts"))
-	runtime := remotecontrol.Runtime{SSH: sshPath, Home: home, DataHome: data, ConfigHome: conf, PublicKey: key, Environment: environment, Timeout: 2 * time.Second}
+	runtime := remotecontrol.Runtime{SSH: sshPath, Home: home, DataHome: data, ConfigHome: conf, PublicKey: key, Environment: environment, Timeout: 30 * time.Second}
 	return Options{RepositoryRoot: root, Program: "yard", Arguments: []string{"remote", "add", "self-fixture", "owner-alias", "--yes"}, Environment: environment, WorkingDir: root, RemoteControl: runtime, Prompt: &testkit.Prompt{Answers: []bool{true}}}, runtime
 }
 
@@ -242,7 +242,7 @@ func TestRemoteAddRefinesOwnFirstHomePublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition, _ := program.manifest.Lookup("remote")
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	prepared, err := admitPreparedFixture(program.rpcOperation("remote-own-home")).prepareCommand(ctx, prepareCommandRequest{
 		Loaded: loaded, Definition: definition, Arguments: []string{"add", "self-fixture", "owner-alias"}, ExplicitYard: true})

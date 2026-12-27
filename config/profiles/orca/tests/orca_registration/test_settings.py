@@ -761,11 +761,16 @@ class ChatPermissionMigrationTests(unittest.TestCase):
     def test_pass_has_a_bounded_total_time_and_never_completes_on_expiry(self):
         rpc = ChatRPC(full("a", "b", "c"), tabs=[tab("a"), tab("b"), tab("c")])
         rpc.stall = 0.05
-        started = time.monotonic()
-        with mock.patch.object(settings, "PASS_BUDGET", 0.3):
+        now = [time.monotonic()]
+        started = now[0]
+
+        def sleep(seconds):
+            now[0] += seconds
+        with mock.patch.object(settings, "PASS_BUDGET", 0.3), \
+                mock.patch.object(time, "monotonic", lambda: now[0]), mock.patch.object(time, "sleep", sleep):
             code, _, stderr = self.run_main(rpc, "--reset-chats")
         self.assertEqual(0, code)
-        self.assertLess(time.monotonic() - started, 2)
+        self.assertLess(now[0] - started, 2)
         self.assertNotEqual([], rpc.calls)
         self.assertFalse(self.path.exists() and self.saved()["complete"])
         self.assertLess(len(rpc.resets()), 3, "the budget must expire mid-pass")
@@ -803,6 +808,6 @@ class ChatPermissionMigrationTests(unittest.TestCase):
         with settings._exclusive(self.state), mock.patch.object(settings, "PASS_BUDGET", 0.2):
             code, _, stderr = self.run_main(rpc, "--reset-chats")
         self.assertEqual(0, code)
-        self.assertLess(time.monotonic() - started, 2)
+        self.assertLess(time.monotonic() - started, 10)
         self.assertTrue(stderr)
         self.assertEqual([], rpc.calls)

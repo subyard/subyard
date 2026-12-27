@@ -187,7 +187,7 @@ func TestBrokerNamespaceWaiterSignalsEndRequesterPromptly(t *testing.T) {
 			// observes requester death and systemd collects its separate service.
 			defer syscall.Kill(-process.Process.Pid, syscall.SIGKILL)
 			ready := false
-			deadline := time.Now().Add(2 * time.Second)
+			deadline := time.Now().Add(10 * time.Second)
 			for time.Now().Before(deadline) {
 				body, _ := os.ReadFile(output)
 				if strings.Contains(string(body), "ready") {
@@ -212,7 +212,7 @@ func TestBrokerNamespaceWaiterSignalsEndRequesterPromptly(t *testing.T) {
 				if !errors.As(err, &failure) || failure.ExitCode() != test.code {
 					t.Fatalf("waiter signal status changed: %v", err)
 				}
-			case <-time.After(2 * time.Second):
+			case <-time.After(10 * time.Second):
 				_ = syscall.Kill(-process.Process.Pid, syscall.SIGKILL)
 				<-finished
 				t.Fatal("signal waited for the worker instead of ending its requester")

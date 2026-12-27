@@ -132,6 +132,8 @@ Rules for a new test:
    processes.
 8. Build the smallest environment that shows the behavior. Load the shipped configuration only to
    test that configuration.
+9. Wait for an event, not for time: a delay of the process under test must not change the result.
+   A time limit in a test only ends a hang, so make it 10 seconds or more.
 
 A fixture must not repeat a product command until it succeeds. Fix nondeterminism in the
 product and assert the first invocation's result. Bounded waits for observable conditions

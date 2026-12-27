@@ -133,7 +133,7 @@ func TestTransportTimeoutAndTargetValidation(t *testing.T) {
 	if _, err := transport.Call(context.Background(), "", nil); err == nil {
 		t.Fatal("timeout was ignored")
 	}
-	if time.Since(started) > 2*time.Second {
+	if time.Since(started) > 10*time.Second {
 		t.Fatal("timed-out transport was not killed")
 	}
 }

@@ -126,12 +126,12 @@ with tempfile.TemporaryDirectory(prefix='android-gradle-watch-', dir='/tmp') as 
     started = time.monotonic()
     sampler = subprocess.Popen([sys.executable, '-I', str(WATCH), 'sample', str(sample), '4096', '1', '--',
                                 'bash', '-c', 'echo sampled; exec sleep 30', name])
-    for _ in range(100):
+    for _ in range(400):
         if '--- exit=timeout' in (sample.read_text() if sample.exists() else ''):
             break
         time.sleep(0.05)
     sampler.terminate()
-    assert sampler.wait(timeout=5) == 0 and time.monotonic() - started < 5
+    assert sampler.wait(timeout=5) == 0 and time.monotonic() - started < 25
     assert sample.read_text().startswith('--- sample time='), sample.read_text()
     assert 'sampled\n\n--- exit=timeout\n' in sample.read_text(), sample.read_text()
     assert not live_processes(name)

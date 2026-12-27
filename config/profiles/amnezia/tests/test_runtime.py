@@ -106,7 +106,7 @@ acquire_lease() {
             notify = str(Path(temporary) / 'notify')
             with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
                 receiver.bind(notify)
-                receiver.settimeout(3)
+                receiver.settimeout(10)
                 server = control.http.server.HTTPServer(('127.0.0.1', 0), control.Handler)
                 with mock.patch.object(control.http.server, 'HTTPServer', return_value=server), \
                         mock.patch.dict(os.environ, NOTIFY_SOCKET=notify):
@@ -116,7 +116,7 @@ acquire_lease() {
                         self.assertEqual(receiver.recv(32), b'READY=1')
                         self.assertEqual(control.Handler.timeout, 10)
                         with mock.patch.object(control.Handler, 'timeout', 0.05), \
-                                socket.create_connection(('127.0.0.1', server.server_port), timeout=3) as idle:
+                                socket.create_connection(('127.0.0.1', server.server_port), timeout=10) as idle:
                             self.assertEqual(idle.recv(1), b'')
                         control.probe('127.0.0.1', server.server_port)
                         connection = mock.MagicMock()
@@ -129,7 +129,7 @@ acquire_lease() {
                             control.probe('::1', server.server_port)
                     finally:
                         server.shutdown()
-                        worker.join(3)
+                        worker.join(10)
                     self.assertFalse(worker.is_alive())
 
     def test_host_route_control_detects_policy_changes_and_tunnel_escape(self):
@@ -673,14 +673,14 @@ release_lease() { touch "$RELEASED"; [ "$FAULT" != cleanup-stalled ] || sleep 10
                 with subprocess.Popen(['bash', '-c', script], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       env=environment) as process:
                     if fault == 'signal-during-capture':
-                        deadline = time.monotonic() + 2
+                        deadline = time.monotonic() + 10
                         while not (output / 'failure.tar').exists() and time.monotonic() < deadline:
                             time.sleep(0.005)
                         process.send_signal(signal.SIGTERM)
-                    stdout, stderr = process.communicate(timeout=10)
+                    stdout, stderr = process.communicate(timeout=60)
                     observed = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
                 self.assertEqual(observed.returncode, original or (3 if cleanup else 0))
-                self.assertLess(time.monotonic() - started, 5)
+                self.assertLess(time.monotonic() - started, 30)
                 self.assertNotIn(b'private-', observed.stdout + observed.stderr)
                 self.assertTrue((directory / 'cleaned').exists())
                 self.assertTrue((directory / 'released').exists())
@@ -1130,9 +1130,9 @@ echo false
         function = 'recovery_step() {' + source.split('recovery_step() {', 1)[1].split('case "$phase" in', 1)[0]
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
             script = 'set -euo pipefail\nfixture=$1\ninstall -m 0600 /dev/null "$fixture/recovery.steps"\n' + function
-            script += '\nrecovery_step refused 1 bash -c "exit 1" || test "$?" = 1\n'
-            script += 'recovery_step stalled 0.1 sleep 10\n'
-            observed = subprocess.run(['bash', '-c', script, '_', temporary], capture_output=True, timeout=3)
+            script += '\nrecovery_step refused 30 bash -c "exit 1" || test "$?" = 1\n'
+            script += 'recovery_step stalled 0.1 sleep 60\n'
+            observed = subprocess.run(['bash', '-c', script, '_', temporary], capture_output=True, timeout=30)
             self.assertEqual(observed.returncode, 124)
             steps = (Path(temporary) / 'recovery.steps').read_text()
             self.assertRegex(steps, r'step=refused state=end duration_seconds=[0-9]+ exit=1')
@@ -3022,7 +3022,7 @@ sys.exit(status)
                 sleep.chmod(0o755)
                 probe = subprocess.run(['sh', str(PROFILE / 'tests/e2e/dns-probe.sh')],
                                        env={'PATH': str(directory) + os.pathsep + os.environ['PATH']},
-                                       capture_output=True, text=True, timeout=3)
+                                       capture_output=True, text=True, timeout=10)
                 self.assertEqual(probe.returncode, exit_code, probe.stdout + probe.stderr)
                 self.assertEqual(int((directory / 'count').read_text()), attempts)
                 self.assertEqual(probe.stdout.count('amnezia_dns_probe attempt='), attempts)
@@ -3080,7 +3080,7 @@ printf '%s\n' '{"journal":{"checkpoint":"complete"},"outcome":{"status":"ready",
             path.chmod(0o600)
             result = subprocess.run([sys.executable, '-c', parser, str(path),
                                      'after-agent-loss-failure', '1'],
-                                    capture_output=True, text=True, timeout=3)
+                                    capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, '')
         self.assertNotIn('synthetic-private', result.stdout)

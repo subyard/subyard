@@ -288,7 +288,7 @@ func TestABusyLogLockReleasesTheOwnerBarrierAndDropsTheRecord(t *testing.T) {
 		return true
 	}
 	waitFor := func(free bool) bool {
-		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
 			if barrierFree() == free {
 				return true
 			}

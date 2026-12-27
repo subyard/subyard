@@ -152,12 +152,21 @@ class FetchTests(unittest.TestCase):
         program = self.base/'slow.py'
         child_pid = self.base/'child.pid'
         program.write_text('import pathlib,subprocess,time\nchild=subprocess.Popen(["sleep","30"])\npathlib.Path('+repr(str(child_pid))+').write_text(str(child.pid))\nprint("https://token:secret@example.invalid",flush=True)\ntime.sleep(30)\n')
+        original = subprocess.Popen
+        def running(*args, **options):
+            # The limit starts only once the descendant exists.
+            process = original(*args, **options)
+            deadline = time.monotonic()+30
+            while not (child_pid.exists() and child_pid.stat().st_size) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            return process
         started = time.monotonic()
-        with contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertIsNone(fetch.command(['python3', str(program)], self.base, 1, True))
-        self.assertLess(time.monotonic()-started, 3)
+        with contextlib.redirect_stdout(io.StringIO()) as output, \
+                patch.object(fetch.subprocess, 'Popen', side_effect=running):
+            self.assertIsNone(fetch.command(['python3', str(program)], self.base, 0.2, True))
+        self.assertLess(time.monotonic()-started, 25)
         child = Path('/proc')/child_pid.read_text()/'stat'
-        deadline = time.monotonic()+1
+        deadline = time.monotonic()+10
         while True:
             try:
                 state = child.read_text().rsplit(')', 1)[1].split()[0]

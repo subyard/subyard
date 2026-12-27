@@ -131,7 +131,7 @@ with (root / 'reader-stages').open('a') as output:
 	if body, err := os.ReadFile(ledger); err != nil || string(body) != "unchanged protected data" {
 		t.Fatal("nested reader changed protected data", err)
 	}
-	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_, release, err := uninstall.OwnerLock(ctx, home, nil)
 	if err != nil {
@@ -173,7 +173,7 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 				defer release()
 			}
 			t.Cleanup(func() {
-				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 				_, release, err := uninstall.OwnerLock(ctx, home, nil)
 				if err != nil {
@@ -214,7 +214,7 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 			var cancel context.CancelFunc
 			if scenario == "cancelled" {
 				var ctx context.Context
-				ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+				ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
 				command = exec.CommandContext(ctx, "sh", "-c", "printf 'ready\\n'; exec sleep 60")
 				childwork.Probe(command)

@@ -275,7 +275,12 @@ cat > "$TMP/bin/timeout" <<'SH'
 if [ "$TEST_DOWNLOAD" = stalled ] && [ "$1" = --signal=TERM ] \
   && [ "$2" = --kill-after=5 ] && [ "$3" = 600 ] && [ "$4" = sh ]; then
   shift 3
-  exec /usr/bin/timeout --signal=TERM --kill-after=1 0.2 "$@"
+  # Expire once the installer has its child: SIGALRM is what ends the limit.
+  /usr/bin/timeout --signal=TERM --kill-after=10 60 "$@" &
+  while [ ! -s "$TEST_INSTALLER_CHILD" ] && kill -0 "$!" 2>/dev/null; do /bin/sleep 0.05; done
+  kill -ALRM "$!"
+  wait "$!"
+  exit
 fi
 exec /usr/bin/timeout "$@"
 SH

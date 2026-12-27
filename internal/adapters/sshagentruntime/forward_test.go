@@ -237,7 +237,7 @@ func TestExplicitLockCutsExistingConnectionAndOtherYardRemainsUsable(t *testing.
 
 func TestReconnectKeepsOriginalDeadline(t *testing.T) {
 	cfg, ready := syntheticYard(t)
-	m, original := syntheticUnlock(t, cfg, 6*time.Second)
+	m, original := syntheticUnlock(t, cfg, time.Minute)
 	server := <-ready
 	client := guestAgent(t, server)
 	if _, err := client.List(); err != nil {
@@ -246,10 +246,10 @@ func TestReconnectKeepsOriginalDeadline(t *testing.T) {
 	server.Close()
 	select {
 	case server = <-ready:
-	case <-time.After(4 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("grant did not reconnect")
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		status, err := m.Status(context.Background())
 		if err == nil && status.State == "unlocked" {
@@ -347,7 +347,7 @@ func TestWorkerCrashKillsPrivateAgent(t *testing.T) {
 	if err := worker.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		conn.SetDeadline(time.Now().Add(100 * time.Millisecond))
 		if _, err := agent.NewClient(conn).List(); err != nil {

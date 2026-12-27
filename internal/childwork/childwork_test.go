@@ -303,7 +303,7 @@ func TestFinishedScriptMayLeaveAProcess(t *testing.T) {
 // An orphan that ends during the run is not the end of the script.
 func TestEndedOrphanDoesNotEndTheScript(t *testing.T) {
 	directory := t.TempDir()
-	command := script(directory, `(sleep 0.1 & echo $! > "$1/child"); sleep 0.5; [ ! -e "/proc/$(cat "$1/child")" ] && exit 7`)
+	command := script(directory, `(sleep 0.1 & echo $! > "$1/child"); for ((i = 0; i < 600; i++)); do [ -e "/proc/$(cat "$1/child")" ] || exit 7; sleep 0.05; done`)
 	var exit *exec.ExitError
 	if err := RunScript(t.Context(), command); !errors.As(err, &exit) || exit.ExitCode() != 7 {
 		t.Fatalf("result = %v", err)

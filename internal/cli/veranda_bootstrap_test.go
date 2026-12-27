@@ -43,7 +43,7 @@ func TestRPCNativeLifecycleCannotReadSessionInput(t *testing.T) {
 	}
 	operation := program.rpcOperation("bootstrap")
 	platform := operation.initPlatform(loaded, nil).(reconcileruntime.Runtime)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := platform.ApplyStage(ctx, ports.ReconcileStageProject); err != nil {
 		t.Fatalf("native process did not receive immediate EOF: %v", err)

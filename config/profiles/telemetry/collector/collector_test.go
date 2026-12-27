@@ -329,7 +329,7 @@ func TestNativeHTTPCommitAuthAndRegistration(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	client := &http.Client{Timeout: time.Second}
+	client := &http.Client{Timeout: 10 * time.Second}
 	post := func(signal string, body []byte, bearer, run string) int {
 		req, _ := http.NewRequest("POST", "http://"+address+"/v1/"+signal, bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/x-protobuf")
@@ -348,7 +348,7 @@ func TestNativeHTTPCommitAuthAndRegistration(t *testing.T) {
 		return resp.StatusCode
 	}
 	var code int
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
 		code = post("logs", nil, "", "")
 		if code != 0 {
 			break

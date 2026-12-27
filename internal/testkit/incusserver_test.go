@@ -83,7 +83,7 @@ func TestIncusExecOutputWaitsForStdin(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer output.Close()
-				if err := output.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+				if err := output.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 					t.Fatal(err)
 				}
 				kind, payload, err := output.ReadMessage()
@@ -126,7 +126,7 @@ func TestIncusExecOutputWaitsForStdin(t *testing.T) {
 				if err != nil || kind != websocket.TextMessage || len(payload) != 0 {
 					t.Fatalf("output completion: type=%d payload=%q err=%v", kind, payload, err)
 				}
-				ctx, stopWaiting := context.WithTimeout(context.Background(), time.Second)
+				ctx, stopWaiting := context.WithTimeout(context.Background(), 10*time.Second)
 				defer stopWaiting()
 				if err := fake.WaitForExecInput(ctx, 0); err != nil {
 					t.Fatal(err)

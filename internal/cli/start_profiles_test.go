@@ -34,7 +34,7 @@ func TestStartProfileWaitUsesAppliedOwnerAfterCommitAndPublication(t *testing.T)
 [ "$DEV_USER:$DEV_UID:$ENVIRONMENT_PROFILES" = dev:1000:sample ] || exit 19
 [ -f %q ] || exit 20
 case "$SUBYARD_STARTUP_REMAINING_MS" in ''|*[!0-9]*) exit 21 ;; esac
-: > %q
+printf x >> %q
 printf '%%s\n' '%s'
 `, publication, checked, state), 0700)
 			platform := &appliedProfilesPlatformFixture{appliedSelectionPlatformFixture: &appliedSelectionPlatformFixture{
@@ -98,8 +98,11 @@ printf '%%s\n' '%s'
 			if _, err := prepared.Confirm(context.Background(), orchestrator, true); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-			defer cancel()
+			// A second check follows the first answer of a service that is still starting.
+			ctx := testkit.ContextExpiringWhen(t, func() bool {
+				calls, _ := os.ReadFile(checked)
+				return len(calls) > 1
+			})
 			var diagnostics bytes.Buffer
 			result, err := prepared.execute(ctx, orchestrator, &diagnostics)
 			if scenario == "refusal" {

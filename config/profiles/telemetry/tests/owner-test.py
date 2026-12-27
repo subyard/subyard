@@ -358,14 +358,14 @@ print(json.dumps({'state':'absent','actual':'','desired':''}))
             legacy_commands = provider['read_only_commands'](legacy)
             self.assertEqual(len(legacy_commands), 9)
             for arguments, response in commands:
-                result = subprocess.run([str(root/'incus'), *arguments], input=b'fixture', capture_output=True, timeout=2)
+                result = subprocess.run([str(root/'incus'), *arguments], input=b'fixture', capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), json.loads(response))
             def transport(arguments, **kwargs):
                 if arguments[1] == 'list':
                     return 'yard,RUNNING'
                 captured = subprocess.run([str(root/'incus'), *arguments[1:]], input=b'fixture',
-                                          capture_output=True, check=True, timeout=2)
+                                          capture_output=True, check=True, timeout=10)
                 return captured.stdout.decode()
 
             for agents in ('', 'claude', 'codex', 'claude codex'):

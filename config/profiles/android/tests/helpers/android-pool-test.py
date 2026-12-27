@@ -187,7 +187,7 @@ class ClientBridge(unittest.TestCase):
         channel = subprocess.Popen([sys.executable, '-I', '-B', '-c', command],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         local, peer = socket.socketpair()
-        peer.settimeout(3)
+        peer.settimeout(10)
         try:
             channel.wait(timeout=5)
             self.assertEqual(client.response(channel), {})
@@ -367,7 +367,7 @@ class Runtime:
     def stop(self, slot):
         self.stop_started.set()
         if self.stop_block:
-            self.stop_block.wait(3)
+            self.stop_block.wait(10)
         if self.fail_stop:
             raise OSError('stop failed')
         key = (slot['slot_id'], slot['generation'])
@@ -438,7 +438,7 @@ class Leases(unittest.TestCase):
     def acquire(self, request=None):
         token = secrets.token_hex(32)
         self.pool.reserve(request or {}, token, self.owner)
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             allocation = self.pool.allocation(token)
             if allocation['state'] == 'held' and not self.pool.workers:
@@ -549,7 +549,7 @@ class Leases(unittest.TestCase):
         original = self.images.resolve
         def delayed(request):
             entered.set()
-            finish.wait(3)
+            finish.wait(10)
             return original(request)
         self.images.resolve = delayed
         token, failures = secrets.token_hex(32), []
@@ -560,10 +560,10 @@ class Leases(unittest.TestCase):
                 failures.append(exc.code)
         thread = threading.Thread(target=reserve)
         thread.start()
-        self.assertTrue(entered.wait(2))
+        self.assertTrue(entered.wait(10))
         self.pool.release(token)
         finish.set()
-        thread.join(3)
+        thread.join(10)
         self.assertEqual(failures, ['cancelled'])
         self.assertFalse(self.runtime.running)
         self.assertTrue(all(s['state'] == 'available' for s in self.pool.slots))
@@ -591,7 +591,7 @@ class Leases(unittest.TestCase):
         self.runtime.block = threading.Event()
         token = secrets.token_hex(32)
         self.pool.reserve({}, token, self.owner)
-        self.assertTrue(self.runtime.started.wait(2))
+        self.assertTrue(self.runtime.started.wait(10))
         self.pool.release(token)
         self.assertFalse(self.runtime.running)
         self.assertEqual(self.pool.slots[0]['state'], 'available')
@@ -599,7 +599,7 @@ class Leases(unittest.TestCase):
         self.images.fail = True
         token = secrets.token_hex(32)
         self.pool.reserve({}, token, self.owner)
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 10
         while self.pool.workers and time.monotonic() < deadline:
             time.sleep(0.01)
         with self.assertRaisesRegex(poolmod.PoolError, 'failed; runtime was stopped'):
@@ -611,7 +611,7 @@ class Leases(unittest.TestCase):
         self.runtime.stop_block = threading.Event()
         token = secrets.token_hex(32)
         self.pool.reserve({}, token, self.owner)
-        self.assertTrue(self.runtime.stop_started.wait(2))
+        self.assertTrue(self.runtime.stop_started.wait(10))
         try:
             with self.assertRaisesRegex(poolmod.PoolError, '^boot failed$') as error:
                 self.pool.allocation(token)
@@ -619,7 +619,7 @@ class Leases(unittest.TestCase):
             self.assertEqual(self.pool.slots[0]['state'], 'draining')
         finally:
             self.runtime.stop_block.set()
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 10
         while self.pool.workers and time.monotonic() < deadline:
             time.sleep(0.01)
         with self.assertRaisesRegex(poolmod.PoolError, 'boot failed; runtime was stopped'):
@@ -632,7 +632,7 @@ class Leases(unittest.TestCase):
             with self.pool.lock:
                 failed = self.pool.reserve({}, token, self.owner)
                 worker = self.pool.workers[failed['slot_id']]
-            worker.join(timeout=2)
+            worker.join(timeout=10)
             self.assertFalse(worker.is_alive())
 
         replacement, allocation = self.acquire()
@@ -987,13 +987,13 @@ class Leases(unittest.TestCase):
         self.pool = poolmod.Pool(dict(self.config, size=3), self.runtime, self.images, lambda: self.now)
         first, second = secrets.token_hex(32), secrets.token_hex(32)
         self.pool.reserve({}, first, self.owner)
-        self.assertTrue(self.runtime.started.wait(2))
+        self.assertTrue(self.runtime.started.wait(10))
         self.pool.reserve({}, second, self.owner)
         with self.assertRaisesRegex(poolmod.PoolError, 'pending=7516192768'):
             self.pool.reserve({}, secrets.token_hex(32), self.owner)
         self.runtime.block.set()
         for worker in list(self.pool.workers.values()):
-            worker.join(2)
+            worker.join(10)
         self.assertEqual(self.pool.allocation(first)['state'], 'held')
         self.assertEqual(self.pool.allocation(second)['state'], 'held')
         # Availability already measures both running emulators. Only the new request needs RAM.
@@ -1368,8 +1368,8 @@ if not request().startswith(b'shell:'):
 out.write(b'OKAY101:ready\n')
 out.flush()
 '''
-        cases = [(protocol, b'101', 1, 0),
-                 (protocol.replace("b'OKAY101:ready\\n'", "b'OKAY101:pending\\n'"), None, 1, 0),
+        cases = [(protocol, b'101', 10, 0),
+                 (protocol.replace("b'OKAY101:ready\\n'", "b'OKAY101:pending\\n'"), None, 10, 0),
                  ('import os; os.read(0, 64)', None, 0.1, 0),
                  ('import sys; sys.stdin.buffer.read()', None, 0.1, None)]
         for program, expected, timeout, exit_code in cases:
@@ -1378,7 +1378,7 @@ out.flush()
                 self.assertEqual(poolmod.Runtime.adb_ready(process, timeout=timeout), (expected, False))
             finally:
                 try:
-                    returned = process.wait(timeout=1) if exit_code is not None else None
+                    returned = process.wait(timeout=10) if exit_code is not None else None
                 except subprocess.TimeoutExpired:
                     returned = None
                 if returned is None:
@@ -1464,11 +1464,11 @@ os.write(1, result.stdout)
                 process = subprocess.Popen([sys.executable, '-c', protocol], env=env,
                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                 try:
-                    self.assertEqual(poolmod.Runtime.adb_ready(process, timeout=1,
+                    self.assertEqual(poolmod.Runtime.adb_ready(process, timeout=10,
                                                                 wifi_state={} if configure else {'submitted_for': '101'}), expected)
                 finally:
                     process.stdin.close()
-                    process.wait(timeout=2)
+                    process.wait(timeout=10)
                     process.stdout.close()
                 self.assertEqual(wifi_call.exists(), enable)
                 if enable:
@@ -1480,7 +1480,7 @@ os.write(1, result.stdout)
                     for package, package_exit in (("Can't find service: package", '0'), (env['PACKAGE_REPLY'], '1')):
                         with subprocess.Popen([sys.executable, '-c', protocol], env=dict(env, PACKAGE_REPLY=package,
                                               PACKAGE_EXIT=package_exit), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
-                            self.assertEqual(poolmod.Runtime.adb_ready(process, timeout=1), (None, False))
+                            self.assertEqual(poolmod.Runtime.adb_ready(process, timeout=10), (None, False))
 
     def test_wifi_submission_recovers_only_after_framework_or_service_change(self):
         commands = self.root / 'framework-readiness-bin'
@@ -1527,10 +1527,10 @@ os.write(1, result.stdout)
             process = subprocess.Popen([sys.executable, '-c', protocol], env=env,
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             try:
-                return poolmod.Runtime.adb_ready(process, timeout=1, wifi_state=state)
+                return poolmod.Runtime.adb_ready(process, timeout=10, wifi_state=state)
             finally:
                 process.stdin.close()
-                process.wait(timeout=2)
+                process.wait(timeout=10)
                 process.stdout.close()
         def count():
             return len(submissions.read_text().splitlines()) if submissions.exists() else 0
@@ -2168,7 +2168,7 @@ os.write(1, result.stdout)
                         self.assertEqual(own.recv(1), b'')
                     started = time.monotonic()
                     relay.shutdown()
-                    self.assertLess(time.monotonic() - started, 2)
+                    self.assertLess(time.monotonic() - started, 10)
                 finally:
                     # The logger stays blocked in its write; closing the reader releases it.
                     os.dup2(saved, 2)
@@ -2869,7 +2869,7 @@ os.write(1, b'java.net.SocketTimeoutException checksum mismatch\\n')
         with patch.object(poolmod.subprocess, 'Popen', side_effect=spawn):
             with self.assertRaisesRegex(poolmod.PoolError, 'allocation cancelled'):
                 images.ensure(image, CancelAfterOutput())
-        self.assertLess(time.monotonic() - started, 3)
+        self.assertLess(time.monotonic() - started, 10)
         self.assertLess(processes[0].returncode, 0)
         self.assertTrue(processes[0].stdout.closed)
         self.assertFalse(images.cached(image))
@@ -2910,7 +2910,7 @@ image.mkdir(parents=True)
         token2 = secrets.token_hex(32)
         self.pool.reserve(dict(api=35), token1, self.owner)
         self.pool.reserve(dict(api=35, device='tablet'), token2, self.owner)
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 10
         while self.pool.workers and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertEqual(self.pool.allocation(token1)['state'], 'held')
@@ -3004,16 +3004,16 @@ image.mkdir(parents=True)
         original = images.ensure
         def blocked(image, cancel):
             entered.set()
-            finish.wait(2)
+            finish.wait(10)
             return original(image, cancel)
         images.ensure = blocked
         thread = threading.Thread(target=lambda: self._prepare(self.pool, dict(api=36), failures))
         thread.start()
-        self.assertTrue(entered.wait(2))
+        self.assertTrue(entered.wait(10))
         with self.assertRaisesRegex(poolmod.PoolError, 'maintenance is in progress'):
             self.pool.reserve({}, secrets.token_hex(32), self.owner)
         finish.set()
-        thread.join(3)
+        thread.join(10)
         self.assertEqual(failures, [])
         token, _ = self.acquire(dict(api=36))
         self.pool.release(token)

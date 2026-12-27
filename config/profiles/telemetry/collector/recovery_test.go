@@ -175,7 +175,7 @@ func TestQueueAdmissionIncludesInFlightBatch(t *testing.T) {
 	go func() {
 		done <- s.Ingest(context.Background(), []Record{record("run", map[string]any{"agent_run_id": "blocked"})})
 	}()
-	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 		s.mu.Lock()
 		pending := s.pendingRequests
 		s.mu.Unlock()
