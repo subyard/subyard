@@ -362,6 +362,7 @@ cmd_down() {
 }
 
 cmd_status() {
+  local warn_fd=1
   require_runtime_settings
   resolve_owner_address
   if guest_endpoint_ready; then

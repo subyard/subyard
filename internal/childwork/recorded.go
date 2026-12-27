@@ -4,13 +4,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"time"
+	"sync"
 
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
-
-// recordWait bounds the wait for output of a process that a finished script left running.
-const recordWait = 2 * time.Second
 
 // Recorded is an output of a command that keeps a copy of what is written to it.
 type Recorded struct {
@@ -31,66 +29,68 @@ func Unrecorded(stream io.Writer) io.Writer {
 	return stream
 }
 
-// keepTerminal leaves a child its terminal as standard output, on which programs base
-// their progress and colours. Only its standard error is then recorded.
-func keepTerminal(command *exec.Cmd) {
-	if output, ok := Unrecorded(command.Stdout).(*os.File); ok && term.IsTerminal(int(output.Fd())) {
-		command.Stdout = output
+// record connects the recorded standard error of a script, and its standard output if
+// that is the same one, through a pipe of our own: that of exec.Cmd would keep Wait
+// until every process the script left running has ended. A terminal stays the standard
+// output, since programs base their progress and colours on it. The keeper holds the
+// read end too, so that a script can still write, and finish its cleanup, after this
+// process was killed.
+func record(command *exec.Cmd) (started, finished func(), err error) {
+	recorded, ok := command.Stderr.(*Recorded)
+	if !ok {
+		return func() {}, func() {}, nil
 	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	output := Unrecorded(command.Stdout)
+	if file, ok := output.(*os.File); command.Stdout == command.Stderr && !(ok && term.IsTerminal(int(file.Fd()))) {
+		output = writer
+	}
+	command.Stdout, command.Stderr = output, writer
+
+	release, descriptor := Hold(reader), int(reader.Fd())
+	var mu sync.Mutex
+	open, buffer := true, make([]byte, 32<<10)
+	// pass hands on what the pipe holds now. A failing output must not stop the
+	// script or its record.
+	pass := func() (count int, more bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if open && readable(descriptor, 0) {
+			count, _ = reader.Read(buffer)
+			_, _ = recorded.Write(buffer[:count])
+			open = count > 0
+		}
+		return count, open
+	}
+	go func() { // Until the last process that has the pipe ends.
+		for more := true; more; _, more = pass() {
+			readable(descriptor, -1)
+		}
+		release()
+		_ = reader.Close()
+	}()
+	return func() { _ = writer.Close() }, func() {
+		release()
+		// What the script wrote is in the pipe, which holds no more than this.
+		for left := 64 << 10; left > 0; {
+			count, _ := pass()
+			if count == 0 {
+				return
+			}
+			left -= count
+		}
+	}, nil
 }
 
-// record connects a script's recorded outputs through pipes of our own: those of
-// exec.Cmd would keep Wait until every process the script left running has ended.
-// The keeper holds the read ends too, so that a script can still write, and finish
-// its cleanup, after this process was killed.
-func record(command *exec.Cmd) (started, finished func(), err error) {
-	var writers []*os.File
-	var releases []func()
-	var copies []chan struct{}
-	started = func() {
-		for _, writer := range writers {
-			_ = writer.Close()
+// readable reports that reading would not block, also at the end of the file.
+func readable(descriptor, milliseconds int) bool {
+	for {
+		count, err := unix.Poll([]unix.PollFd{{Fd: int32(descriptor), Events: unix.POLLIN}}, milliseconds)
+		if err != unix.EINTR {
+			return count > 0
 		}
 	}
-	finished = func() {
-		for _, release := range releases {
-			release()
-		}
-		timeout := time.After(recordWait)
-		for _, done := range copies {
-			select {
-			case <-done:
-			case <-timeout:
-				return // The copy goes on for the process that was left.
-			}
-		}
-	}
-	keepTerminal(command)
-	pipes := map[*Recorded]*os.File{}
-	for _, stream := range []*io.Writer{&command.Stdout, &command.Stderr} {
-		recorded, ok := (*stream).(*Recorded)
-		if !ok {
-			continue
-		}
-		if pipes[recorded] == nil {
-			reader, writer, err := os.Pipe()
-			if err != nil {
-				started()
-				finished()
-				return nil, nil, err
-			}
-			done := make(chan struct{})
-			pipes[recorded] = writer
-			release := Hold(reader)
-			writers, releases, copies = append(writers, writer), append(releases, release), append(copies, done)
-			go func() {
-				defer close(done)
-				defer reader.Close()
-				defer release()
-				_, _ = io.Copy(recorded, reader)
-			}()
-		}
-		*stream = pipes[recorded]
-	}
-	return started, finished, nil
 }

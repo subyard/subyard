@@ -25,7 +25,6 @@ const (
 type RunRecord struct {
 	SchemaVersion string    `json:"schema"`
 	RunID         string    `json:"runId"`
-	OperationID   string    `json:"operationId"`
 	Yard          string    `json:"yard"`
 	Command       string    `json:"command"`
 	Status        string    `json:"status"`
@@ -40,12 +39,12 @@ type RunRecord struct {
 type RunHistory SetupHistory
 
 // Begin records an unfinished run, which a killed process leaves behind.
-func (history RunHistory) Begin(operationID, yard, command string) (RunRecord, error) {
+func (history RunHistory) Begin(yard, command string) (RunRecord, error) {
 	id, err := newUpdateAttemptID()
 	if err != nil {
 		return RunRecord{}, err
 	}
-	record := RunRecord{SchemaVersion: RunHistorySchema, RunID: "run-" + id[len("attempt-"):], OperationID: operationID,
+	record := RunRecord{SchemaVersion: RunHistorySchema, RunID: "run-" + id[len("attempt-"):],
 		Yard: yard, Command: command, Status: "unfinished", StartedAt: SetupHistory(history).now()}
 	if !validRunRecord(record) {
 		return RunRecord{}, errors.New("run history record is invalid")
@@ -88,7 +87,7 @@ func (history RunHistory) store() attemptStore[RunRecord] {
 }
 
 func validRunRecord(record RunRecord) bool {
-	return record.SchemaVersion == RunHistorySchema && safeHistoryID(record.RunID) && safeHistoryID(record.OperationID) &&
+	return record.SchemaVersion == RunHistorySchema && safeHistoryID(record.RunID) &&
 		safeSetupYard(record.Yard) && safeHistoryToken(record.Command) && !record.StartedAt.IsZero() &&
 		slices.Contains([]string{"unfinished", "success", "failure", "interrupted"}, record.Status)
 }

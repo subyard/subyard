@@ -68,7 +68,7 @@ func onHurry(key any, hurry func()) (remove func()) {
 // Probe gives a read-only child its own process group and kills it at once on
 // cancellation. The command must come from exec.CommandContext.
 func Probe(command *exec.Cmd) {
-	keepTerminal(command)
+	command.Stdout, command.Stderr = Unrecorded(command.Stdout), Unrecorded(command.Stderr)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
 	command.WaitDelay = 2 * time.Second

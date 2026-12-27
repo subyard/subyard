@@ -14,7 +14,7 @@ import (
 func TestRunHistoryKeepsTheReadableOutputOfAFailure(t *testing.T) {
 	home := testkit.TempDir(t)
 	history := RunHistory{Home: home}
-	record, err := history.Begin("op-run", "default", "init")
+	record, err := history.Begin("default", "init")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,11 +47,11 @@ func TestRunHistoryKeepsTheReadableOutputOfAFailure(t *testing.T) {
 func TestRunHistoryIsBoundedPerYardAndSuccessEvictsNoFailure(t *testing.T) {
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	history := RunHistory{Home: testkit.TempDir(t), Now: func() time.Time { now = now.Add(time.Second); return now }}
-	run := func(operation, yard, status string) {
+	run := func(output, yard, status string) {
 		t.Helper()
-		record, err := history.Begin(operation, yard, "provision")
+		record, err := history.Begin(yard, "provision")
 		if err == nil {
-			err = history.Finish(record, status, []byte("text\n"), false)
+			err = history.Finish(record, status, []byte(output), false)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -71,7 +71,7 @@ func TestRunHistoryIsBoundedPerYardAndSuccessEvictsNoFailure(t *testing.T) {
 	kept := map[string]int{}
 	for _, record := range records {
 		kept[record.Yard+" "+record.Status]++
-		if (record.Output == "") != (record.Status == "success") || record.OperationID == "failure-1" {
+		if (record.Output == "") != (record.Status == "success") || record.Output == "failure-1" {
 			t.Errorf("record=%#v", record)
 		}
 	}

@@ -27,7 +27,8 @@ fi
 
 info() { printf '  %s[ .. ]%s %s\n' "$C_OK" "$C_OFF" "$*"; }
 ok() { printf '  %s[ ok ]%s %s\n' "$C_OK" "$C_OFF" "$*"; }
-warn() { printf '  %s[warn]%s %s\n' "$C_WARN" "$C_OFF" "$*" >&2; }
+# A status report sets warn_fd=1: its warnings are part of the report.
+warn() { printf '  %s[warn]%s %s\n' "$C_WARN" "$C_OFF" "$*" >&"${warn_fd:-2}"; }
 die() { printf '  %s[fail]%s %s\n' "$C_BAD" "$C_OFF" "$*" >&2; exit 1; }
 
 yard_cmd_hint() {

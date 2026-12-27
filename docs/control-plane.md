@@ -1943,23 +1943,19 @@ under the owner barrier until it ends.
 
 <a id="output-of-failed-runs"></a>
 
-**Output of failed runs.** `yard init` and `yard provision`, from a terminal or over RPC, keep what they printed
-under `$SUBYARD_HOME/logs/runs` (directory 0700, files 0600) when they fail or are interrupted. A
-refused or declined plan is no run, and a successful one keeps only its status. `yard logs --runs [-n N]`
-lists the runs, `yard logs --runs RUN [-n LINES]` prints one; neither needs a yard configuration
-or Incus, and the output is never sent into a yard or copied to another history.
+**Output of failed runs.** `yard init` and `yard provision`, also over RPC, keep the end of what they
+printed under `$SUBYARD_HOME/logs/runs` (directory 0700, files 0600) when they fail or are
+interrupted: 512 KiB of a run and, per yard, the newest ten runs with output and ten without. A
+refused or declined plan is no run, and a successful one keeps only its status. `yard logs --runs`
+reads them without a yard configuration or Incus, and the output is never sent into a yard. Writing
+is best effort and never changes the command's result.
 
-- Bounds: the last 512 KiB of a run and, per yard, the newest ten runs with output and ten
-  without. Writing is best effort and never changes the command's result.
-- Host scripts of `yard init` keep the terminal as standard output, for progress and colours, so on a
-  terminal only their standard error is kept. A script must therefore report what explains a failure
-  there; the provisioning step sends all its guest output there. Ordinary progress of host package
-  tools is not kept. Without a terminal both streams are.
-- The output is written when the run ends. After SIGKILL, an out-of-memory kill or power loss only the
-  `unfinished` entry remains. A script still finishes its cleanup when `yard` is killed.
-- Control sequences are removed and credentials in URLs are hidden. Installers of third parties may
-  print a secret in any other form, which cannot be recognised reliably: read an output before
-  sharing it.
+Host scripts of `yard init` keep a terminal as standard output, for progress and colours, so on a
+terminal only their standard error is kept: a script must report what explains a failure there, and
+the provisioning step sends all its guest output there. The output is written when the run ends;
+after SIGKILL, an out-of-memory kill or power loss only the `unfinished` entry remains. Control
+sequences are removed and credentials in URLs hidden, but a third-party installer may print a secret
+in a form that cannot be recognised: read an output before sharing it.
 
 The owner publishes a value-free snapshot of these histories into each running yard at
 `/etc/subyard/host-errors.json` (root, 0644), written by the release's guest facts helper

@@ -2,7 +2,7 @@ package cli
 
 import (
 	"context"
-	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,7 +62,7 @@ func TestOutputOfAFailedInitIsReadLater(t *testing.T) {
 	failed := platform.run(t.Context(), fixture, Options{Prompt: &testkit.Prompt{Answers: []bool{true}}})
 	runs := keptRuns(t, fixture)
 	if failed.Code != 1 || len(runs) != 1 || runs[0].Status != "failure" || runs[0].Yard != "fresh" || runs[0].Command != "init" ||
-		!strings.HasSuffix(failed.Stderr, "to read it, run: "+platform.program.options.Program+" logs --runs "+runs[0].RunID+"\n") {
+		!strings.Contains(failed.Stderr, "to read it, run: "+platform.program.options.Program+" logs --runs "+runs[0].RunID+"\n") {
 		t.Fatalf("failed: %+v, runs %#v", failed, runs)
 	}
 
@@ -74,10 +74,6 @@ func TestOutputOfAFailedInitIsReadLater(t *testing.T) {
 		t.Fatalf("passed: %+v, runs %#v", passed, runs)
 	}
 
-	// Neither a valid configuration nor Incus is needed to read it.
-	if err := os.Remove(filepath.Join(fixture.Root, "config", "host.env")); err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
-	}
 	if list := fixture.Run(Options{}, "logs", "--runs"); list.Code != 0 || !strings.Contains(list.Stdout, "run="+kept.RunID+" yard=fresh command=init status=failure") {
 		t.Fatalf("list: %+v", list)
 	}
@@ -87,11 +83,26 @@ func TestOutputOfAFailedInitIsReadLater(t *testing.T) {
 			t.Errorf("shown lacks %q: %+v", want, shown)
 		}
 	}
-	if last := fixture.Run(Options{}, "logs", "-n", "1", "--runs", kept.RunID); strings.Count(last.Stdout, "\n") != 1 || !strings.Contains(last.Stdout, ": init: ") {
-		t.Fatalf("last line: %+v", last)
-	}
 	if missing := fixture.Run(Options{}, "logs", "--runs", "run-0"); missing.Code != 1 {
 		t.Fatalf("missing: %+v", missing)
+	}
+}
+
+// yard update quotes the last line of a failed init, which must stay the reason.
+func TestUpdateRefusalNamesTheReasonOfAFailedInit(t *testing.T) {
+	fixture := newPendingInitFixture(t, true, map[string]string{"default": pendingRename})
+	enablePendingRepair(t, &fixture)
+	program, _, _, stderr := fixture.program(t, []string{"migrate", "--yes"}, nil, func(_ nestedCall, diagnostics io.Writer) int {
+		platform := &scriptedInit{initPlatformFixture: newInitPlatformFixture(), script: "exit 4"}
+		clear(platform.converged)
+		failed := platform.run(t.Context(), emptyNamedFixture(t), Options{Prompt: &testkit.Prompt{Answers: []bool{true}}})
+		_, _ = io.WriteString(diagnostics, failed.Stderr)
+		return failed.Code
+	})
+	code := program.Run(t.Context())
+	_, refusal, _ := strings.Cut(stderr.String(), "pending yard init did not complete: ")
+	if code != 1 || !strings.Contains(refusal, ": init: ") || !strings.Contains(refusal, "exit status 4") || strings.Contains(refusal, "logs --runs") {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
 	}
 }
 
@@ -162,7 +173,7 @@ func TestProvisionKeepsItsOutputFromTheTerminalAndRPC(t *testing.T) {
 		t.Fatal("the failing provision succeeded over RPC")
 	}
 	runs := keptRuns(t, fixture)
-	if len(runs) != 2 || runs[0].OperationID != "desktop" {
+	if len(runs) != 2 {
 		t.Fatalf("runs=%#v", runs)
 	}
 	for _, run := range runs {

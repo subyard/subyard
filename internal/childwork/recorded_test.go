@@ -2,9 +2,12 @@ package childwork
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -13,19 +16,17 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
-func recordedScript(directory, body string, output *os.File) (*exec.Cmd, *bytes.Buffer) {
+func recordedScript(directory, body string, output io.Writer) (*exec.Cmd, *bytes.Buffer) {
 	command, kept := script(directory, body), &bytes.Buffer{}
 	recorded := &Recorded{Output: output, Copy: kept}
 	command.Stdout, command.Stderr = recorded, recorded
 	return command, kept
 }
 
-const twoStreams = `[ ! -t 1 ] || echo terminal; echo progress; echo reason >&2; exit 3`
-
 // A script keeps its terminal, so only its standard error is recorded.
 func TestRecordedScriptKeepsItsTerminal(t *testing.T) {
 	master, terminal := testkit.OpenTerminal(t)
-	command, kept := recordedScript(t.TempDir(), twoStreams, terminal)
+	command, kept := recordedScript(t.TempDir(), `[ ! -t 1 ] || echo terminal; echo progress; echo reason >&2; exit 3`, terminal)
 	if err := RunScript(t.Context(), command); err == nil || kept.String() != "reason\n" {
 		t.Fatalf("result = %v, kept %q", err, kept)
 	}
@@ -43,32 +44,57 @@ func TestRecordedScriptKeepsItsTerminal(t *testing.T) {
 	}
 }
 
-func TestRecordedScriptWithoutATerminalIsKeptWhole(t *testing.T) {
-	file, err := os.CreateTemp(t.TempDir(), "output")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	command, kept := recordedScript(t.TempDir(), twoStreams, file)
-	err = RunScript(t.Context(), command)
-	shown, _ := os.ReadFile(file.Name())
-	if err == nil || kept.String() != "progress\nreason\n" || string(shown) != kept.String() {
-		t.Fatalf("result = %v, kept %q, shown %q", err, kept, shown)
+type writerFunc func([]byte) (int, error)
+
+func (write writerFunc) Write(value []byte) (int, error) { return write(value) }
+
+// Neither an output that fails nor one that stalls costs the script or the record anything.
+func TestRecordedScriptOutlastsItsOutput(t *testing.T) {
+	for name, output := range map[string]writerFunc{
+		"failing": func([]byte) (int, error) { return 0, errors.New("no space left on device") },
+		"stalled": func(value []byte) (int, error) { time.Sleep(3 * time.Second); return len(value), nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			command, kept := recordedScript(t.TempDir(), `echo first; sleep 0.5; head -c "$SIZE" /dev/zero; echo last >&2; exit 3`, output)
+			size := 200 << 10
+			if name == "stalled" {
+				size = 40 << 10 // The script ends while its output waits in the pipe.
+			}
+			command.Env = append(os.Environ(), "SIZE="+strconv.Itoa(size))
+			err := RunScript(t.Context(), command)
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 3 || kept.Len() != size+len("first\nlast\n") || !strings.HasSuffix(kept.String(), "last\n") {
+				t.Fatalf("result = %v, kept %d bytes", err, kept.Len())
+			}
+		})
 	}
 }
 
-func TestRecordedScriptMayLeaveAProcessThatHoldsItsOutput(t *testing.T) {
-	directory, started := t.TempDir(), time.Now()
-	file, err := os.Create(filepath.Join(directory, "output"))
+// A process that is left behind may go on writing; it holds up neither a script nor a probe.
+func TestRecordedCommandMayLeaveAProcess(t *testing.T) {
+	file, err := os.Create(filepath.Join(t.TempDir(), "output"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	command, _ := recordedScript(directory, `sleep 60 & echo $! > "$1/child"`, file)
-	err = RunScript(t.Context(), command)
-	defer syscall.Kill(pid(directory, "child"), syscall.SIGKILL)
-	if err != nil || !alive(pid(directory, "child")) || time.Since(started) > 30*time.Second {
-		t.Fatalf("result = %v after %s", err, time.Since(started))
+	for name, run := range map[string]func(*exec.Cmd) error{
+		"script": func(command *exec.Cmd) error { return RunScript(t.Context(), command) },
+		"probe":  func(command *exec.Cmd) error { Probe(command); return command.Run() },
+	} {
+		directory := t.TempDir()
+		command, _ := recordedScript(directory, `while sleep 0.1; do echo more; done & echo $! > "$1/child"`, file)
+		if name == "probe" {
+			probe := exec.CommandContext(t.Context(), command.Path, command.Args[1:]...)
+			probe.Stdout, probe.Stderr = command.Stdout, command.Stderr
+			command = probe
+		}
+		err := run(command)
+		left := pid(directory, "child")
+		if err != nil || !alive(left) {
+			t.Errorf("%s: %v, left process %d", name, err, left)
+		}
+		_ = syscall.Kill(left, syscall.SIGKILL)
 	}
 }
 

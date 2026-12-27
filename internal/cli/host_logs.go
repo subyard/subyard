@@ -15,7 +15,7 @@ import (
 
 type hostLogOptions struct {
 	mode  string
-	lines int // Zero without -n.
+	lines int
 	run   string
 	help  bool
 }
@@ -40,10 +40,7 @@ func (cli *CLI) runHostLogs(arguments []string) int {
 		return 1
 	}
 	if options.mode == "--runs" && options.run != "" {
-		return cli.printRunOutput(home, options.run, options.lines)
-	}
-	if options.lines == 0 {
-		options.lines = 20
+		return cli.printRunOutput(home, options.run)
 	}
 	if options.mode == "--runs" {
 		records, err := (audit.RunHistory{Home: home}).Read(options.lines)
@@ -52,8 +49,8 @@ func (cli *CLI) runHostLogs(arguments []string) int {
 			return 1
 		}
 		for _, record := range records {
-			fmt.Fprintf(cli.options.Stdout, "%s run=%s yard=%s command=%s status=%s operation=%s\n",
-				record.StartedAt.Format(time.RFC3339), record.RunID, record.Yard, record.Command, record.Status, record.OperationID)
+			fmt.Fprintf(cli.options.Stdout, "%s run=%s yard=%s command=%s status=%s\n",
+				record.StartedAt.Format(time.RFC3339), record.RunID, record.Yard, record.Command, record.Status)
 		}
 		return 0
 	}
@@ -113,8 +110,8 @@ func (cli *CLI) runHostLogs(arguments []string) int {
 	return 0
 }
 
-// printRunOutput shows the kept output of one run, or its last lines.
-func (cli *CLI) printRunOutput(home, run string, limit int) int {
+// printRunOutput shows the kept output of one run.
+func (cli *CLI) printRunOutput(home, run string) int {
 	records, err := (audit.RunHistory{Home: home}).Read(math.MaxInt)
 	if err != nil {
 		cli.errorf("logs: read run history: %v", err)
@@ -130,18 +127,15 @@ func (cli *CLI) printRunOutput(home, run string, limit int) int {
 		cli.errorf("logs: run %s has the status %s and no kept output", run, record.Status)
 		return 1
 	}
-	lines := strings.Split(strings.TrimSuffix(record.Output, "\n"), "\n")
-	if limit > 0 && limit < len(lines) {
-		lines = lines[len(lines)-limit:]
-	} else if record.Truncated {
+	if record.Truncated {
 		fmt.Fprintln(cli.options.Stdout, "(the beginning of the output was not kept)")
 	}
-	fmt.Fprintln(cli.options.Stdout, strings.Join(lines, "\n"))
+	fmt.Fprint(cli.options.Stdout, record.Output)
 	return 0
 }
 
 func parseHostLogOptions(arguments []string) (hostLogOptions, error) {
-	result := hostLogOptions{}
+	result := hostLogOptions{lines: 20}
 	for index := 0; index < len(arguments); index++ {
 		switch argument := arguments[index]; argument {
 		case "--updates", "--audit", "--rpc", "--runs":
@@ -179,6 +173,9 @@ func parseHostLogOptions(arguments []string) (hostLogOptions, error) {
 	}
 	if result.run != "" && result.mode != "--runs" {
 		return hostLogOptions{}, errors.New("host logs do not accept a systemd unit")
+	}
+	if result.run != "" && slices.Contains(arguments, "-n") {
+		return hostLogOptions{}, errors.New("-n does not apply to one run")
 	}
 	return result, nil
 }

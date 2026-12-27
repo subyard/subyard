@@ -931,7 +931,7 @@ func directExact(loaded config.Loaded, definition command.Definition, arguments 
 // publishes the yard state it changed.
 func (cli *CLI) dispatchPrepared(inv *invocation, loaded config.Loaded, assumeYes bool) int {
 	ctx, definition, readOnly := inv.ctx, inv.definition, inv.admission.readOnly
-	defer cli.recordOutput(definition.Family, readOnly)()
+	defer cli.recordOutput(definition.Family, readOnly, true)()
 	prepared, prepareErr := cli.prepareCommand(ctx, prepareCommandRequest{
 		Loaded: loaded, Definition: definition, Arguments: inv.args,
 		ExplicitYard: inv.explicit, ReadOnly: readOnly, Bootstrap: inv.target.bootstrap, InteractiveSetup: true,
@@ -968,9 +968,6 @@ func (cli *CLI) dispatchPrepared(inv *invocation, loaded config.Loaded, assumeYe
 	}
 	defer prepared.Close()
 	exit := cli.runPreparedCommand(ctx, prepared, assumeYes)
-	if cli.runOutput != nil && cli.runOutput.failed != "" {
-		cli.errorf("the output of this run is kept; to read it, run: %s logs --runs %s", cli.options.Program, cli.runOutput.failed)
-	}
 	if !readOnly && !check {
 		cli.publishAfterCommand(ctx, definition, prepared.Loaded, inv.args)
 	}
