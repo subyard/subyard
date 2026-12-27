@@ -5,11 +5,10 @@ package command
 // decides when no prepare declared a subject. Verb- and option-level facts
 // of an invocation come from the CLI grammar; Traits never read arguments.
 type Traits struct {
-	// Prepared families build a prepared command with an operation plan.
-	Prepared bool
 	// NonRPC says why the family has no RPC operation plan.
 	NonRPC string
-	// PrepareFailure is how a failed preparation exits and reports over RPC.
+	// PrepareFailure is how a failed preparation exits and reports over RPC;
+	// every family that builds a prepared command declares one.
 	PrepareFailure PrepareFailure
 	// ReadOnlyOnly makes the verb classification the whole read-only
 	// decision, ignoring help and the manifest effect.
@@ -28,12 +27,15 @@ type Traits struct {
 	GateElsewhere string
 }
 
+// Prepared reports a family that builds a prepared command with an operation plan.
+func (traits Traits) Prepared() bool { return traits.PrepareFailure != PrepareNone }
+
 // PrepareFailure is the exit status and RPC code class of a failed prepare.
 type PrepareFailure uint8
 
 const (
-	// PrepareInvalid exits 2 and reports invalid parameters.
-	PrepareInvalid PrepareFailure = iota
+	// PrepareNone is a family without a prepared command.
+	PrepareNone PrepareFailure = iota
 	// PrepareRefused exits 1 and reports invalid parameters.
 	PrepareRefused
 	// PreparePlanFailed exits 1 and reports a failed plan.
@@ -79,49 +81,49 @@ const (
 )
 
 var familyTraits = [familyCount]Traits{
-	FamilyAccess:            {Prepared: true, PrepareFailure: PreparePlanFailed, ReadOnlyRoute: true, Subject: SubjectPending},
+	FamilyAccess:            {PrepareFailure: PreparePlanFailed, ReadOnlyRoute: true, Subject: SubjectPending},
 	FamilyAuthorize:         {NonRPC: nonRPCInternal, Subject: SubjectPending},
 	FamilyCheck:             {NonRPC: nonRPCQuery},
-	FamilyCleanup:           {Prepared: true, PrepareFailure: PreparePlanFailed, OwnsRecovery: true, ReadOnlyRoute: true, Subject: SubjectPending},
-	FamilyClientProjects:    {Prepared: true, NonRPC: "desktop integration requires the native controller", PrepareFailure: PreparePlanFailed, Subject: SubjectHost},
-	FamilyConfig:            {Prepared: true, PrepareFailure: PreparePlanFailed, Subject: SubjectVariant},
-	FamilyCurrentMigration:  {Prepared: true, PrepareFailure: PreparePlanFailed, RPCGateExempt: true, Subject: SubjectDeclared},
+	FamilyCleanup:           {PrepareFailure: PreparePlanFailed, OwnsRecovery: true, ReadOnlyRoute: true, Subject: SubjectPending},
+	FamilyClientProjects:    {NonRPC: "desktop integration requires the native controller", PrepareFailure: PreparePlanFailed, Subject: SubjectHost},
+	FamilyConfig:            {PrepareFailure: PreparePlanFailed, Subject: SubjectVariant},
+	FamilyCurrentMigration:  {PrepareFailure: PreparePlanFailed, RPCGateExempt: true, Subject: SubjectDeclared},
 	FamilyHelp:              {NonRPC: nonRPCQuery},
-	FamilyHost:              {Prepared: true, PrepareFailure: PreparePlanFailed, Subject: SubjectHost},
+	FamilyHost:              {PrepareFailure: PreparePlanFailed, Subject: SubjectHost},
 	FamilyInfo:              {NonRPC: nonRPCQuery},
-	FamilyInit:              {Prepared: true, PrepareFailure: PreparePlanFailed, Subject: SubjectVariant},
-	FamilyIntegration:       {Prepared: true, PrepareFailure: PreparePlanFailed, OwnsRecovery: true, ReadOnlyRoute: true, Subject: SubjectVariant},
-	FamilyKeys:              {Prepared: true, PrepareFailure: PreparePlanFailed, Subject: SubjectHost},
-	FamilyLifecycle:         {Prepared: true, PrepareFailure: PreparePlanFailed, Subject: SubjectVariant},
+	FamilyInit:              {PrepareFailure: PreparePlanFailed, Subject: SubjectVariant},
+	FamilyIntegration:       {PrepareFailure: PreparePlanFailed, OwnsRecovery: true, ReadOnlyRoute: true, Subject: SubjectVariant},
+	FamilyKeys:              {PrepareFailure: PreparePlanFailed, Subject: SubjectHost},
+	FamilyLifecycle:         {PrepareFailure: PreparePlanFailed, Subject: SubjectVariant},
 	FamilyList:              {NonRPC: nonRPCQuery},
 	FamilyLogs:              {NonRPC: nonRPCQuery},
 	FamilyMigrate:           {NonRPC: nonRPCInternal, Subject: SubjectElsewhere, GateElsewhere: "the release migration owns its release admission"},
-	FamilyNetwork:           {Prepared: true, PrepareFailure: PreparePlanFailed, Subject: SubjectHost},
-	FamilyProfile:           {Prepared: true, PrepareFailure: PreparePlanFailed, OwnsRecovery: true, ReadOnlyRoute: true, Subject: SubjectVariant},
-	FamilyProject:           {Prepared: true, PrepareFailure: PreparePlanFailed, ReadOnlyRoute: true, Subject: SubjectPending},
-	FamilyProjectEnv:        {Prepared: true, PrepareFailure: PreparePlanFailed, Subject: SubjectPending},
+	FamilyNetwork:           {PrepareFailure: PreparePlanFailed, Subject: SubjectHost},
+	FamilyProfile:           {PrepareFailure: PreparePlanFailed, OwnsRecovery: true, ReadOnlyRoute: true, Subject: SubjectVariant},
+	FamilyProject:           {PrepareFailure: PreparePlanFailed, ReadOnlyRoute: true, Subject: SubjectPending},
+	FamilyProjectEnv:        {PrepareFailure: PreparePlanFailed, Subject: SubjectPending},
 	FamilyProjectState:      {NonRPC: nonRPCInternal, Subject: SubjectHost},
-	FamilyProvision:         {Prepared: true, PrepareFailure: PreparePlanFailed, Subject: SubjectDeclared},
+	FamilyProvision:         {PrepareFailure: PreparePlanFailed, Subject: SubjectDeclared},
 	FamilyReleaseTransition: {NonRPC: nonRPCInternal, Subject: SubjectElsewhere, GateElsewhere: "the release transition engine owns its release admission"},
-	FamilyRemote:            {Prepared: true, PrepareFailure: PrepareRefused, Subject: SubjectPending},
+	FamilyRemote:            {PrepareFailure: PrepareRefused, Subject: SubjectPending},
 	FamilyResource:          {NonRPC: "resource selector resolves its dedicated invocation", Subject: SubjectElsewhere, GateElsewhere: "svc resolves to its resource invocation, which is admitted as that resource"},
 	FamilyRPC:               {NonRPC: nonRPCInternal, Subject: SubjectElsewhere, GateElsewhere: "every operation passes its own operation admission"},
 	FamilySecurity:          {NonRPC: nonRPCQuery},
-	FamilyService:           {Prepared: true, PrepareFailure: PreparePlanFailed, Subject: SubjectPending},
+	FamilyService:           {PrepareFailure: PreparePlanFailed, Subject: SubjectPending},
 	FamilyShell:             {NonRPC: "interactive terminal session", Subject: SubjectShell},
 	FamilySpace:             {NonRPC: nonRPCQuery},
-	FamilySSHAgent:          {Prepared: true, PrepareFailure: PreparePlanFailed, ReadOnlyOnly: true, RPCGateExempt: true, Subject: SubjectPending},
+	FamilySSHAgent:          {PrepareFailure: PreparePlanFailed, ReadOnlyOnly: true, RPCGateExempt: true, Subject: SubjectPending},
 	FamilyState:             {NonRPC: nonRPCInternal, Subject: SubjectPending},
 	FamilyStatus:            {NonRPC: nonRPCQuery},
-	FamilyTeardown:          {Prepared: true, PrepareFailure: PreparePlanFailed, OwnsRecovery: true, ReadOnlyRoute: true, Gate: GateAfterScope, Subject: SubjectVariant},
-	FamilyTestVMs:           {Prepared: true, PrepareFailure: PreparePlanFailed, Subject: SubjectHost},
-	FamilyUpdate:            {Prepared: true, PrepareFailure: PreparePlanFailed, Gate: GateHandlerOwned, RPCGateExempt: true, Subject: SubjectDeclared},
+	FamilyTeardown:          {PrepareFailure: PreparePlanFailed, OwnsRecovery: true, ReadOnlyRoute: true, Gate: GateAfterScope, Subject: SubjectVariant},
+	FamilyTestVMs:           {PrepareFailure: PreparePlanFailed, Subject: SubjectHost},
+	FamilyUpdate:            {PrepareFailure: PreparePlanFailed, Gate: GateHandlerOwned, RPCGateExempt: true, Subject: SubjectDeclared},
 	FamilyUsage:             {NonRPC: nonRPCQuery},
 	FamilyVersion:           {NonRPC: nonRPCQuery},
 	FamilyVMStartPolicy:     {NonRPC: nonRPCInternal, Subject: SubjectHost},
 	FamilyYardRename:        {NonRPC: "owner-local rename runs before the yard configuration loads", Subject: SubjectElsewhere, GateElsewhere: "the rename runs before configuration load and refuses a pending release transition itself"},
 	FamilyYards:             {NonRPC: nonRPCQuery},
-	FamilyResourceVerb:      {Prepared: true, PrepareFailure: PreparePlanFailed},
+	FamilyResourceVerb:      {PrepareFailure: PreparePlanFailed},
 }
 
 // Traits returns the dispatch policy of the family.
@@ -132,15 +134,10 @@ func (family Family) Traits() Traits {
 	return familyTraits[family]
 }
 
-// String is the family's registry token.
+// String is the family's registry token, empty for no core family.
 func (family Family) String() string {
-	if family == FamilyResourceVerb {
-		family = FamilyResource
+	if family >= familyCount {
+		return ""
 	}
-	for token, candidate := range familyTokens {
-		if candidate == family {
-			return token
-		}
-	}
-	return ""
+	return familyTokens[family]
 }

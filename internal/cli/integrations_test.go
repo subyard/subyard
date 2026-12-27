@@ -152,12 +152,6 @@ func newIntegrationFixture(t *testing.T, selection string) (*cliFixture, *CLI, *
 	t.Helper()
 	cliFixture := newFixture(t)
 	root, environment := cliFixture.Root, cliFixture.Environment
-	manifestPath := filepath.Join(root, "config", "commands.registry")
-	manifest, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeCLIFile(t, manifestPath, string(manifest)+"integration||@integration||forward|mutate|dynamic|public|lifecycle|simple|integration <command>|integrations|--json --yes --help|enable disable status\n", 0600)
 	writeCLIFile(t, filepath.Join(root, "config", "agents.env"), "CODING_TOOL_INTEGRATIONS=\nAGENT_codex_COMMAND=codex\nAGENT_relay_COMMAND=relay\nAGENT_relay_DEPENDS=codex\n", 0600)
 	path := filepath.Join(root, "state", "yards", "default", "config.env")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {

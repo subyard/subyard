@@ -231,7 +231,6 @@ if [ "$selection" != shell ]; then
     './dev/telemetry-compare/minimal:TestMinimalCollectorCommitsOfficialOTLP' \
     './internal/uninstall:TestProducerArtifactEnvelopeFitsGuardTransport' \
     './internal/testkit:TestUseHostTempDirPreservesRunRootAndRefusesWorkspacePlacement'
-  run_check go-fuzz go -C "$ROOT" test ./internal/command -run '^$' -fuzz '^FuzzParseDoesNotPanic$' -fuzztime=1000x
   run_check observation-fuzz go -C "$ROOT" test ./internal/observation -run '^$' -fuzz '^FuzzValidateJSON$' -fuzztime=1000x
 fi
 [ "$selection" != go ] || { run_check checkout-unchanged check_checkout_unchanged; exit 0; }

@@ -66,13 +66,6 @@ func TestResourceExactNestedReaderRetainsAuditAndOwnerBarrier(t *testing.T) {
 	fixture, _ := newResourceExactFixture(t)
 	root, environment := fixture.Root, fixture.Environment
 	nativeInstallationFixture(t, environment)
-	manifestPath := filepath.Join(root, "config", "commands.registry")
-	manifest, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest = append(manifest, []byte("keys||@keys||forward|mutate|dynamic|public|lifecycle|keys|keys [command]|fixture credential reader|--yes --help|\n")...)
-	testkit.WriteFile(t, manifestPath, manifest, 0600)
 	handlerPath := filepath.Join(root, "config", "profiles", "fixture", "resources", "demo", "handler.sh")
 	handler, err := os.ReadFile(handlerPath)
 	if err != nil {

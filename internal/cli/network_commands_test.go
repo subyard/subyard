@@ -186,8 +186,6 @@ func TestNetworkCPUAuthorizationPrecedesMutation(t *testing.T) {
 func TestNetworkLinkExecutesThroughAuthorizedOperation(t *testing.T) {
 	fixture := newFixture(t)
 	fixture.Write("state/yards/beta.env", "SSH_PORT=2233\n")
-	const manifestPath = "config/commands.registry"
-	fixture.Write(manifestPath, fixture.Read(manifestPath)+"network||@network||local|mutate|dynamic|public|lifecycle|simple|network <command>|network|--json --yes --help|status link unlink isolation reconcile\n")
 	p, _ := yardnetwork.Decode(nil)
 	host := &networkCLIHost{policy: p, allowWrites: true}
 	var stdout, stderr bytes.Buffer

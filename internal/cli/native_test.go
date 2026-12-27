@@ -3055,12 +3055,6 @@ esac
 func TestV2MutationGateBlocksLifecycleWhileStatusRemainsReadOnly(t *testing.T) {
 	cliFixture := newFixture(t)
 	root, environment := cliFixture.Root, cliFixture.Environment
-	manifestPath := filepath.Join(root, "config", "commands.registry")
-	manifest, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeCLIFile(t, manifestPath, string(manifest)+"keys||@keys||forward|mutate|dynamic|public|lifecycle|keys|keys [command]|host credential ledger|--yes --help|add check-exclusive\n", 0o600)
 	runtimeRoot := filepath.Join(root, "runtime-v2")
 	capture := filepath.Join(root, "v2-candidate-inspections")
 	environment = append(environment,
@@ -3829,15 +3823,6 @@ func TestProjectInfoDoesNotRecoverOwnerOrProjectJournals(t *testing.T) {
 		"SUBYARD_HOST_ID=owner-a",
 		"SUBYARD_OPERATION_ID=read-project-info",
 	)
-	registryPath := filepath.Join(root, "config", "commands.registry")
-	registry, err := os.ReadFile(registryPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry = append(registry,
-		[]byte("info||@project-env||forward|read|never|public|project_env|project-env|info [project]|info|--yes --help|\n")...,
-	)
-	writeCLIFile(t, registryPath, string(registry), 0o600)
 
 	projectStore, err := state.NewFileStore(projectDirectory)
 	if err != nil {
@@ -5421,21 +5406,6 @@ func lifecycleIncus() *testkit.Incus {
 func TestConfigStatusRemainsReadOnlyDuringReleaseRecovery(t *testing.T) {
 	fixture := newFixture(t)
 	root, environment := fixture.Root, fixture.Environment
-	manifestPath := filepath.Join(root, "config", "commands.registry")
-	manifest, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	actual, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "commands.registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range strings.Split(string(actual), "\n") {
-		if strings.HasPrefix(line, "config|") {
-			manifest = append(manifest, []byte("\n"+line+"\n")...)
-		}
-	}
-	writeCLIFile(t, manifestPath, string(manifest), 0600)
 
 	runtimeRoot := filepath.Join(root, "runtime-v2-config-status")
 	environment = append(environment, "YARD_RUNTIME_ROOT="+runtimeRoot, "V2_GATE_CAPTURE="+filepath.Join(root, "capture"))

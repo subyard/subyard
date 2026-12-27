@@ -152,12 +152,6 @@ func newPendingGoldenWorld(t *testing.T, sockets string) *goldenWorld {
 	recordReadiness(t, scenario, inspect)
 	options := scenario.fixture.cli.options
 	root := options.RepositoryRoot
-	registry := filepath.Join(root, "config", "commands.registry")
-	for _, line := range strings.Split(string(mustReadConfigFixture(t, filepath.Join(repositoryRoot(t), "config", "commands.registry"))), "\n") {
-		if strings.HasPrefix(line, "cleanup|") {
-			testkit.WriteFile(t, registry, append(mustReadConfigFixture(t, registry), line+"\n"...), 0o600)
-		}
-	}
 	bin := testkit.TempDir(t)
 	exec := testkit.NewExecFake(t, bin, goldenTools...)
 	shimGoldenTools(exec)

@@ -205,11 +205,6 @@ func newPreparationParityFixture(t *testing.T) (*cliFixture, string, []string, s
 	t.Helper()
 	cliFixture := newFixture(t, withWorkingDir(""))
 	root, environment, stateDirectory := cliFixture.Root, cliFixture.Environment, filepath.Join(cliFixture.ConfigHome, "projects")
-	registry, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "commands.registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeCLIFile(t, filepath.Join(root, "config", "commands.registry"), string(registry), 0o600)
 	return cliFixture, root, environment, stateDirectory
 }
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -72,7 +73,7 @@ func TestGoldenRPCPlanRefusals(t *testing.T) {
 		}
 		requests = append(requests, request{label: label, params: params})
 	}
-	for _, definition := range shippedManifest(t).Commands() {
+	for _, definition := range command.Shipped().Commands() {
 		for _, exact := range []bool{false, true} {
 			extra := map[string]any{}
 			if exact {

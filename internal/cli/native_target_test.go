@@ -28,10 +28,7 @@ func newNativeTargetFixture(t *testing.T) (*cliFixture, *CLI, *testkit.Incus, st
 	home := filepath.Join(root, "home")
 	configHome := filepath.Join(root, "state")
 	environment := []string{"HOME=" + home, "SUBYARD_OPERATOR_HOME=" + home, "SUBYARD_CONFIG_HOME=" + configHome, "SUBYARD_HOME=" + root + "/data", "SUBYARD_NO_AUDIT=1"}
-	for _, name := range []string{"commands.registry", "projects-changed.sh"} {
-		content := mustReadConfigFixture(t, filepath.Join(repositoryRoot(t), "config", name))
-		testkit.WriteFile(t, filepath.Join(root, "config", name), content, 0644)
-	}
+	testkit.WriteFile(t, filepath.Join(root, "config/projects-changed.sh"), mustReadConfigFixture(t, filepath.Join(repositoryRoot(t), "config/projects-changed.sh")), 0644)
 	testkit.WriteFile(t, filepath.Join(root, "config/incus.project.env"), []byte("SRV_VOLUME=yard-srv\n"), 0644)
 	writeEmptyNamedFile(t, filepath.Join(configHome, "config.env"), "INCUS_PROJECT=custom\nHOST_BASE="+home+"/host\nRESTRICTED_DISK_PATHS="+home+"/host\n", 0600)
 	writeEmptyNamedFile(t, filepath.Join(configHome, "yards/named/config.env"), "# named\n", 0600)

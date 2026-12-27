@@ -343,14 +343,6 @@ func TestAggregateApplySkipsPendingAndInvalidYards(t *testing.T) {
 // refuses configuration, so it waits for that yard's init.
 func TestHostSettingWaitsForAnotherYardsPendingInit(t *testing.T) {
 	fixture := pendingInitGateFixtureFor(t, true, "named", "activation.sample-runtime.pending-configuration", "")
-	registry := filepath.Join(fixture.cli.options.RepositoryRoot, "config", "commands.registry")
-	extra := ""
-	for _, line := range strings.Split(string(mustReadConfigFixture(t, filepath.Join(repositoryRoot(t), "config", "commands.registry"))), "\n") {
-		if strings.HasPrefix(line, "config|") {
-			extra += line + "\n"
-		}
-	}
-	testkit.WriteFile(t, registry, append(mustReadConfigFixture(t, registry), extra...), 0o600)
 	declareYardScopedRuntimes(t, &fixture)
 	var stdout, stderr bytes.Buffer
 	options := fixture.cli.options

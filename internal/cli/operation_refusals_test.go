@@ -592,34 +592,34 @@ func TestClientProjectRefusals(t *testing.T) {
 	}
 	apply := func(context.Context) error { return nil }
 	expectRefusals(t, fixture, Options{Incus: incus}, []refusal{
-		{args: "desktop --check", want: "prepare desktop: choose an action: export or open", usage: true},
-		{args: "desktop export open", want: "prepare desktop: choose exactly one action: export or open", usage: true},
-		{args: "desktop export --config relative", want: "prepare desktop: --config requires one absolute GUI configuration path", usage: true},
-		{args: "desktop export --config /a --config /b", want: "prepare desktop: --config requires one absolute GUI configuration path", usage: true},
-		{args: "desktop export extra", want: `prepare desktop: unexpected argument "extra"; use export|open [--check] [--config PATH]`, usage: true},
-		{args: "-Y a/b/c desktop export", want: `prepare desktop: invalid yard selector "a/b/c"; use <HostID>/<yard>`, code: 1},
-		{args: "-Y ghost-owner/default desktop export", want: `prepare desktop: read selected yard "ghost-owner/default": OwnerHost "ghost-owner" has no registered connection`},
-		{args: "-Y local-owner/ghost desktop export", want: `prepare desktop: read selected yard "local-owner/ghost": unknown yard "ghost"`},
-		{args: "-Y local-owner/remote desktop export", want: `prepare desktop: read selected yard "local-owner/remote": canonical local yard resolves to a remote registration`},
-		{args: "-Y remote desktop export", want: `prepare desktop: read selected yard "remote": remote yard has no registered trusted owner; prepare its connection separately`},
-		{args: "-Y named desktop export", want: "prepare desktop: yard local-owner/named is STOPPED; start it separately before exporting"},
-		{name: "adapter", args: "desktop export", want: "prepare desktop: synthetic client failure", prepare: plan(clientprojects.Plan{}, errors.New("synthetic client failure"))},
-		{name: "no apply", args: "desktop export", want: "prepare desktop: desktop client returned an incomplete export plan", prepare: plan(clientprojects.Plan{}, nil)},
-		{name: "no open", args: "desktop open", want: "prepare desktop: desktop client returned an incomplete export plan", prepare: plan(clientprojects.Plan{Apply: apply}, nil)},
-		{name: "apply", args: "desktop export", want: "desktop: synthetic write failure", prepare: plan(clientprojects.Plan{Changed: true, Apply: func(context.Context) error { return errors.New("synthetic write failure") }}, nil)},
+		{args: "codex --check", want: "prepare codex: choose an action: export or open", usage: true},
+		{args: "codex export open", want: "prepare codex: choose exactly one action: export or open", usage: true},
+		{args: "codex export --config relative", want: "prepare codex: --config requires one absolute GUI configuration path", usage: true},
+		{args: "codex export --config /a --config /b", want: "prepare codex: --config requires one absolute GUI configuration path", usage: true},
+		{args: "codex export extra", want: `prepare codex: unexpected argument "extra"; use export|open [--check] [--config PATH]`, usage: true},
+		{args: "-Y a/b/c codex export", want: `prepare codex: invalid yard selector "a/b/c"; use <HostID>/<yard>`, code: 1},
+		{args: "-Y ghost-owner/default codex export", want: `prepare codex: read selected yard "ghost-owner/default": OwnerHost "ghost-owner" has no registered connection`},
+		{args: "-Y local-owner/ghost codex export", want: `prepare codex: read selected yard "local-owner/ghost": unknown yard "ghost"`},
+		{args: "-Y local-owner/remote codex export", want: `prepare codex: read selected yard "local-owner/remote": canonical local yard resolves to a remote registration`},
+		{args: "-Y remote codex export", want: `prepare codex: read selected yard "remote": remote yard has no registered trusted owner; prepare its connection separately`},
+		{args: "-Y named codex export", want: "prepare codex: yard local-owner/named is STOPPED; start it separately before exporting"},
+		{name: "adapter", args: "codex export", want: "prepare codex: synthetic client failure", prepare: plan(clientprojects.Plan{}, errors.New("synthetic client failure"))},
+		{name: "no apply", args: "codex export", want: "prepare codex: desktop client returned an incomplete export plan", prepare: plan(clientprojects.Plan{}, nil)},
+		{name: "no open", args: "codex open", want: "prepare codex: desktop client returned an incomplete export plan", prepare: plan(clientprojects.Plan{Apply: apply}, nil)},
+		{name: "apply", args: "codex export", want: "codex: synthetic write failure", prepare: plan(clientprojects.Plan{Changed: true, Apply: func(context.Context) error { return errors.New("synthetic write failure") }}, nil)},
 	})
 	// The existing SSH alias has to reach the selected yard as its developer.
 	for _, probe := range []struct{ name, configuration, reply, want string }{
-		{"alias", "hostname yard\nuser dev\nport 22\n", "", "prepare desktop: SSH alias yard does not resolve to the selected yard's existing L1 connection; prepare it separately"},
-		{"unreachable", "hostname yard-host\nuser dev\nport 2222\n", "exit 255", "prepare desktop: existing L1 SSH connection yard is unavailable: transport failed: exit status 255"},
-		{"other yard", "hostname yard-host\nuser dev\nport 2222\n", "printf 'other\\ndev\\nsubyard-workspaces\\n'", "prepare desktop: SSH alias yard does not reach the selected L1 yard yard as dev"},
+		{"alias", "hostname yard\nuser dev\nport 22\n", "", "prepare codex: SSH alias yard does not resolve to the selected yard's existing L1 connection; prepare it separately"},
+		{"unreachable", "hostname yard-host\nuser dev\nport 2222\n", "exit 255", "prepare codex: existing L1 SSH connection yard is unavailable: transport failed: exit status 255"},
+		{"other yard", "hostname yard-host\nuser dev\nport 2222\n", "printf 'other\\ndev\\nsubyard-workspaces\\n'", "prepare codex: SSH alias yard does not reach the selected L1 yard yard as dev"},
 	} {
 		fixture := clientProjectsFixture(t, withCommands("ssh"))
 		known := fixture.Write("known_hosts", "[yard-host]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA fixture\n")
 		fixture.Exec().On(testkit.Match{Tool: "ssh", Prefix: []string{"-G"}}, testkit.Reply{Stdout: probe.configuration + "userknownhostsfile " + known + "\n"})
 		fixture.Exec().On(testkit.Match{Tool: "ssh"}, testkit.Reply{Script: probe.reply})
 		t.Run(probe.name, func(t *testing.T) {
-			refusal{name: probe.name, args: "desktop export", want: probe.want}.expect(t, fixture, Options{Incus: incus})
+			refusal{name: probe.name, args: "codex export", want: probe.want}.expect(t, fixture, Options{Incus: incus})
 		})
 	}
 }

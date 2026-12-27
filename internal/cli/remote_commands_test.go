@@ -9,7 +9,6 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -44,86 +43,36 @@ func (control *remoteControlStub) Apply(_ context.Context, prepared domain.Remot
 	return domain.RemoteResult{Message: string(prepared.Action)}, nil
 }
 
-func TestRPCRemotePlanContainsPreparedFingerprintBeforeApply(t *testing.T) {
-	fixture := newFixture(t, withWorkingDir(""))
+// remote is hidden, so RPC never plans it; the direct command asks with the
+// fingerprint it read before it applies.
+func TestRemoteAddShowsTheFingerprintBeforeApply(t *testing.T) {
 	control := &remoteControlStub{}
-	program := fixture.New(Options{RemoteControl: control})
-	loaded, err := program.loadContext("default")
-	if err != nil {
-		t.Fatal(err)
+	prompt := &callbackPrompt{callback: func() {
+		if control.applied != 0 {
+			t.Error("remote add applied before consent")
+		}
+	}}
+	program := newFixture(t, withWorkingDir("")).New(Options{Arguments: []string{"remote", "add", "demo", "owner"}, RemoteControl: control, Prompt: prompt})
+	if code := program.Run(context.Background()); code != 0 || control.applied != 1 || len(prompt.requests) != 1 {
+		t.Fatalf("code=%d applies=%d requests=%#v", code, control.applied, prompt.requests)
 	}
-	handler := &rpcHandler{cli: program, loaded: loaded, plans: make(map[string]*preparedCommand)}
-	params, _ := json.Marshal(map[string]any{
-		"command": "remote", "arguments": []string{"add", "demo", "owner"},
-	})
-	result, err := handler.Handle(context.Background(), rpc.Call{
-		Method: "operation.plan", OperationID: "operation-remote", Params: params,
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan := result.(domain.OperationPlan)
-	if control.applied != 0 || !strings.Contains(strings.Join(plan.Consequences, " "), "SHA256:new") {
-		t.Fatalf("remote prepare mutated state or omitted fingerprint: %#v", plan)
-	}
-	execute, _ := json.Marshal(map[string]bool{"confirmed": true})
-	if _, err := handler.Handle(context.Background(), rpc.Call{
-		Method: "operation.execute", OperationID: plan.OperationID, Params: execute,
-	}, func(string, any) (uint64, error) { return 1, nil }); err != nil {
-		t.Fatal(err)
-	}
-	if control.applied != 1 {
-		t.Fatalf("confirmed plan applied %d times", control.applied)
+	if request := prompt.requests[0]; request.Default != domain.ConfirmationDefaultYes || !strings.Contains(strings.Join(request.Consequences, " "), "SHA256:new") {
+		t.Fatalf("remote add request omitted the fingerprint: %#v", request)
 	}
 }
 
-func TestDirectAndRPCRemoteAddUseEquivalentOwnerActionPlans(t *testing.T) {
-	fixture := newFixture(t, withWorkingDir(""))
-	environment := fixture.Environment
-	directControl := &remoteControlStub{}
-	directPrompt := &testkit.Prompt{Answers: []bool{true}}
-	direct := fixture.New(Options{
-		Arguments:   []string{"remote", "add", "demo", "owner"},
-		Environment: append(environment, "SUBYARD_OPERATION_ID=operation-remote-direct"), RemoteControl: directControl,
-		Prompt: directPrompt,
-	})
-	if code := direct.Run(context.Background()); code != 0 || directControl.applied != 1 || len(directPrompt.Requests) != 1 {
-		t.Fatalf("direct code=%d applies=%d requests=%#v", code, directControl.applied, directPrompt.Requests)
-	}
-
-	rpcControl := &remoteControlStub{}
-	program := fixture.New(Options{RemoteControl: rpcControl})
-	loaded, err := program.loadContext("default")
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := &rpcHandler{cli: program, loaded: loaded, plans: make(map[string]*preparedCommand)}
-	params, _ := json.Marshal(map[string]any{
-		"command": "remote", "arguments": []string{"add", "demo", "owner"},
-	})
-	result, err := handler.Handle(context.Background(), rpc.Call{
-		Method: "operation.plan", OperationID: "operation-remote-rpc", Params: params,
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan := result.(domain.OperationPlan)
-	if rpcControl.applied != 0 || plan.Assessment == nil || plan.Assessment.Action != "remote.add" ||
-		plan.Confirmation != domain.ConfirmationPromptDefaultYes || plan.ConfirmationRequest == nil ||
-		!reflect.DeepEqual(*plan.ConfirmationRequest, directPrompt.Requests[0]) {
-		t.Fatalf("direct request=%#v rpc plan=%#v applies=%d", directPrompt.Requests[0], plan, rpcControl.applied)
-	}
-	execute, _ := json.Marshal(map[string]bool{"confirmed": true})
-	if _, err := handler.Handle(context.Background(), rpc.Call{
-		Method: "operation.execute", OperationID: plan.OperationID, Params: execute,
-	}, func(string, any) (uint64, error) { return 1, nil }); err != nil || rpcControl.applied != 1 {
-		t.Fatalf("execute err=%v applies=%d", err, rpcControl.applied)
-	}
+// runningYardIncus is the default yard of a fixture, running.
+func runningYardIncus() *testkit.Incus {
+	incus := lifecycleIncus()
+	instance := incus.Instances["subyard/yard"]
+	instance.Status = "Running"
+	incus.Instances["subyard/yard"] = instance
+	return incus
 }
 
 func TestRPCOperationPlanMapsActionPolicyInvalid(t *testing.T) {
 	fixture := newFixture(t, withWorkingDir(""))
-	program := fixture.New(Options{RemoteControl: &remoteControlStub{}})
+	program := fixture.New(Options{Incus: runningYardIncus()})
 	var err error
 	program.coreActions, err = domain.NewActionRegistry(nil)
 	if err != nil {
@@ -135,7 +84,7 @@ func TestRPCOperationPlanMapsActionPolicyInvalid(t *testing.T) {
 	}
 	handler := &rpcHandler{cli: program, loaded: loaded, plans: make(map[string]*preparedCommand)}
 	params, _ := json.Marshal(map[string]any{
-		"command": "remote", "arguments": []string{"add", "demo", "owner"},
+		"command": "stop", "arguments": []string{},
 	})
 	_, err = handler.Handle(context.Background(), rpc.Call{
 		Method: "operation.plan", OperationID: "operation-policy-plan", Params: params,
@@ -148,15 +97,15 @@ func TestRPCOperationPlanMapsActionPolicyInvalid(t *testing.T) {
 
 func TestRPCOperationExecuteRejectsForgedPlanConfirmation(t *testing.T) {
 	fixture := newFixture(t, withWorkingDir(""))
-	control := &remoteControlStub{}
-	program := fixture.New(Options{RemoteControl: control})
+	incus := runningYardIncus()
+	program := fixture.New(Options{Incus: incus})
 	loaded, err := program.loadContext("default")
 	if err != nil {
 		t.Fatal(err)
 	}
 	handler := &rpcHandler{cli: program, loaded: loaded, plans: make(map[string]*preparedCommand)}
 	params, _ := json.Marshal(map[string]any{
-		"command": "remote", "arguments": []string{"add", "demo", "owner"},
+		"command": "stop", "arguments": []string{},
 	})
 	result, err := handler.Handle(context.Background(), rpc.Call{
 		Method: "operation.plan", OperationID: "operation-policy-execute", Params: params,
@@ -175,8 +124,8 @@ func TestRPCOperationExecuteRejectsForgedPlanConfirmation(t *testing.T) {
 		Method: "operation.execute", OperationID: plan.OperationID, Params: execute,
 	}, func(string, any) (uint64, error) { return 1, nil })
 	rpcErr, ok := err.(*rpc.Error)
-	if !ok || rpcErr.Code != "plan_stale" || control.applied != 0 {
-		t.Fatalf("operation.execute err=%#v applies=%d", err, control.applied)
+	if !ok || rpcErr.Code != "plan_stale" || incus.Instances["subyard/yard"].Status != "Running" {
+		t.Fatalf("operation.execute err=%#v instance=%q", err, incus.Instances["subyard/yard"].Status)
 	}
 }
 
@@ -276,7 +225,10 @@ cat "$SSH_RPC_RESPONSE"`, 1))
 	return Options{RepositoryRoot: root, Program: "yard", Arguments: []string{"remote", "add", "self-fixture", "owner-alias", "--yes"}, Environment: environment, WorkingDir: root, RemoteControl: runtime, Prompt: &testkit.Prompt{Answers: []bool{true}}}, runtime
 }
 
-func TestRPCRemoteAddRefinesOwnFirstHomePublication(t *testing.T) {
+// RPC does not plan the hidden remote command, so the plan is put in place as
+// operation.plan stores it: planning writes nothing, and executing may create
+// the owner home that was absent.
+func TestRemoteAddRefinesOwnFirstHomePublication(t *testing.T) {
 	options, runtime := auditedRemoteOwnerFixture(t)
 	if err := os.RemoveAll(runtime.DataHome); err != nil {
 		t.Fatal(err)
@@ -289,18 +241,19 @@ func TestRPCRemoteAddRefinesOwnFirstHomePublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := &rpcHandler{cli: program, loaded: loaded, plans: make(map[string]*preparedCommand)}
-	params, _ := json.Marshal(map[string]any{"command": "remote", "arguments": []string{"add", "self-fixture", "owner-alias"}})
+	definition, _ := program.manifest.Lookup("remote")
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	result, err := handler.Handle(ctx, rpc.Call{Method: "operation.plan", OperationID: "remote-own-home", Params: params}, nil)
+	prepared, err := admitPreparedFixture(program.rpcOperation("remote-own-home")).prepareCommand(ctx, prepareCommandRequest{
+		Loaded: loaded, Definition: definition, Arguments: []string{"add", "self-fixture", "owner-alias"}, ExplicitYard: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(runtime.DataHome); !os.IsNotExist(err) {
 		t.Fatal("planning created the absent owner home", err)
 	}
-	plan := result.(domain.OperationPlan)
+	plan := prepared.Plan
+	handler := &rpcHandler{cli: program, loaded: loaded, plans: map[string]*preparedCommand{plan.OperationID: prepared}}
 	execute, _ := json.Marshal(map[string]bool{"confirmed": true})
 	if _, err := handler.Handle(ctx, rpc.Call{Method: "operation.execute", OperationID: plan.OperationID, Params: execute}, func(string, any) (uint64, error) { return 1, nil }); err != nil {
 		t.Fatal("own first home publication invalidated original authority", err)

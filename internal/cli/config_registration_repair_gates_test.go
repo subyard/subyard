@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -64,7 +63,6 @@ func TestConfigRegistrationRepairBlocksUnfinishedReleaseBeforePrompt(t *testing.
 		t.Run(version, func(t *testing.T) {
 			fixture := newFixture(t)
 			root, environment := fixture.Root, fixture.Environment
-			addRegistrationRepairFixtureCommand(t, root)
 			configHome := environmentValue(environment, "SUBYARD_CONFIG_HOME")
 			runtimeRoot := filepath.Join(root, "runtime")
 			environment = append(environment, "YARD_RUNTIME_ROOT="+runtimeRoot)
@@ -101,7 +99,6 @@ func TestConfigRegistrationRepairBlocksUnfinishedReleaseBeforePrompt(t *testing.
 func TestConfigRegistrationRepairCanonicalRemoteRefusalPreservesOwnerRoutes(t *testing.T) {
 	fixture := newFixture(t, withEnv("SUBYARD_HOST_ID=owner-a"))
 	root, environment := fixture.Root, fixture.Environment
-	addRegistrationRepairFixtureCommand(t, root)
 	configHome := environmentValue(environment, "SUBYARD_CONFIG_HOME")
 	writeConfigCommandFile(t, filepath.Join(configHome, "yards/named/config.env"), "# nested\n")
 	writeConfigCommandFile(t, filepath.Join(configHome, "yards/named.env"), "# flat\n")
@@ -132,15 +129,4 @@ func TestConfigRegistrationRepairCanonicalRemoteRefusalPreservesOwnerRoutes(t *t
 	if after := nativeTreeSnapshot(t, root); !reflect.DeepEqual(before, after) {
 		t.Fatalf("remote repair changed owner state:\nbefore=%v\nafter=%v", before, after)
 	}
-}
-
-func addRegistrationRepairFixtureCommand(t *testing.T, root string) {
-	t.Helper()
-	path := filepath.Join(root, "config", "commands.registry")
-	payload, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload = append(payload, []byte("config||@config||local|mutate|dynamic|public|lifecycle|config|config <command>|config|--check --yes --help|repair-registration\n")...)
-	writeCLIFile(t, path, string(payload), 0o600)
 }

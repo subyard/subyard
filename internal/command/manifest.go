@@ -1,16 +1,9 @@
 package command
 
 import (
-	"bufio"
-	"errors"
-	"fmt"
-	"io"
 	"slices"
 	"strings"
-	"unicode"
 )
-
-const fieldCount = 14
 
 type RemotePlane string
 
@@ -42,9 +35,8 @@ const (
 )
 
 type Definition struct {
-	Name    string
-	Aliases []string
-	// Family is the typed handler family the registry's handler column names.
+	Name         string
+	Aliases      []string
 	Family       Family
 	Arg0         string
 	Remote       RemotePlane
@@ -56,7 +48,16 @@ type Definition struct {
 	Display      string
 	Summary      string
 	Options      []string
-	Verbs        []string
+	// Unlisted are options the parser takes that help and completion do not offer.
+	Unlisted []string
+	// Values are the Options and Unlisted that take a value, which a yard
+	// selector after the command must skip.
+	Values []string
+	Verbs  []string
+	// Readers are the Verbs that only read. They decide admission for access,
+	// config, host, integration, network, profile, ssh-agent and test-vms; the
+	// grammar decides for the other commands, such as keys, codex and remote.
+	Readers []string
 }
 
 type Manifest struct {
@@ -64,102 +65,22 @@ type Manifest struct {
 	lookup   map[string]int
 }
 
-func Parse(reader io.Reader) (Manifest, error) {
-	manifest := Manifest{lookup: make(map[string]int)}
-	scanner := bufio.NewScanner(reader)
-	lineNumber := 0
-	for scanner.Scan() {
-		lineNumber++
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Split(line, "|")
-		if len(fields) != fieldCount {
-			return Manifest{}, fmt.Errorf("command manifest line %d has %d fields, expected %d", lineNumber, len(fields), fieldCount)
-		}
-		definition := Definition{
-			Name:         fields[0],
-			Aliases:      splitNonEmpty(fields[1], ","),
-			Family:       familyTokens[fields[2]],
-			Arg0:         fields[3],
-			Remote:       RemotePlane(fields[4]),
-			Effect:       Effect(fields[5]),
-			Confirmation: Confirmation(fields[6]),
-			Visibility:   Visibility(fields[7]),
-			Section:      fields[8],
-			Completion:   fields[9],
-			Display:      fields[10],
-			Summary:      fields[11],
-			Options:      strings.Fields(fields[12]),
-			Verbs:        strings.Fields(fields[13]),
-		}
-		if err := definition.Validate(); err != nil {
-			return Manifest{}, fmt.Errorf("command manifest line %d: %w", lineNumber, err)
-		}
-		// Script handlers are not part of the grammar: every row names a family.
-		if definition.Family == FamilyNone {
-			return Manifest{}, fmt.Errorf("command manifest line %d: %w", lineNumber, fmt.Errorf("invalid handler %q", fields[2]))
-		}
-		index := len(manifest.commands)
+// Shipped returns the core commands.
+func Shipped() Manifest {
+	manifest := Manifest{commands: table, lookup: make(map[string]int)}
+	for index, definition := range table {
 		for _, name := range append([]string{definition.Name}, definition.Aliases...) {
-			if _, exists := manifest.lookup[name]; exists {
-				return Manifest{}, fmt.Errorf("command manifest line %d: duplicate command or alias %q", lineNumber, name)
-			}
 			manifest.lookup[name] = index
 		}
-		manifest.commands = append(manifest.commands, definition)
 	}
-	if err := scanner.Err(); err != nil {
-		return Manifest{}, fmt.Errorf("read command manifest: %w", err)
-	}
-	if len(manifest.commands) == 0 {
-		return Manifest{}, errors.New("command manifest is empty")
-	}
-	return manifest, nil
+	return manifest
 }
 
-func (definition Definition) Validate() error {
-	if !safeToken(definition.Name) {
-		return fmt.Errorf("invalid command name %q", definition.Name)
-	}
-	for _, alias := range definition.Aliases {
-		if !safeToken(alias) {
-			return fmt.Errorf("invalid alias %q", alias)
-		}
-	}
-	if definition.Arg0 != "" && !safeToken(definition.Arg0) {
-		return fmt.Errorf("invalid handler argument %q", definition.Arg0)
-	}
-	if !slices.Contains([]RemotePlane{RemoteLocal, RemoteForward, RemoteDeny}, definition.Remote) {
-		return fmt.Errorf("invalid remote plane %q", definition.Remote)
-	}
-	if definition.Effect != EffectRead && definition.Effect != EffectMutate {
-		return fmt.Errorf("invalid effect %q", definition.Effect)
-	}
-	if !slices.Contains([]Confirmation{ConfirmationNever, ConfirmationDynamic}, definition.Confirmation) {
-		return fmt.Errorf("invalid confirmation policy %q", definition.Confirmation)
-	}
-	if definition.Visibility != VisibilityPublic && definition.Visibility != VisibilityHidden {
-		return fmt.Errorf("invalid visibility %q", definition.Visibility)
-	}
-	if !safeToken(definition.Section) || !safeToken(definition.Completion) {
-		return errors.New("section and completion provider must be safe tokens")
-	}
-	if definition.Display == "" || definition.Summary == "" {
-		return errors.New("display and summary are required")
-	}
-	for _, option := range definition.Options {
-		if !strings.HasPrefix(option, "-") || strings.ContainsFunc(option, unicode.IsSpace) {
-			return fmt.Errorf("invalid option %q", option)
-		}
-	}
-	for _, verb := range definition.Verbs {
-		if !safeToken(verb) {
-			return fmt.Errorf("invalid verb %q", verb)
-		}
-	}
-	return nil
+// VerbReads reports a verb of the named core command that only reads.
+func VerbReads(name, verb string) bool {
+	return slices.ContainsFunc(table, func(definition Definition) bool {
+		return definition.Name == name && slices.Contains(definition.Readers, verb)
+	})
 }
 
 func (manifest Manifest) Lookup(name string) (Definition, bool) {
@@ -198,19 +119,7 @@ func (manifest Manifest) Section(name string) []Definition {
 	return definitions
 }
 
-func safeToken(value string) bool {
-	if value == "" {
-		return false
-	}
-	for _, char := range value {
-		if !(char >= 'a' && char <= 'z') && !(char >= 'A' && char <= 'Z') &&
-			!(char >= '0' && char <= '9') && char != '_' && char != '-' {
-			return false
-		}
-	}
-	return true
-}
-
+// Row is the definition as a row of config/commands.registry.
 func (definition Definition) Row() string {
 	return strings.Join([]string{
 		definition.Name,
@@ -230,17 +139,13 @@ func (definition Definition) Row() string {
 	}, "|")
 }
 
-func splitNonEmpty(value, separator string) []string {
-	if value == "" {
-		return nil
-	}
-	return strings.Split(value, separator)
-}
-
 // Clone returns an independent command declaration.
 func (definition Definition) Clone() Definition {
 	definition.Aliases = slices.Clone(definition.Aliases)
 	definition.Options = slices.Clone(definition.Options)
+	definition.Unlisted = slices.Clone(definition.Unlisted)
+	definition.Values = slices.Clone(definition.Values)
 	definition.Verbs = slices.Clone(definition.Verbs)
+	definition.Readers = slices.Clone(definition.Readers)
 	return definition
 }

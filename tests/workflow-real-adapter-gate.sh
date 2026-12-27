@@ -159,7 +159,6 @@ deep_runs = runs(deep["jobs"]["deep-go"]["steps"]).splitlines()
 for command in (
     "make build VERSION=0.42.0-test",
     "umask 0022 && go test -race -shuffle=on -count=2 -timeout=60m ./...",
-    "go test ./internal/command -run '^$' -fuzz '^FuzzParseDoesNotPanic$' -fuzztime=60s",
     "go test ./internal/observation -run '^$' -fuzz '^FuzzValidateJSON$' -fuzztime=60s",
 ):
     assert command in deep_runs, command

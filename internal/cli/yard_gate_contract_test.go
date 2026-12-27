@@ -11,7 +11,6 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -22,7 +21,6 @@ import (
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/resource"
-	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
@@ -96,68 +94,50 @@ func TestCommandSubjectVerdicts(t *testing.T) {
 	}
 }
 
-// goldenPrepared fixes, per mutating command, whether it runs as a prepared command.
-var goldenPrepared = map[string]bool{
-	"network": true, "init": true, "start": true, "stop": true, "cleanup": true, "keys": true, "rename": false,
-	"access": true, "ssh-agent": true, "shell": false, "provision": true, "service": true, "test-vms": true, "teardown": true,
-	"sync": true, "bind": true, "clone": true, "code": true, "codex": true, "export": true, "remove": true,
-	"up": true, "down": true, "host": true, "remote": true, "update": true, "migrate": true, "integration": true,
-	"profile": true, "config": true, "rpc": false, "svc": false, "_authorize": false, "_state": false,
-	"_project-state": false, "_migrate": false, "_release-transition": false, "_vm-start-policy": false,
-	"_keys-exchange": true, "_keys-auto-sync": true, "_keys-init": true,
+// goldenMembers name the repair member, or early dispatch, that a writing
+// command or verb declares besides being a plain writer.
+var goldenMembers = map[string]string{
+	"init": "init", "start": "start", "shell": "shell", "stop": "stop", "teardown": "teardown",
+	"integration disable": "integration disable", "profile disable": "profile disable",
+	"config set": "config", "config unset": "config", "config import": "config", "config edit": "config", "config apply": "config", "config sync": "config",
+	"rename": "early", "config validate": "early", "config repair-alias": "early", "config reduce-selection": "early",
 }
 
-// Every mutating registry command, verb and option has a Spec. The test fixes
-// whether the command is prepared, and checks that admission classifies each
-// verb and option shape, and the repair member its handler's own parser
-// declares, as the Spec does.
+// Admission classifies each verb and value option of every mutating command as
+// the command table does, and the repair member its handler's own parser
+// declares is the golden one.
 func TestGoldenCommandTable(t *testing.T) {
-	manifest := shippedManifest(t)
-	if err := manifest.Specs(true); err != nil {
-		t.Fatal(err)
-	}
 	program := &CLI{}
-	for _, definition := range manifest.Commands() {
+	for _, definition := range command.Shipped().Commands() {
 		if definition.Effect != command.EffectMutate {
 			continue
 		}
-		golden, ok := command.SpecOf(definition.Name)
-		if !ok {
-			t.Errorf("mutating command %q has no spec", definition.Name)
-			continue
-		}
-		prepared := coreBehavior(definition.Family).prepare != nil
-		if want, known := goldenPrepared[definition.Name]; !known || prepared != want {
-			t.Errorf("%s prepared=%t, golden %t", definition.Name, prepared, want)
-		}
-		for verb, class := range golden.Verbs {
+		for _, verb := range commandVerbs(definition) {
 			base := []string{}
 			if verb != "" {
 				base = append(base, verb)
 			}
+			member := goldenMembers[strings.Join(append([]string{definition.Name}, base...), " ")]
 			base = append(base, completeArguments(definition.Name, verb)...)
 			admission := program.admitArguments(definition, true, resource.Definition{}, false, base, false)
-			if class == command.VerbEarly {
+			if member == "early" {
 				if admission.early == grammar.EarlyNone {
 					t.Errorf("%s %s is not dispatched before the gate", definition.Name, verb)
 				}
 				continue
 			}
-			if admission.readOnly != (class == command.VerbRead) {
-				t.Errorf("%s %s read-only=%t, golden %s", definition.Name, verb, admission.readOnly, class)
+			if reads := slices.Contains(definition.Readers, verb); admission.readOnly != reads {
+				t.Errorf("%s %s read-only=%t, table %t", definition.Name, verb, admission.readOnly, reads)
 			}
-			if class != command.VerbRead && class != command.VerbWrite {
+			if member != "" {
 				subject := program.provisionalSubject(gateRequest{family: definition.Family, name: definition.Name, arguments: base})
-				if subject.Member.String() != class && !strings.HasPrefix(subject.Member.String(), class+" ") {
-					t.Errorf("%s %s member %q, golden %q", definition.Name, verb, subject.Member, class)
+				if subject.Member.String() != member && !strings.HasPrefix(subject.Member.String(), member+" ") {
+					t.Errorf("%s %s member %q, golden %q", definition.Name, verb, subject.Member, member)
 				}
 			}
 			// A value is never an option: each value-taking option followed by a
 			// flag-like value classifies as the option with a plain value.
-			for option, optionClass := range golden.Options {
-				if optionClass != command.OptionValue {
-					continue
-				}
+			for _, option := range definition.Values {
 				plain := program.admitArguments(definition, true, resource.Definition{}, false, append(slices.Clone(base), option, "value"), false).readOnly
 				for _, value := range []string{"--check", "--yes", "--git", "--json"} {
 					shape := append(slices.Clone(base), option, value)
@@ -168,6 +148,14 @@ func TestGoldenCommandTable(t *testing.T) {
 			}
 		}
 	}
+}
+
+// commandVerbs are the verbs of a command, or "" for a command without verbs.
+func commandVerbs(definition command.Definition) []string {
+	if len(definition.Verbs) == 0 {
+		return []string{""}
+	}
+	return definition.Verbs
 }
 
 // completeArguments completes a verb so its handler's parser accepts it.
@@ -194,20 +182,6 @@ func completeArguments(name, verb string) []string {
 		return []string{"AGENT_codex_RULES", "/tmp/rules", "--scope", "yard", "--local"}
 	}
 	return nil
-}
-
-func shippedManifest(t *testing.T) command.Manifest {
-	t.Helper()
-	file, err := os.Open(filepath.Join(repositoryRoot(t), "config", "commands.registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	manifest, err := command.Parse(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return manifest
 }
 
 // The admission of a prepared command is read only by the gate methods and
@@ -256,14 +230,14 @@ func TestAdmissionIsReadOnlyByTheGate(t *testing.T) {
 // Every mutating family without a prepared command declares its gate subject
 // by identity or names who decides its gate; a prepared family never does.
 func TestNonPreparedMutatorsAreTheHandlersWithoutPrepare(t *testing.T) {
-	for _, definition := range shippedManifest(t).Commands() {
+	for _, definition := range command.Shipped().Commands() {
 		traits := definition.Family.Traits()
 		_, declared := releasegate.FamilySubject(definition.Family)
 		elsewhere := traits.Subject == command.SubjectElsewhere
-		if definition.Effect == command.EffectMutate && !traits.Prepared && !declared && !elsewhere {
+		if definition.Effect == command.EffectMutate && !traits.Prepared() && !declared && !elsewhere {
 			t.Errorf("non-prepared mutator %s declares no gate subject", definition.Name)
 		}
-		if traits.Prepared && elsewhere {
+		if traits.Prepared() && elsewhere {
 			t.Errorf("%s is both prepared and admitted elsewhere", definition.Name)
 		}
 	}
@@ -284,24 +258,6 @@ func TestDifferentialAdmissionOracle(t *testing.T) {
 	}
 	harness := newRepairHarnessWith(t, func(yardFailureScenario, string) {})
 	t.Chdir(harness.scenario.fixture.cli.options.RepositoryRoot)
-	// The fixture registry carries every command the oracle runs.
-	registry := filepath.Join(harness.scenario.fixture.cli.options.RepositoryRoot, "config", "commands.registry")
-	present := map[string]bool{}
-	for _, line := range strings.Split(string(mustReadConfigFixture(t, registry)), "\n") {
-		if fields := strings.Split(line, "|"); len(fields) > 1 && !strings.HasPrefix(line, "#") {
-			present[fields[0]] = true
-			for _, alias := range strings.Split(fields[1], ",") {
-				present[alias] = alias != ""
-			}
-		}
-	}
-	for _, line := range strings.Split(string(mustReadConfigFixture(t, filepath.Join(repositoryRoot(t), "config", "commands.registry"))), "\n") {
-		fields := strings.Split(line, "|")
-		if len(fields) < 2 || strings.HasPrefix(line, "#") || present[fields[0]] || fields[1] != "" && present[fields[1]] {
-			continue
-		}
-		testkit.WriteFile(t, registry, append(mustReadConfigFixture(t, registry), line+"\n"...), 0o600)
-	}
 	var bound []*preparedCommand
 	gateBindObserver = func(prepared *preparedCommand) {
 		if prepared.gateAdmission() == nil {
@@ -323,31 +279,25 @@ func TestDifferentialAdmissionOracle(t *testing.T) {
 		return fmt.Sprintf("%d/%d/%s", harness.effects(), networkHost.writes, digest.String())
 	}
 	shapes, effective := 0, 0
-	for _, definition := range shippedManifest(t).Commands() {
-		golden, known := command.SpecOf(definition.Name)
-		if definition.Effect != command.EffectMutate || !known || slices.Contains(oracleExcluded, definition.Name) {
+	for _, definition := range command.Shipped().Commands() {
+		if definition.Effect != command.EffectMutate || slices.Contains(oracleExcluded, definition.Name) {
 			continue
 		}
-		verbs := slices.Clone(definition.Verbs)
-		if len(verbs) == 0 {
-			verbs = []string{""}
-		}
-		for _, verb := range verbs {
+		for _, verb := range commandVerbs(definition) {
 			base := []string{}
 			if verb != "" {
 				base = append(base, verb)
 			}
 			base = append(base, completeArguments(definition.Name, verb)...)
 			generated := [][]string{base, append([]string{"--yes"}, base...), append(slices.Clone(base), "--yes")}
-			for option, class := range golden.Options {
-				switch class {
-				case command.OptionValue:
-					generated = append(generated, append(slices.Clone(base), option, "x"), append(slices.Clone(base), option+"=x"))
-					for _, value := range []string{"--check", "--help", "--yes", "--git"} {
-						generated = append(generated, append(slices.Clone(base), option, value))
-					}
-				default:
+			for _, option := range definition.Options {
+				if !slices.Contains(definition.Values, option) {
 					generated = append(generated, append(slices.Clone(base), option))
+					continue
+				}
+				generated = append(generated, append(slices.Clone(base), option, "x"), append(slices.Clone(base), option+"=x"))
+				for _, value := range []string{"--check", "--help", "--yes", "--git"} {
+					generated = append(generated, append(slices.Clone(base), option, value))
 				}
 			}
 			for _, shape := range generated {
@@ -399,7 +349,7 @@ func TestDifferentialAdmissionOracle(t *testing.T) {
 // --check makes a reader only where the handler's parser reads it as the
 // flag: bare config sync and update, never as another option's value.
 func TestCheckOptionIsReadByTheHandlersParser(t *testing.T) {
-	manifest := shippedManifest(t)
+	manifest := command.Shipped()
 	program := &CLI{}
 	for _, test := range []struct {
 		name      string

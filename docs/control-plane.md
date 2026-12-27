@@ -201,7 +201,9 @@ for consumer APIs, adapter responsibilities and regression coverage.
 
 ### Commands
 
-`config/commands.registry` is pipe-delimited:
+`internal/command/table.go` declares every core command once: the engine dispatches, prints help and
+completes from it. `make cli-docs` writes the shipped `config/commands.registry` from it, and
+`make cli-docs-check` fails when that file is stale. The registry is pipe-delimited:
 
 ```text
 name|aliases|handler|arg0|remote|effect|confirmation|visibility|section|completion|display|summary|options|verbs
@@ -214,11 +216,13 @@ name|aliases|handler|arg0|remote|effect|confirmation|visibility|section|completi
   `prompt-default-no`. Launch/session actions such as `code`, `shell`, and `start` do not prompt.
   `--yes` supplies confirmation consent; it does not bypass preconditions, stale checks, or guards.
 
-- `handler` is a script under `scripts/`, or a reserved dispatcher adapter such as `@help`/`@rpc`.
+- `handler` names the native handler family, such as `@help` or `@rpc`.
 - `completion` names a provider consumed by both Bash and Zsh completion; `options` and `verbs`
   carry their shared token lists.
-- Public dispatch, aliases, `yard --list`, top-level help, and completion metadata all use this
-  registry. `yard --command-manifest` exposes the validated machine-readable rows.
+- The table also marks the verbs that only read (`Readers`) and the options that take a value
+  (`Values`). `yard --command-manifest` prints the machine-readable rows.
+- Releases without the table read their own registry file. Update, rollback and removal check that the
+  file is present in a bundle and matches that bundle's own manifest, so it stays shipped.
 
 The prepared native Incus installer grants the approved operator `incus-admin` membership and
 a named access ACL on the current default root-owned socket. Trusted standalone adapters without
@@ -3415,8 +3419,9 @@ Capture results outside the public repository and never include credentials or p
 
 ## Adding a command, stage, or resource
 
-- Command: add one validated registry row and a Go use case. Add Shell only for a physical leaf, then
-  extend a contract/integration test. Do not add another dispatch list.
+- Command: add one entry to `internal/command/table.go` and a Go use case, then run `make cli-docs` to
+  regenerate the registry and the CLI reference. Add Shell only for a physical leaf, then extend a
+  contract/integration test. Do not add another dispatch list.
 - Stage: add one Go descriptor and a typed probe/apply port; add no-op, drift, failed-verify, and
   resume coverage. Add shell only for an unavoidable physical operation.
 - Profile resource: keep mechanics below its profile, add a `.res` descriptor and executable

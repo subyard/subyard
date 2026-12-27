@@ -956,20 +956,6 @@ func TestConfigCommandsReportEveryRoleRefusalWithoutValues(t *testing.T) {
 	fixture := newFixture(t)
 	root, environment := fixture.Root, fixture.Environment
 	configHome := environmentValue(environment, "SUBYARD_CONFIG_HOME")
-	registry, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "commands.registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest, err := os.ReadFile(filepath.Join(root, "config", "commands.registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range strings.Split(string(registry), "\n") {
-		if strings.HasPrefix(line, "config|") {
-			manifest = append(manifest, []byte(line+"\n")...)
-		}
-	}
-	writeConfigCommandFile(t, filepath.Join(root, "config", "commands.registry"), string(manifest))
 	writeConfigCommandFile(t, filepath.Join(root, "config/yards/profiles/restricted.env"), "REQUIRED_YARD_KIND=vm\nEXCLUSIVE_ENVIRONMENT_PROFILE=service\nALLOWS_HOST_ACCESS=false\nALLOWS_CODING_TOOLS=false\n")
 	writeConfigCommandFile(t, filepath.Join(root, "config/profiles/service/profile.conf"), "PROVISION_SCOPE=dedicated\n")
 	writeConfigCommandFile(t, filepath.Join(root, "config/profiles/route/profile.conf"), "REQUIRES_HOST_ACCESS=1\n")

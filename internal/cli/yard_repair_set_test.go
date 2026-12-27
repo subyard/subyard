@@ -136,14 +136,6 @@ func newRepairHarnessWith(t *testing.T, degrade func(yardFailureScenario, string
 	degrade(scenario, inspect)
 	recordReadiness(t, scenario, inspect)
 	root := scenario.fixture.cli.options.RepositoryRoot
-	registry := filepath.Join(root, "config", "commands.registry")
-	extra := ""
-	for _, line := range strings.Split(string(mustReadConfigFixture(t, filepath.Join(repositoryRoot(t), "config", "commands.registry"))), "\n") {
-		if strings.HasPrefix(line, "integration|") {
-			extra += line + "\n"
-		}
-	}
-	testkit.WriteFile(t, registry, append(mustReadConfigFixture(t, registry), extra...), 0o600)
 	// A second profile owns a scoped service, so it can be disabled per yard.
 	if err := os.MkdirAll(filepath.Join(root, "config/profiles/owned"), 0o700); err != nil {
 		t.Fatal(err)
@@ -754,15 +746,6 @@ func networkRun(t *testing.T, scenario yardFailureScenario, ready bool, argument
 // networkRunWith lets configure set the host policy before the command.
 func networkRunWith(t *testing.T, scenario yardFailureScenario, configure func(*networkCLIHost), arguments ...string) (int, string, *networkCLIHost) {
 	t.Helper()
-	root := scenario.fixture.cli.options.RepositoryRoot
-	registry := filepath.Join(root, "config", "commands.registry")
-	if !strings.Contains(string(mustReadConfigFixture(t, registry)), "\nnetwork|") {
-		for _, line := range strings.Split(string(mustReadConfigFixture(t, filepath.Join(repositoryRoot(t), "config", "commands.registry"))), "\n") {
-			if strings.HasPrefix(line, "network|") {
-				testkit.WriteFile(t, registry, append(mustReadConfigFixture(t, registry), line+"\n"...), 0o600)
-			}
-		}
-	}
 	policy, _ := yardnetwork.Decode(nil)
 	host := &networkCLIHost{policy: policy, allowWrites: true}
 	configure(host)

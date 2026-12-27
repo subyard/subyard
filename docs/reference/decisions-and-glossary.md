@@ -385,8 +385,8 @@ These are references, not dependencies.
 
 ## Operation plans and confirmation
 
-`config/commands.registry` is the single public metadata source for aliases/visibility/remote
-policy/effects/help/completion/options/verbs. One Go handler-family resolver and
+`internal/command/table.go` is the single metadata source for aliases/visibility/remote
+policy/effects/help/completion/options/verbs; `config/commands.registry` is generated from it. One Go handler-family resolver and
 prepared-command pipeline owns canonical args/context/typed state/plan/execute/cleanup. CLI and
 RPC share prepare/execute; direct boundary owns preview/prompt/audit, RPC bounded single-use
 storage and wire errors. New public mutating commands enter this pipeline or have an explicit

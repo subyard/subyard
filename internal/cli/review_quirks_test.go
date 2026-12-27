@@ -134,7 +134,7 @@ func TestCoreFamilyUsageRefusals(t *testing.T) {
 		{"rename --bogus", "rename"},
 		{"yards --bogus", ""},
 	}
-	manifest := shippedManifest(t)
+	manifest := command.Shipped()
 	covered := map[command.Family]bool{
 		// usage forwards its operands to ccusage. Resource verbs are validated
 		// by their owning handlers and covered by the synthetic resource tests.

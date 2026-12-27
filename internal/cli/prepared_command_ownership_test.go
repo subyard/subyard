@@ -163,8 +163,10 @@ func TestCoreCommandResolverIsCompleteAndRejectsUnknownInternalHandler(t *testin
 			t.Errorf("manifest command %q is neither preparable nor explicitly excluded", definition.Name)
 		}
 	}
-	if err := validateFamilyBindings(); err != nil {
-		t.Fatal(err)
+	for _, family := range command.Families() {
+		if prepared := familyPreparation(family) != nil; prepared != family.Traits().Prepared() {
+			t.Errorf("%s has a preparation=%t, its Traits say %t", family, prepared, !prepared)
+		}
 	}
 	if _, err := program.prepareCommand(context.Background(), prepareCommandRequest{Definition: command.Definition{Name: "unknown"}}); err == nil || !strings.Contains(err.Error(), "unsupported core handler") {
 		t.Errorf("a definition without a family was prepared: %v", err)
