@@ -142,7 +142,8 @@ core_release() {
     aarch64) digest="$HERDR_AARCH64_SHA256" ;;
     *) die 'Herdr Core has no release for this guest architecture' ;;
   esac
-  as_dev bash -s -- "$HERDR_VERSION" "$HERDR_GENERATION" "$digest" "$1" "$login" < "$here/install-core.sh"
+  as_dev bash -s -- "$HERDR_VERSION" "$HERDR_GENERATION" "$digest" "$1" "$login" \
+    < <(cat "$root/scripts/lib/download.sh" "$here/install-core.sh")
 }
 digest() {
   [ -x "$native" ] || die 'Herdr profile helper is missing from the built runtime'

@@ -10,7 +10,7 @@ HOOK="$ROOT/config/agents/opencode/provision.sh"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/subyard-opencode-agent-provision.XXXXXX")"
 server=""
 trap '[ -z "$server" ] || kill "$server" 2>/dev/null || true; rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/system-bin" "$tmp/home" "$tmp/bin"
+mkdir -p "$tmp/system-bin" "$tmp/home" "$tmp/bin" "$tmp/pause"
 
 cat > "$tmp/installer" <<'INSTALLER'
 #!/usr/bin/env bash
@@ -36,7 +36,7 @@ INSTALLER
 
 # The real curl talks to a server whose first answer is a temporary failure.
 cat > "$tmp/server.py" <<'SERVER'
-import http.server, pathlib, sys
+import http.server, pathlib, ssl, sys
 root = pathlib.Path(sys.argv[1])
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -51,21 +51,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(root / 'tls.pem')
+server.socket = context.wrap_socket(server.socket, server_side=True)
 (root / 'port.tmp').write_text(str(server.server_port))
 (root / 'port.tmp').rename(root / 'port')
 server.serve_forever()
 SERVER
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
+  -keyout "$tmp/tls.pem" -out "$tmp/ca.pem" 2>/dev/null
+cat "$tmp/ca.pem" >> "$tmp/tls.pem"
 python3 "$tmp/server.py" "$tmp" &
 server=$!
 for _ in $(seq 100); do [ ! -s "$tmp/port" ] || break; sleep 0.1; done
 [ -s "$tmp/port" ] || fail "test download server did not start"
-INSTALL_URL="http://127.0.0.1:$(cat "$tmp/port")/install"
-export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
+INSTALL_URL="https://127.0.0.1:$(cat "$tmp/port")/install"
+export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 CURL_CA_BUNDLE="$tmp/ca.pem"
+printf '#!/bin/sh\nexit 0\n' > "$tmp/pause/sleep" # The pause before a retry proves nothing here.
+chmod +x "$tmp/pause/sleep"
 
 export OPENCODE_TEST_COUNT="$tmp/install-count"
 export OPENCODE_TEST_ARGS="$tmp/install-args"
 export OPENCODE_EXPECT_HOME="$tmp/home"
 common_env=(
+  PATH="$tmp/pause:$PATH"
   DEV_USER="$(id -un)"
   OPENCODE_INSTALL_HOME="$tmp/home"
   OPENCODE_BIN_LINK="$tmp/bin/opencode"

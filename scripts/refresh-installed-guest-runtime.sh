@@ -76,7 +76,7 @@ incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" \
   --env CCUSAGE_VERSION="$CCUSAGE_VERSION" \
   --env CCUSAGE_SHA256_AMD64="$CCUSAGE_SHA256_AMD64" \
   --env CCUSAGE_SHA256_ARM64="$CCUSAGE_SHA256_ARM64" \
-  -- bash -euo pipefail -s < "$CCUSAGE_PROVISION" \
+  -- bash -euo pipefail -s < <(cat "$SCRIPT_DIR/lib/download.sh" "$CCUSAGE_PROVISION") \
   || die "ccusage provisioning failed"
 ok "ccusage $CCUSAGE_VERSION ready"
 incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" -- sh -eu -c '
