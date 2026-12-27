@@ -261,12 +261,6 @@ func TestMaterializedConfigObservationDirectsToReadOnlyDiagnostic(t *testing.T) 
 	configHome := filepath.Join(root, "state")
 	seedOwnerHostID(t, configHome)
 	writeCLIFile(t, filepath.Join(root, "config", "subyard.env"), strings.Join(environment, "\n")+"\n", 0o600)
-	manifestPath := filepath.Join(root, "config", "commands.registry")
-	manifest, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeCLIFile(t, manifestPath, string(manifest)+"config||@config||local|mutate|dynamic|public|lifecycle|config|config|config|--all-local --help|status\n", 0o600)
 	cause := errors.New("private transport detail")
 	fake := &testkit.Incus{Err: cause}
 	var stdout, stderr bytes.Buffer

@@ -63,6 +63,11 @@ func (cli *CLI) retiredLeftoversActivation(request releasetransition.ProcessRequ
 				if target.Loaded.Context.AccessKind == domain.AccessRemote || target.Name == legacyTestYardName {
 					continue
 				}
+				// An active release's yards carry the selection applied in the guest;
+				// the removed-profile notice is about the one the operator wrote.
+				if desired, err := operation.discoverYardTarget(target.Name, request.ConfigHome); err == nil {
+					target.Loaded.EnvironmentProfiles = desired.Loaded.EnvironmentProfiles
+				}
 				runtime := reconcileruntime.Runtime{Incus: incus, Executor: executor, Yard: target.Loaded.Context}
 				result = append(result, migration.RegisteredYardTarget{Loaded: target.Loaded, Runtime: runtime})
 			}

@@ -22,6 +22,10 @@ grep -Fxq "ExecStart=$ROOT/.build/yard _keys-auto-sync --if-due" \
   "$TMP/dev-systemd/subyard-keys-sync.service" \
   || fail 'credential timer did not accept the explicit development candidate'
 
+# The remaining checks run a repository whose profile declares a synthetic file consumer.
+setup_test_repository "$TMP/synthetic" "$ROOT"
+ROOT="$TMP/synthetic/runtime"
+
 install -d "$SUBYARD_HOME/runtime/current/bin"
 ln -s "$ROOT/bin/yard" "$SUBYARD_HOME/runtime/current/bin/yard"
 
@@ -254,7 +258,7 @@ record_recipients() {
 # expect_materialized HOST ZONE VALUE: HOST decrypts the file consumer value of ZONE.
 expect_materialized() {
   "$ROOT/bin/yard" -Y "$1" keys materialize "$2" --yes >/dev/null || fail "$1 cannot materialize $2"
-  [ "$(cat "$TMP/consumer-$1/staging/$2.env" 2>/dev/null)" = "$3" ] || fail "$1 did not decrypt the $2 value"
+  [ "$(cat "$TMP/consumer-$1/fixture/$2.env" 2>/dev/null)" = "$3" ] || fail "$1 did not decrypt the $2 value"
 }
 if grep -q '^age1pq1' <<<"$(record_recipients one "$shared_id")"; then
   fail 'a value went post-quantum while a peer has no post-quantum recipient'
@@ -406,7 +410,7 @@ printf 'pq-rotation' | yard_one keys rotate "$shared_id" --yes >/dev/null
 grep -vq '^age1pq1' <<<"$(record_recipients one "$shared_id")" && fail 'the rotation after the update stayed classic'
 yard_one keys sync @two --now --yes >/dev/null
 yard_two keys materialize canonical --yes >/dev/null || fail 'the peer cannot read the post-quantum value'
-printf 'TOKEN=pq-one-two' | yard_one keys add pq-one-two --consumer staging-env --zone pq-one-two --yes >/dev/null
+printf 'TOKEN=pq-one-two' | yard_one keys add pq-one-two --consumer synthetic-consumer --zone pq-one-two --yes >/dev/null
 pq_one_two="$(yard_one keys list | awk -F '\t' '$8=="pq-one-two" {print $1}')"
 [ "$(record_recipients one "$pq_one_two" | grep -c '^age1pq1')" = 2 ] || fail 'the new value is not post-quantum for both hosts'
 yard_one keys sync @two --now --yes >/dev/null
@@ -621,7 +625,7 @@ for host in alpha beta gamma; do
     || fail "$host does not hold the post-quantum value for three hosts"
   yard_host "$host" keys materialize canonical --yes >/dev/null || fail "$host cannot read the post-quantum value"
 done
-printf 'TOKEN=pq-three' | yard_host beta keys add pq-three --consumer staging-env --zone pq-three --yes >/dev/null
+printf 'TOKEN=pq-three' | yard_host beta keys add pq-three --consumer synthetic-consumer --zone pq-three --yes >/dev/null
 yard_host alpha keys sync @beta --now --yes >/dev/null
 yard_host gamma keys sync @beta --now --yes >/dev/null
 for host in alpha beta gamma; do
@@ -734,7 +738,7 @@ yard_host alpha keys sync @epsilon --now --yes >"$TMP/epsilon-sync.out" 2>&1 \
 listed="$(yard_host epsilon keys list)" || fail 'epsilon cannot read the ledger'
 grep -Fq three-host <<<"$listed" || fail 'the post-quantum credential did not reach the updated host'
 grep -q '^age1pq1' <<<"$(record_recipients epsilon "$three_id")" || fail 'the updated host did not receive the post-quantum head'
-printf 'TOKEN=pq-epsilon' | yard_host alpha keys add pq-epsilon --consumer staging-env --zone pq-epsilon --yes >/dev/null
+printf 'TOKEN=pq-epsilon' | yard_host alpha keys add pq-epsilon --consumer synthetic-consumer --zone pq-epsilon --yes >/dev/null
 pq_epsilon="$(yard_host alpha keys list | awk -F '\t' '$8=="pq-epsilon" {print $1}')"
 yard_host alpha keys sync @epsilon --now --yes >/dev/null || fail 'alpha could not send the new value to the updated host'
 grep -vq '^age1pq1' <<<"$(record_recipients epsilon "$pq_epsilon")" && fail 'the value for the updated host is not post-quantum'

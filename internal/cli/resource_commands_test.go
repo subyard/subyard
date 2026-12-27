@@ -521,13 +521,6 @@ func newResourceCommandFixture(t *testing.T, options ...fixtureOption) (*cliFixt
 	t.Helper()
 	fixture := newFixture(t, options...)
 	root := fixture.Root
-	manifestPath := filepath.Join(root, "config", "commands.registry")
-	manifest, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest = append(manifest, []byte("svc|resource|@resource||forward|mutate|dynamic|hidden|internal|resource|svc <resource> <verb>|dispatch a profile resource by registry name|--yes --help|\n")...)
-	writeCLIFile(t, manifestPath, string(manifest), 0o600)
 	resourceRoot := filepath.Join(root, "config", "profiles", "fixture", "resources")
 	if err := os.MkdirAll(filepath.Join(resourceRoot, "demo"), 0o700); err != nil {
 		t.Fatal(err)

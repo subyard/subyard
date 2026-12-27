@@ -193,6 +193,10 @@ if [ "$ISOLATED_YARD_CHECKS" = 1 ] && [ "$BASELINE_037_OR_NEWER" = 0 ]; then POO
 # Leftovers of the removed OpenLIT profile; an owning profile's scenario runs without them.
 OPENLIT_CHECKS=0
 if [ "$EXPECTATION" = anchor ] && [ -z "$ROLLBACK_SCENARIO" ]; then OPENLIT_CHECKS=1; fi
+# The removed OpenClaw profile, selected in a baseline that ships it. The hop lane checks the
+# default profile selection instead, which a saved list replaces.
+OPENCLAW_CHECKS=0
+if [ "$HOP_LANE" = 0 ] && [ -z "$ROLLBACK_SCENARIO" ]; then OPENCLAW_CHECKS=1; fi
 SETTINGS="$OPERATOR_HOME/.config/subyard"
 CACHED_IMAGE="${P0_REAL_INCUS_CONTAINER_CACHE_ALIAS:-subyard-e2e-debian-13-container}"
 
@@ -530,6 +534,38 @@ verify_openlit_leftovers_removed() {
   ok 'the update removed the OpenLIT leftovers and kept everything else'
 }
 
+runtime_ships_openclaw() { operator_env test -d "$OPERATOR_HOME/.subyard/runtime/current/config/profiles/openclaw"; }
+
+seed_openclaw_selection() {
+  local selected
+  runtime_ships_openclaw || { OPENCLAW_CHECKS=0; return 0; }
+  selected="$(operator_yard -Y default config show ENVIRONMENT_PROFILES | sed -n 's/^effective: //p')" \
+    || die 'cannot read the published profile selection'
+  operator_yard -Y default config set ENVIRONMENT_PROFILES "${selected:+$selected }openclaw" --scope yard --yes \
+    >"$STATE_ROOT/openclaw-select.log" 2>&1 \
+    || { cat "$STATE_ROOT/openclaw-select.log" >&2; die 'the published release does not select its openclaw profile'; }
+}
+
+verify_openclaw_notice() { # <update log>
+  local notice='the openclaw profile no longer exists; run yard -Y default profile disable openclaw.'
+  grep -Fq "$notice" "$1" || die 'the update did not say that the openclaw profile was removed'
+  operator_yard -Y default status >"$STATE_ROOT/openclaw-status.log" 2>&1 \
+    && grep -Fq "$notice" "$STATE_ROOT/openclaw-status.log" \
+    || { cat "$STATE_ROOT/openclaw-status.log" >&2; die 'yard status does not say that the openclaw profile was removed'; }
+  operator_yard config validate >/dev/null || die 'the selection of the removed openclaw profile is not valid'
+  ok 'the update and yard status named the removed openclaw profile'
+}
+
+# The selection stays through the rollback and the update after it.
+openclaw_selected() { operator_env grep -Eq '^ENVIRONMENT_PROFILES=.*openclaw' "$SETTINGS/yards/default/config.env"; }
+verify_openclaw_selection_removable() {
+  openclaw_selected || die 'the selection of the removed openclaw profile was lost'
+  operator_yard -Y default profile disable openclaw --yes >"$STATE_ROOT/openclaw-disable.log" 2>&1 \
+    && ! openclaw_selected || die 'the selection of the removed openclaw profile cannot be disabled'
+  assert_ready
+  ok 'the selection of the removed openclaw profile is disabled'
+}
+
 yard_id() { operator_env jq -er '.id | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' "$SETTINGS/yards/$1/identity.json"; }
 
 # The update leaves a registered yard without an instance to its init for an ID, so the
@@ -804,12 +840,34 @@ expect_pq_head() { # <label>
   recipients="$(pq_head_recipients)" && [ -n "$recipients" ] || die "$1: the post-quantum credential has no readable head"
   ! grep -vq '^age1pq1' <<<"$recipients" || die "$1: the credential head is not post-quantum: $recipients"
 }
+# A baseline that ships the openclaw profile writes the file of its staging-env consumer. A release
+# without the profile keeps the value encrypted, so the installed SOPS decrypts the head there.
 expect_pq_value() { # <label> <value>
-  local file
+  local file value
   operator_yard keys materialize pu-pq --yes >"$STATE_ROOT/pq-materialize.log" 2>&1 \
     || { cat "$STATE_ROOT/pq-materialize.log" >&2; die "$1: the post-quantum value does not materialize"; }
-  file="$(operator_env find "$SETTINGS" -path '*/staging/pu-pq.env' -print -quit)"
-  [ -n "$file" ] && [ "$(operator_env cat "$file")" = "$2" ] || die "$1: the post-quantum value did not decrypt"
+  if [ "$PQ_CONSUMER" = staging-env ] && runtime_ships_openclaw; then
+    file="$(operator_env find "$SETTINGS" -path '*/staging/pu-pq.env' -print -quit)"
+    [ -n "$file" ] && value="$(operator_env cat "$file")" || die "$1: the post-quantum value has no consumer file"
+  else
+    # shellcheck disable=SC2016 # The operator shell expands it.
+    value="$(operator_env env SOPS_AGE_KEY_FILE="$PQ_IDENTITY" bash -c 'set -o pipefail
+      head="$(jq -rs "[.[] as \$r | select(([.[].parents // []] | flatten | index(\$r.revisionId)) == null) | \$r.revisionId] | .[]" "$1/keys/shared/records/$2"/*.json)"
+      "$3" decrypt --input-type json --output-type json "$1/keys/shared/records/$2/$head.json" | jq -er .payload | base64 -d' \
+      _ "$SETTINGS" "$PQ_CREDENTIAL" "$SETTINGS/tools/bin/sops")" || die "$1: SOPS does not decrypt the post-quantum value"
+  fi
+  [ "$value" = "$2" ] || die "$1: the post-quantum value differs"
+}
+PQ_CONSUMER=none
+seed_pq_credential() {
+  runtime_ships_openclaw || return 0
+  PQ_CONSUMER=staging-env
+  printf 'TOKEN=pu-pq-0' | operator_yard keys add pu-pq --consumer staging-env --zone pu-pq --yes >"$STATE_ROOT/pq-seed.log" 2>&1 \
+    || { cat "$STATE_ROOT/pq-seed.log" >&2; die 'the published release cannot store a credential'; }
+}
+find_pq_credential() {
+  PQ_CREDENTIAL="$(operator_yard keys list | awk -F '\t' '$8=="pu-pq" {print $1}')"
+  [ -n "$PQ_CREDENTIAL" ] || die 'the post-quantum credential is not listed'
 }
 verify_pq_credentials_on_candidate() {
   local expected_status=pending
@@ -825,15 +883,16 @@ verify_pq_credentials_on_candidate() {
     cat "$STATE_ROOT/pq-status.log" >&2
     die "keys status does not show pq=$expected_status after update"
   fi
-  printf 'TOKEN=pu-pq-1' | operator_yard keys add pu-pq --consumer staging-env --zone pu-pq --yes >"$STATE_ROOT/pq-add.log" 2>&1 \
-    || { cat "$STATE_ROOT/pq-add.log" >&2; die 'adding a post-quantum value failed'; }
+  local write=(add pu-pq --consumer none --zone pu-pq)
+  if [ "$PQ_CONSUMER" != none ]; then find_pq_credential; write=(rotate "$PQ_CREDENTIAL"); fi
+  printf 'TOKEN=pu-pq-1' | operator_yard keys "${write[@]}" --yes >"$STATE_ROOT/pq-add.log" 2>&1 \
+    || { cat "$STATE_ROOT/pq-add.log" >&2; die 'writing a post-quantum value failed'; }
   operator_env test -f "$PQ_IDENTITY" || die 'the candidate write left no post-quantum identity'
   operator_yard keys status >"$STATE_ROOT/pq-status.log" 2>&1 && grep -Eq '^keys .* pq=yes$' "$STATE_ROOT/pq-status.log" \
     || { cat "$STATE_ROOT/pq-status.log" >&2; die 'keys status does not show this host as post-quantum'; }
-  PQ_CREDENTIAL="$(operator_yard keys list | awk -F '\t' '$8=="pu-pq" {print $1}')"
-  [ -n "$PQ_CREDENTIAL" ] || die 'the post-quantum credential is not listed'
-  expect_pq_head 'candidate add'
-  expect_pq_value 'candidate add' TOKEN=pu-pq-1
+  find_pq_credential
+  expect_pq_head 'candidate write'
+  expect_pq_value 'candidate write' TOKEN=pu-pq-1
   printf 'TOKEN=pu-pq-2' | operator_yard keys rotate "$PQ_CREDENTIAL" --yes >"$STATE_ROOT/pq-rotate.log" 2>&1 \
     || { cat "$STATE_ROOT/pq-rotate.log" >&2; die 'rotating the post-quantum value failed'; }
   expect_pq_head 'candidate rotate'
@@ -994,7 +1053,9 @@ if [ "$PUBLISHED_MODE" != direct ]; then
 fi
 
 [ "$POOL_UPGRADE_CHECKS" = 0 ] || verify_update_plan_names_pool_access
+[ "$OPENCLAW_CHECKS" = 0 ] || seed_openclaw_selection
 [ "$OPENLIT_CHECKS" = 0 ] || seed_openlit_leftovers
+seed_pq_credential
 if [ "$BASELINE_037_OR_NEWER" = 1 ]; then
   PUBLISHED_PQ_DIGEST="$(operator_env sha256sum "$PQ_IDENTITY")" \
     || die 'the post-quantum identity of the published ledger is unreadable'
@@ -1004,7 +1065,7 @@ info "updating to the frozen candidate $CANDIDATE_VERSION"
 # record and the power reconciler engine are observed right around it.
 ISO_EGRESS_BEFORE="$(iso_egress_written)" ISO_RECONCILER_BEFORE="$(iso_reconciler_written)"
 operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
-  "$OPERATOR_HOME/.local/bin/yard" update --yes \
+  "$OPERATOR_HOME/.local/bin/yard" update --yes 2>&1 | tee "$STATE_ROOT/candidate-update.log" \
   || {
     report_failed_transition
     die 'candidate update failed'
@@ -1014,6 +1075,7 @@ CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runti
 write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
 assert_ready
 [ "$OPENLIT_CHECKS" = 0 ] || verify_openlit_leftovers_removed
+[ "$OPENCLAW_CHECKS" = 0 ] || verify_openclaw_notice "$STATE_ROOT/candidate-update.log"
 # Check the first candidate credential write before reprovisioning can create an identity.
 verify_pq_credentials_on_candidate
 migrate_retained_git_settings
@@ -1116,6 +1178,7 @@ else
   }
   ok 'update after rollback reached Ready again'
 fi
+[ "$OPENCLAW_CHECKS" = 0 ] || verify_openclaw_selection_removable
 if [ "$HOP_LANE" = 1 ] && [ "$CODEX_LANE" = 1 ]; then
   verify_combined_codex_policy_migration
   assert_ready

@@ -58,7 +58,7 @@ compatibility entrypoints preserve the existing release coverage aggregation.
 
 Supported installations may retain removed integration IDs, settings, disabled profile
 selections and native keys. The data declaration `config/retired-components.json` owns removed IDs, discarded settings,
-historical adoption keys and route policies. Core reads these generic contracts; it does not
+historical adoption keys, credential consumers and route policies. Core reads these generic contracts; it does not
 embed concrete package identities. The configuration catalog retains inert retired input metadata;
 `retired_settings` are discarded without evaluating assignments against live values or
 rewriting authored files. New selections still refuse retired IDs. Historical disabled
@@ -84,7 +84,13 @@ could not be checked or was stopped is recorded against the release, warns, and 
 next release update while the yard runs. A stopped yard is never booted. Yard adoption
 accepts the local route entries as found. Only historical keys already accepted by the
 baseline otherwise remain eligible for yard adoption. Confirmations,
-foreign-device guards and the release migration epoch floor are unchanged. Existing retirement
+foreign-device guards and the release migration epoch floor are unchanged.
+A removed profile with a `notice` gets no guest cleanup. While a yard still selects it, release readiness
+carries a warning that says how to remove the selection and what stays, without looking into the guest:
+`yard update`, `yard migrate --check` and `yard status` print it, and `yard init` prints the same text.
+With the longest yard name this is at most 512 characters, the limit of one transition warning.
+Retired `consumers` keep the stored credentials of a removed profile manageable: they map to a file
+only to delete it with a revoked, deleted or elsewhere assigned credential, and new credentials cannot name them. Existing retirement
 proof keys remain accepted as inert historical metadata. Removed profile status reports unavailable
 runtime without probing or claiming cleanup; disable can remove its authored selection, including
 through release selection repair, without invoking a removed owner.

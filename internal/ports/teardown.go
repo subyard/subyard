@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -201,15 +202,21 @@ func ArtifactBindings(artifacts []TeardownArtifact) []TeardownArtifactBinding {
 // shell and profile-service subprocesses without parsing their diagnostics.
 const TeardownPlanStaleExitCode = 75
 
+// Accepts reports whether current is the approved resource. The host profile may lack
+// the devices that removing the shared bridge or pool takes out of it first.
+func (approved TeardownResource) Accepts(current TeardownResource) bool {
+	return current.Binding == approved.Binding || slices.Contains(approved.Bindings, current.Binding)
+}
+
 // CheckTeardownResources permits disappearing approved resources, never added
 // identities or altered ownership/content metadata before destructive apply.
 func CheckTeardownResources(approved, current []TeardownResource) error {
-	original := make(map[string]string, len(approved))
+	original := make(map[string]TeardownResource, len(approved))
 	for _, resource := range approved {
-		original[resource.Kind+"/"+resource.Pool+"/"+resource.Name] = resource.Binding
+		original[resource.Kind+"/"+resource.Pool+"/"+resource.Name] = resource
 	}
 	for _, resource := range current {
-		if original[resource.Kind+"/"+resource.Pool+"/"+resource.Name] != resource.Binding {
+		if !original[resource.Kind+"/"+resource.Pool+"/"+resource.Name].Accepts(resource) {
 			return fmt.Errorf("%w: teardown resource identities or binding changed", domain.ErrPlanStale)
 		}
 	}

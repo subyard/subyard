@@ -311,11 +311,6 @@ func TestOldYardTeardownRequiresCanonicalTemplateMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeCLIFile(t, filepath.Join(root, "config", "commands.registry"), strings.Join([]string{
-		"teardown|uninstall|@teardown||forward|mutate|dynamic|public|lifecycle|teardown|teardown|delete the yard|--keep-data --yes --help|",
-		"list||@list||local|read|never|public|projects|simple|list|list projects currently registered in yards|--live --help|",
-		"yards||@yards||local|read|never|public|lifecycle|simple|yards|list registered local and remote yards|--help|",
-	}, "\n")+"\n", 0o600)
 	for _, name := range []string{"incus.project.env", "subyard.env", "host.env", "agents.env", "ports.env"} {
 		writeCLIFile(t, filepath.Join(root, "config", name), "", 0o600)
 	}

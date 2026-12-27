@@ -184,11 +184,6 @@ func newMigrateCLIFixture(t *testing.T, pending bool) (*cliFixture, string, []st
 	t.Helper()
 	cliFixture := newFixture(t, withWorkingDir(""))
 	root, environment := cliFixture.Root, cliFixture.Environment
-	manifest, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "commands.registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeCLIFile(t, filepath.Join(root, "config", "commands.registry"), string(manifest), 0600)
 	runtimeRoot := filepath.Join(root, "runtime")
 	release := "1.2.3-aaaaaaaaaaaa"
 	destination := filepath.Join(runtimeRoot, "releases", release)

@@ -17,6 +17,9 @@ func (runtime *Runtime) consumerStopHandler(consumer, zone string) (string, erro
 	if _, err := runtime.ConsumerPath(consumer, zone); err != nil {
 		return "", err
 	}
+	if owner := runtime.retiredOwners[consumer]; owner != "" {
+		return "", fmt.Errorf("credential consumer %q belonged to the removed %s profile, so Subyard cannot stop what still uses the credential; add the value again with --consumer none, then delete or revoke this credential", consumer, owner)
+	}
 	for _, declaration := range runtime.consumers {
 		if declaration.ID == consumer && declaration.StopHandler != "" {
 			return runtime.consumerOwners[consumer].ExecutablePath(declaration.StopHandler)

@@ -45,30 +45,28 @@ announce_confirm "Subyard Phase 1 — create restricted Incus project" \
 
 # --- 1. create project (idempotent) ------------------------------------------
 echo "Project:"
-created_project=0
+operator_uid="$(id -u "${SUBYARD_USER:-$(id -un)}")"
+subyard_project_owner_config "$operator_uid"
 if incus project show "$INCUS_PROJECT" >/dev/null 2>&1; then
   ok "project '$INCUS_PROJECT' exists"
 else
-  env INCUS_PROJECT=default incus project create "$INCUS_PROJECT" </dev/null >/dev/null
-  created_project=1
+  # The ownership comes with the project: init refuses a project without it as not its own.
+  owner_flags=()
+  for entry in "${SUBYARD_PROJECT_OWNER_CONFIG[@]}"; do owner_flags+=(-c "$entry"); done
+  env INCUS_PROJECT=default incus project create "$INCUS_PROJECT" "${owner_flags[@]}" </dev/null >/dev/null
   ok "created project '$INCUS_PROJECT'"
 fi
 
 # Persist the exact installation boundary while the project may still be
 # partial. Full teardown must not infer these roots from a project's name.
-operator_uid="$(id -u "${SUBYARD_USER:-$(id -un)}")"
 existing_installation="$(incus project get "$INCUS_PROJECT" user.subyard.installation)"
-if [ "$created_project" = 0 ] && [ -z "$existing_installation" ]; then
-  die "existing project has no proven installation ownership; preserve its workloads and run yard init again to assess its registration"
-fi
-if [ -n "$existing_installation" ]; then
-  { [ "$existing_installation" = 1 ] || [ "$existing_installation" = adopted-v1 ]; } \
-    && [ "$(incus project get "$INCUS_PROJECT" user.subyard.operator_uid)" = "$operator_uid" ] \
-    && [ "$(incus project get "$INCUS_PROJECT" user.subyard.data_home)" = "$SUBYARD_HOME" ] \
-    && [ "$(incus project get "$INCUS_PROJECT" user.subyard.config_home)" = "$SUBYARD_CONFIG_HOME" ] \
-    || die "project belongs to another or unknown installation"
-fi
-subyard_project_owner_config "$operator_uid"
+[ -n "$existing_installation" ] \
+  || die "existing project has no proven installation ownership; preserve its workloads and run yard init again to assess its registration"
+{ [ "$existing_installation" = 1 ] || [ "$existing_installation" = adopted-v1 ]; } \
+  && [ "$(incus project get "$INCUS_PROJECT" user.subyard.operator_uid)" = "$operator_uid" ] \
+  && [ "$(incus project get "$INCUS_PROJECT" user.subyard.data_home)" = "$SUBYARD_HOME" ] \
+  && [ "$(incus project get "$INCUS_PROJECT" user.subyard.config_home)" = "$SUBYARD_CONFIG_HOME" ] \
+  || die "project belongs to another or unknown installation"
 if [ "$existing_installation" = adopted-v1 ]; then
   [ -n "$(incus project get "$INCUS_PROJECT" user.subyard.adopted_uuid)" ] \
     || die "project has incomplete adopted ownership"

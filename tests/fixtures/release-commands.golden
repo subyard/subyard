@@ -32,7 +32,6 @@
 {"command": ["bash", "config/profiles/herdr/tests/e2e/acceptance.sh", "--preflight"], "id": "profile-preflight:herdr"}
 {"command": ["bash", "config/profiles/herdr/tests/e2e/acceptance.sh", "--lane", "lifecycle"], "id": "profile:herdr/lifecycle"}
 {"command": ["bash", "config/profiles/hermes/tests/e2e/acceptance.sh"], "id": "profile:hermes"}
-{"command": ["bash", "config/profiles/openclaw/tests/e2e/acceptance.sh"], "id": "profile:openclaw"}
 {"command": ["bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "bootstrap"], "id": "profile:orca/bootstrap"}
 {"command": ["bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "existing-yard"], "id": "profile:orca/existing-yard"}
 {"command": ["bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "resource"], "id": "profile:orca/resource"}
@@ -79,7 +78,6 @@
 {"id": "profile:github", "job": "check"}
 {"id": "profile:herdr/lifecycle", "job": "check"}
 {"id": "profile:hermes", "job": "check"}
-{"id": "profile:openclaw", "job": "check"}
 {"id": "profile:orca/bootstrap", "job": "check"}
 {"id": "profile:orca/codex-permissions", "job": "check"}
 {"id": "profile:orca/existing-yard", "job": "check"}

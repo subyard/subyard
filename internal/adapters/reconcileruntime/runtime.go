@@ -683,6 +683,10 @@ func (runtime Runtime) instanceConverged(ctx context.Context, diagnostics *[]str
 			return false, nil
 		}
 	}
+	// An init interrupted before the end of the first boot: this stage finishes it.
+	if application.InstanceNeverInitialized(state.Instance) && state.Instance.Config["user.subyard.disk_tmp"] != "v1" {
+		return false, nil
+	}
 	if want := runtime.environmentValue("VM_CPU_WEIGHT"); want != "" && state.Instance.LocalConfig["user.subyard.vm_cpu_weight"] != want {
 		return false, nil
 	}
@@ -1234,7 +1238,13 @@ func (runtime Runtime) Teardown(ctx context.Context) error {
 	if err != nil || len(producerPayload) > 64<<10 {
 		return errors.New("reset producer inventory exceeds physical guard limit")
 	}
-	err = runtime.withNetworkStart(ctx, func() error {
+	guarded := runtime.withNetworkStart
+	if bound && !slices.ContainsFunc(current, func(resource ports.TeardownResource) bool { return resource.Kind == "instance" }) {
+		// An interrupted teardown already deleted the instance. The policy refuses a bound yard
+		// without its project or its approved ingress, and nothing is left here that could start.
+		guarded = func(_ context.Context, finish func() error) error { return finish() }
+	}
+	err = guarded(ctx, func() error {
 		return runtime.runScriptEnvironment(ctx, runtime.Stdout,
 			map[string]string{
 				"SUBYARD_TEARDOWN_KEEP_DATA":   "0",
@@ -1268,7 +1278,7 @@ func (runtime Runtime) Teardown(ctx context.Context) error {
 			return fmt.Errorf("%w: unapproved resource remains after reset teardown", domain.ErrPlanStale)
 		}
 		original := runtime.TeardownResources[index]
-		if resource.Binding != original.Binding && !(resource.Kind == "host-profile" && slices.Contains(original.Bindings, resource.Binding)) {
+		if !original.Accepts(resource) {
 			return fmt.Errorf("%w: retained reset resource changed outside approved removal", domain.ErrPlanStale)
 		}
 		if (resource.Kind == "network" || resource.Kind == "pool" || resource.Kind == "host-profile") && sharedRetained {

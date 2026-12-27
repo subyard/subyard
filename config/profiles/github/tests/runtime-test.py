@@ -28,17 +28,15 @@ identity_spec.loader.exec_module(identity)
 
 
 class IdentityRecoveryTest(unittest.TestCase):
-    def test_guest_reboot_requiesces_only_exact_previously_active_broker(self):
-        for state, substate, rebooted, foreign, accepted in (
-                ('failed', 'failed', True, '', True),
-                ('activating', 'auto-restart', True, '', True),
-                ('activating', 'auto-restart-queued', True, '', True),
-                ('failed', 'failed', False, '', False),
-                ('activating', 'auto-restart', False, '', False),
-                ('activating', 'start', True, '', False),
-                ('failed', 'failed', True, 'unit', False),
-                ('failed', 'failed', True, 'intent', False)):
-            with self.subTest(state=state, substate=substate, rebooted=rebooted, foreign=foreign), tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+    def test_rename_restores_the_active_state_and_refuses_a_changed_installation(self):
+        for planned, state, foreign, accepted in (
+                ('active', 'failed', '', True),
+                ('active', 'activating', '', True),
+                ('active', 'deactivating', '', True),
+                ('inactive', 'active', '', True),
+                ('active', 'failed', 'unit', False),
+                ('active', 'inactive', 'intent', False)):
+            with self.subTest(planned=planned, state=state, foreign=foreign), tempfile.TemporaryDirectory(dir='/tmp') as temporary:
                 root = Path(temporary)
                 state_dir = root/'data/github-broker'; state_dir.mkdir(parents=True)
                 path = state_dir/'sample.json'; engine = state_dir/'sample-engine'
@@ -48,18 +46,18 @@ class IdentityRecoveryTest(unittest.TestCase):
                                          developer='old', identity_file='retained-id', known_hosts_file='retained-hosts')).encode()
                 for artifact, content, mode in ((path,before,0o600),(engine,b'owned-engine',0o700),(unit,b'owned-unit',0o644)):
                     artifact.write_bytes(content); artifact.chmod(mode)
-                expected = dict(ActiveState='active', UnitFileState='enabled', FragmentPath=str(unit))
+                expected = dict(ActiveState=planned, UnitFileState='enabled', FragmentPath=str(unit))
                 recipe = dict(original={'user':'old'},target={'user':'new'},broker=dict(installed=True,
                     before=identity.digest(before),after=identity.digest(identity.projected(before,'new')),
                     unit=identity.digest(unit.read_bytes()),engine=identity.digest(engine.read_bytes()),manager=expected))
-                response = dict(recipe=recipe,phase='prepared',rebooted=rebooted)
+                response = dict(recipe=recipe,phase='prepared')
                 fields = dict(expected,ActiveState=state)
                 if foreign == 'unit': unit.write_bytes(b'foreign-unit')
                 if foreign == 'intent': fields['UnitFileState']='disabled'
                 calls=[]
                 def manager(name,*args):
                     if args[0]=='show':
-                        return ''.join(key+'='+value+'\n' for key,value in dict(fields,SubState=substate).items() if key in args[1])
+                        return ''.join(key+'='+value+'\n' for key,value in fields.items() if key in args[1])
                     calls.append(args[0]); fields['ActiveState']='inactive' if args[0]=='stop' else 'active'
                     return ''
                 environment=dict(SUBYARD_HOME=str(root/'data'),SUBYARD_OPERATOR_HOME=str(root/'home'),SUBYARD_YARD='sample',DEV_USER='old')

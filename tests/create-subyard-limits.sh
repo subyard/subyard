@@ -88,7 +88,7 @@ case "${1:-} ${2:-} ${3:-}" in
       user.subyard.managed) printf 'true\n' ;;
       user.subyard.initialized) printf 'false\n' ;;
       user.subyard.ever_initialized) printf '%s\n' "${MOCK_EVER_INITIALIZED-true}" ;;
-      volatile.last_state.power) printf '\n' ;;
+      user.subyard.disk_tmp) cat "$MOCK_STATE_DIR/disk-tmp" ;;
       volatile.uuid) printf '11111111-1111-1111-1111-111111111111\n' ;;
       raw.qemu.conf) cat "$MOCK_STATE_DIR/raw.qemu.conf" ;;
       raw.qemu*) ;;
@@ -105,6 +105,7 @@ case "${1:-} ${2:-} ${3:-}" in
         # Incus refuses raw.qemu.conf changes while a VM runs.
         [ "$(cat "$MOCK_STATE_DIR/power")" = STOPPED ] || exit 91
         printf '%s\n' "$5" > "$MOCK_STATE_DIR/raw.qemu.conf" ;;
+      user.subyard.disk_tmp) printf '%s\n' "$5" > "$MOCK_STATE_DIR/disk-tmp" ;;
       *) exit 90 ;;
     esac ;;
   'config unset yard') ;;
@@ -134,7 +135,11 @@ case "${1:-} ${2:-} ${3:-}" in
       *'/virtio_balloon/'*) printf '000001\n' ;;
       *'systemd-tmpfiles --create'*) cat >/dev/null; exit "$MOCK_REPORTING_EXIT" ;;
       *'rule-missing-or-unsafe'*) printf 'ready\n' ;;
-      *'sh -s -- apply' | *'sh -s -- check') cat >/dev/null ;;
+      *'sh -s -- check')
+        cat >/dev/null
+        # A first boot has a memory-backed /tmp until the yard restarts.
+        [ ! -e "$MOCK_STATE_DIR/memory-tmp" ] || grep -q '^stop ' "$MOCK_INCUS_LOG" || exit 10 ;;
+      *'sh -s -- apply' | *'sh -s -- wait-boot') cat >/dev/null ;;
       */usr/share/zoneinfo/*) ;;
       *'ip -4 -o address show'*) printf '2: eth0    inet 10.80.0.10/24 brd 10.80.0.255 scope global eth0\n' ;;
       *) exit 90 ;;
@@ -178,6 +183,7 @@ reset_state() {
   printf '%s\n' "$3" > "$MOCK_STATE_DIR/limits.memory"
   printf '0\n' > "$MOCK_STATE_DIR/agent-attempts"
   : > "$MOCK_STATE_DIR/ipv4-pin"
+  : > "$MOCK_STATE_DIR/disk-tmp"
   # A converged VM already carries the owner device policy.
   if [ "${VM_FREE_PAGE_REPORTING:-0}" = 1 ]; then
     printf '[device "qemu_gpu"]\n[device "qemu_balloon"]\nfree-page-reporting = "on"\n'
@@ -223,12 +229,22 @@ for YARD_KIND in container vm; do
     ! grep -q '^stop ' "$MOCK_INCUS_LOG" || fail 'container stopped to remove a route mount'
   fi
 
-  # Only an instance whose init never finished gets the first boot of a new yard. A copied yard
-  # has no recorded power state either.
+  # Only an instance whose init never finished gets the first boot of a new yard, also when that
+  # init was interrupted after it had started the yard. A finished first boot is not repeated.
   ! grep -Fq 'sh -s -- apply' "$MOCK_INCUS_LOG" || fail "$YARD_KIND treated a finished yard as a new one"
   : > "$MOCK_INCUS_LOG"
   MOCK_EVER_INITIALIZED='' run_create
   grep -Fq 'sh -s -- apply' "$MOCK_INCUS_LOG" || fail "$YARD_KIND left the first boot of a new yard unfinished"
+  [ "$(cat "$MOCK_STATE_DIR/disk-tmp")" = v1 ] || fail "$YARD_KIND did not record the finished first boot"
+  : > "$MOCK_INCUS_LOG"
+  MOCK_EVER_INITIALIZED='' run_create
+  ! grep -Eq '^(start|stop) |sh -s -- apply' "$MOCK_INCUS_LOG" || fail "$YARD_KIND repeated a finished first boot"
+  : > "$MOCK_STATE_DIR/disk-tmp"
+  : > "$MOCK_STATE_DIR/memory-tmp"
+  : > "$MOCK_INCUS_LOG"
+  MOCK_EVER_INITIALIZED='' run_create
+  rm "$MOCK_STATE_DIR/memory-tmp"
+  [ "$(grep -c '^stop ' "$MOCK_INCUS_LOG")" = 1 ] || fail "$YARD_KIND kept the memory-backed /tmp of an interrupted first boot"
 
   # Core attaches /dev/kvm only for nested VMs: a running container yard detaches an earlier
   # release's kvm device live and re-attaches the declared profile device with its own settings.

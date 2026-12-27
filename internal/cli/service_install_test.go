@@ -143,14 +143,6 @@ func TestInfrastructureServicePreparationRetainsResolvedPool(t *testing.T) {
 		for _, scope := range []string{"sole-main", "ambiguous", "explicit-main", "unregistered"} {
 			t.Run(action+"/"+transport+"/"+scope, func(t *testing.T) {
 				fixture := newFixture(t, withWorkingDir(""))
-				root := fixture.Root
-				manifest := filepath.Join(root, "config/commands.registry")
-				content, err := os.ReadFile(manifest)
-				if err != nil {
-					t.Fatal(err)
-				}
-				content = append(content, []byte("\nservice||@service||forward|mutate|dynamic|public|lifecycle|simple|service <command> ID|manage synthetic service|--owner --pool --yard --yes --help|register install start stop update remove\n")...)
-				fixture.Write(manifest, string(content), 0o644)
 				incus := lifecycleIncus()
 				platform := newInitPlatformFixture()
 				var output, diagnostics bytes.Buffer

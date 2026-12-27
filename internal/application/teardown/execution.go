@@ -93,15 +93,6 @@ func (service *Service) PrepareReset(ctx context.Context, loaded config.Loaded) 
 	if err := service.Observe(ctx, loaded, execution); err != nil {
 		return nil, err
 	}
-	// Read before the reset, as the reset reads it: the yard's ID record the
-	// policy keys on need not survive it.
-	if network := service.Network([]domain.Context{loaded.Context}); network != nil {
-		bound, err := network.BindsYard(ctx, loaded.Context.YardName)
-		if err != nil {
-			return nil, err
-		}
-		execution.Bound = bound
-	}
 	return &ResetBaseline{Loaded: loaded, Execution: execution}, nil
 }
 
@@ -128,8 +119,18 @@ func (baseline *ResetBaseline) Approval() ports.ResetApproval {
 	return ports.ResetApproval{Resources: baseline.Resources(), Artifacts: baseline.Artifacts(), Services: baseline.Execution.Snapshot().Services}
 }
 
-func (baseline *ResetBaseline) Check(ctx context.Context, service *Service) error {
-	return service.Observe(ctx, baseline.Loaded, baseline.Execution)
+// Check reads the network policy anew: a reset keeps the yard's part of it, so a change
+// since the approval, such as yard network reconcile between two attempts, is no refusal.
+func (baseline *ResetBaseline) Check(ctx context.Context, service *Service) (err error) {
+	loaded := baseline.Loaded
+	// Read before the reset, as the reset reads it: the yard's ID record the
+	// policy keys on need not survive it.
+	if network := service.Network([]domain.Context{loaded.Context}); network != nil {
+		if baseline.Execution.Bound, err = network.BindsYard(ctx, loaded.Context.YardName); err != nil {
+			return err
+		}
+	}
+	return service.observeYard(ctx, loaded, baseline.Execution, false)
 }
 
 func (baseline *ResetBaseline) Verify(ctx context.Context, service *Service) error {

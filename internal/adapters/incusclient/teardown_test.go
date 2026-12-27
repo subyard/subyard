@@ -113,6 +113,14 @@ func TestTeardownResourceContainment(t *testing.T) {
 	if err := ports.CheckTeardownResources(approved, current); err == nil {
 		t.Fatal("new volume approved for physical deletion")
 	}
+	profile := ports.TeardownResource{Kind: "host-profile", Name: "default", Binding: "original", Bindings: []string{"without eth0"}}
+	for binding, want := range map[string]bool{"original": true, "without eth0": true, "foreign": false} {
+		current := profile
+		current.Binding = binding
+		if err := ports.CheckTeardownResources([]ports.TeardownResource{profile}, []ports.TeardownResource{current}); (err == nil) != want {
+			t.Fatalf("host profile %q: %v", binding, err)
+		}
+	}
 }
 
 // A restart binding survives exactly what Incus rewrites when an instance stops

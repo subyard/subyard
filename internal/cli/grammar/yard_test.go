@@ -1,8 +1,6 @@
 package grammar
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,24 +8,10 @@ import (
 	"github.com/Subyard/Subyard/internal/command"
 )
 
-func shippedManifest(t *testing.T) command.Manifest {
-	t.Helper()
-	file, err := os.Open(filepath.Join("..", "..", "..", "config", "commands.registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	manifest, err := command.Parse(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return manifest
-}
-
 // The yard selector after a command equals the leading form, and an argument
 // of an inner program, a value or a command's own option is never taken for it.
 func TestYardAfterCommand(t *testing.T) {
-	manifest := shippedManifest(t)
+	manifest := command.Shipped()
 	for _, test := range []struct{ line, yard, rest string }{
 		{"status -Y work", "work", "status"},
 		{"status --yard work --all", "work", "status --all"},
@@ -41,6 +25,9 @@ func TestYardAfterCommand(t *testing.T) {
 		{"config -Y work show SSH_PORT", "work", "config show SSH_PORT"},
 		{"config show SSH_PORT -Y work", "work", "config show SSH_PORT"},
 		{"update --channel stable -Y work", "work", "update --channel stable"},
+		// Options that help and completion do not offer.
+		{"remove app --purge -Y work", "work", "remove app --purge"},
+		{"keys resolve id --choose -Y", "default", "keys resolve id --choose -Y"},
 		// Inner programs.
 		{"shell app -Y work -- tool -Y inner --yard x", "work", "shell app -- tool -Y inner --yard x"},
 		{"shell -- tool -Y inner", "default", "shell -- tool -Y inner"},
@@ -98,7 +85,7 @@ func TestYardAfterCommand(t *testing.T) {
 // The commands without the trailing selector follow from their definitions.
 func TestYardAfterCommandExceptions(t *testing.T) {
 	var without []string
-	for _, definition := range shippedManifest(t).Commands() {
+	for _, definition := range command.Shipped().Commands() {
 		if definition.Visibility == command.VisibilityPublic && !YardAfterCommand(definition) {
 			without = append(without, definition.Name)
 		}

@@ -103,8 +103,8 @@ class Runtime:
             fields = self.manager_details(unit)
             if not self.loaded_owned(unit, fields) and not (phase == 'rebind' and wanted.loaded_owned(unit, fields)):
                 raise ValueError('identity owner manager changed')
-            active, enabled = self.manager(unit)
-            if enabled != plan['manager'][unit][1] or not (active in (plan['manager'][unit][0], 'inactive') or (getattr(self,'identity_rebooted',False) and (active=='failed' or enabled=='enabled' and active=='active'))):
+            # The rename stops these units and a reboot can fail them: the active state is restored, never compared.
+            if self.manager(unit)[1] != plan['manager'][unit][1]:
                 raise ValueError('identity owner intent changed')
         return wanted
 
@@ -530,7 +530,6 @@ def main():
             runtime = Runtime(Path(__file__).resolve().parent, record['user'], selected == '1', stopped == '1', account=account, group=record['group'])
             if identity_recipe['source'] != binding:
                 raise ValueError('identity owner source changed')
-            runtime.identity_rebooted = authority.rebooted(journal)
             identity_phase = 'rebind' if journal['phase'] in ('account-ready', 'rebind', 'complete') else 'quiesce'
             if mode == 'identity-apply' and journal['phase'] in ('complete',):
                 raise ValueError('identity owner phase is not applicable')

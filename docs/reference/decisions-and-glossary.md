@@ -20,8 +20,7 @@ acceptance. Superseded alternatives and execution reports belong in Git history.
 Subyard provides reusable development isolation, protecting personal data and the host from
 mistakes by autonomous coding tools. It is not inherently a production application platform.
 Coding tools and environment profiles are independent: Codex, Claude, OpenCode, and pi are
-tools; Android and OpenClaw describe codebases and environment requirements. OpenClaw
-development does not imply running a live OpenClaw service or calling providers in tests.
+tools; Android describes a codebase and its environment requirements.
 
 The trust boundary is the host. Agents are trusted peers of one operator and may intentionally
 use that operator's subscription. Subyard does not promise to hide supplied credentials from all
@@ -386,8 +385,8 @@ These are references, not dependencies.
 
 ## Operation plans and confirmation
 
-`config/commands.registry` is the single public metadata source for aliases/visibility/remote
-policy/effects/help/completion/options/verbs. One Go handler-family resolver and
+`internal/command/table.go` is the single metadata source for aliases/visibility/remote
+policy/effects/help/completion/options/verbs; `config/commands.registry` is generated from it. One Go handler-family resolver and
 prepared-command pipeline owns canonical args/context/typed state/plan/execute/cleanup. CLI and
 RPC share prepare/execute; direct boundary owns preview/prompt/audit, RPC bounded single-use
 storage and wire errors. New public mutating commands enter this pipeline or have an explicit
@@ -406,6 +405,11 @@ operator's terminal or into a local RPC client's `sudo` askpass program, and Sub
 the client of `yard rpc --root-password` sends it, for one confirmed operation. Empty Enter accepts yes
 only on interactive TTY; EOF/non-TTY without explicit consent rejects. Root reexec follows
 consent and never repeats it; profile handlers do not add child prompts.
+A repeated command finishes an interrupted one. Consent binds identity, scope and desired state. A fact
+the operation itself changes compares as the value the plan saw or the value it wants
+(`domain.CheckOperationSteps`, or an observed or desired fingerprint); a fact that Incus, systemd or the
+kernel changes, such as a unit's active state, is not compared. A recovery record never stores the earlier
+value of a fact its own operation writes, except to restore it. Data that a command deletes stays bound exactly.
 An update lists each pending disk-/tmp restart before this confirmation, including session,
 process and connection loss, `/tmp` reset and persistent-data retention. `--yes` prints the
 same list and answers the one prompt; stopped yards are not booted by update. That consent is
@@ -908,14 +912,6 @@ Gateway lock (one config process), active-runner (one shared-state writer), and 
 cannot fence stale runtime, so the owning lifecycle must stop the holder before next grant.
 Subscription model auth needs manual private writable single-writer storage, not a read-only
 OAuth copy. Native credential distribution does not hide tokens from receiving workers.
-
-For integrations using the upstream self-hostable Convex QA broker, the native harness's
-pool/lease API remains application-owned. Workers share a broker origin independent of checkout
-copies; driver and SUT/group resources differ. Acquire distributes full payload, so moving the
-database does not make a token hider. L1 root can access yard-owned runtime data, while L2
-without yard socket has only its client API. Protected durable static inputs and their
-materialized consumers are distinct. Broker availability and application-specific live behavior
-remain owning-profile/external acceptance, not core guarantees.
 
 <a id="profile-boundaries"></a>
 

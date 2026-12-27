@@ -15,7 +15,6 @@ ALLOW = {
     # Printed for the operator: how to fetch that installer.
     "internal/adapters/releaseruntime/source_policy.go": ["curl -fsSL --proto '=https' --tlsv1.2 https://github.com/Subyard/"],
 }
-SKIP = ("config/profiles/openclaw/",)  # Leaves the product in its own change.
 PRODUCT = ("bin/", "cmd/", "config/", "internal/", "scripts/", "dev/bootstrap-runtime.sh")
 TEST = re.compile(r"(^|/)(tests?|testdata|testkit)/|_test\.go$")
 # A command with an argument, or an argument list of Python or Go with an option, a URL or a variable;
@@ -27,7 +26,7 @@ for name in filter(None, subprocess.check_output(
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", *PRODUCT],
         text=True).split("\0")):
     path = Path(name)
-    if name == HELPER or name.startswith(SKIP) or TEST.search(name) or path.is_symlink() or not path.is_file():
+    if name == HELPER or TEST.search(name) or path.is_symlink() or not path.is_file():
         continue
     if path.suffix not in {"", ".sh", ".bash", ".py", ".go"}:
         continue

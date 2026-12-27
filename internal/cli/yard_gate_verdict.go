@@ -91,7 +91,7 @@ func (prepared *preparedCommand) gateSubject() releasegate.Subject {
 	if prepared.gateDeclared != nil {
 		return *prepared.gateDeclared
 	}
-	if subject, ok := releasegate.FamilySubject(prepared.Definition.Family); ok && prepared.Definition.Family.Traits().Prepared {
+	if subject, ok := releasegate.FamilySubject(prepared.Definition.Family); ok && prepared.Definition.Family.Traits().Prepared() {
 		return subject
 	}
 	return releasegate.Subject{}

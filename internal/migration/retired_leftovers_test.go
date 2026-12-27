@@ -89,6 +89,34 @@ func TestRetiredLeftoversRemoveTheRouteOnStoppedYards(t *testing.T) {
 	}
 }
 
+// A yard that still selects a removed profile gets the notice from the selection
+// alone, in an update and in every later inspection of the active release, and the shipped text fits one transition warning
+// for the longest yard name.
+func TestUpdateNamesASelectedRemovedProfile(t *testing.T) {
+	catalog, err := config.LoadCatalog("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, yard := range []string{"default", strings.Repeat("y", 63)} {
+		incus := &testkit.Incus{}
+		owner := &RetiredLeftovers{RepositoryRoot: "../..", LoadTargets: func(context.Context) ([]RegisteredYardTarget, error) {
+			return []RegisteredYardTarget{{Loaded: config.Loaded{Catalog: catalog, Context: domain.Context{YardName: yard}, EnvironmentProfiles: config.EnvironmentProfileSelection{Requested: []string{"android", "openclaw", "openlit"}}},
+				Runtime: reconcileruntime.Runtime{Incus: incus, Executor: incus}}}, nil
+		}}
+		want := "yard " + yard + ": the openclaw profile no longer exists; run yard -Y " + yard + " profile disable openclaw. Its containers restart with the yard."
+		for _, releases := range []releasetransition.ReleasePair{update, {From: update.Target, Target: update.Target}} {
+			owner.captured = false
+			observed, err := owner.Observe(context.Background(), releases, releasetransition.ReleaseLinks{})
+			if err != nil || !observed.Converged || len(observed.Warnings) != 1 || !strings.HasPrefix(observed.Warnings[0], want) || len(incus.RetiredGuestCalls) != 0 {
+				t.Fatalf("%s: %+v %v", yard, observed, err)
+			}
+			if length := len(observed.Warnings[0]); length > 512 {
+				t.Fatalf("the notice has %d characters: %s", length, observed.Warnings[0])
+			}
+		}
+	}
+}
+
 func TestRetiredLeftoversCleanEachRunningGuestOnce(t *testing.T) {
 	incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"fixture/yard": openLITInstance("Running", map[string]string{}, map[string]map[string]string{})}}
 	incus.RetiredGuestSteps = []testkit.IncusExecStep{pendingGuest("containers", "agent-settings", "unknown")}

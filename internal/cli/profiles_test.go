@@ -146,12 +146,6 @@ func newScopedProfileFixture(t *testing.T, selection string) (*cliFixture, *CLI,
 	t.Helper()
 	cliFixture := newFixture(t)
 	root, environment := cliFixture.Root, cliFixture.Environment
-	manifest := filepath.Join(root, "config", "commands.registry")
-	data, err := os.ReadFile(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeCLIFile(t, manifest, string(data)+"profile||@profile||deny|mutate|dynamic|public|lifecycle|profile|profile <command> <id>|profiles|--json --yes --help|enable disable setup status\n", 0600)
 	writeProfileTestFile(t, filepath.Join(root, "config", "profiles", "fixture", "profile.json"), []byte(`{"schema_version":1,"default_yards":["default"],"owner_service":"owner.sh","advisories":{"storage-capacity":"inside the yard run cleanup --older-than 60d"},"managed_paths":[{"root":"data","path":"profile-fixture/{yard}"}]}`), 0600)
 	writeProfileTestFile(t, filepath.Join(root, "config", "profiles", "fixture", "owner.sh"), []byte("#!/bin/sh\nexit 0\n"), 0700)
 	path := filepath.Join(root, "state", "yards", "default", "config.env")

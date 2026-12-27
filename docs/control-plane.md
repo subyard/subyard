@@ -201,7 +201,9 @@ for consumer APIs, adapter responsibilities and regression coverage.
 
 ### Commands
 
-`config/commands.registry` is pipe-delimited:
+`internal/command/table.go` declares every core command once: the engine dispatches, prints help and
+completes from it. `make cli-docs` writes the shipped `config/commands.registry` from it, and
+`make cli-docs-check` fails when that file is stale. The registry is pipe-delimited:
 
 ```text
 name|aliases|handler|arg0|remote|effect|confirmation|visibility|section|completion|display|summary|options|verbs
@@ -214,11 +216,13 @@ name|aliases|handler|arg0|remote|effect|confirmation|visibility|section|completi
   `prompt-default-no`. Launch/session actions such as `code`, `shell`, and `start` do not prompt.
   `--yes` supplies confirmation consent; it does not bypass preconditions, stale checks, or guards.
 
-- `handler` is a script under `scripts/`, or a reserved dispatcher adapter such as `@help`/`@rpc`.
+- `handler` names the native handler family, such as `@help` or `@rpc`.
 - `completion` names a provider consumed by both Bash and Zsh completion; `options` and `verbs`
   carry their shared token lists.
-- Public dispatch, aliases, `yard --list`, top-level help, and completion metadata all use this
-  registry. `yard --command-manifest` exposes the validated machine-readable rows.
+- The table also marks the verbs that only read (`Readers`) and the options that take a value
+  (`Values`). `yard --command-manifest` prints the machine-readable rows.
+- Releases without the table read their own registry file. Update, rollback and removal check that the
+  file is present in a bundle and matches that bundle's own manifest, so it stays shipped.
 
 The prepared native Incus installer grants the approved operator `incus-admin` membership and
 a named access ACL on the current default root-owned socket. Trusted standalone adapters without
@@ -868,7 +872,8 @@ An update already interrupted on a released version finishes under its exact sea
 rules, including that version's separate restart confirmation where required.
 
 Each running yard applies the existing guest policy, restarts and verifies it before setting
-`user.subyard.disk_tmp=v1`. Host and guest safety checks run before stopping the yard.
+`user.subyard.disk_tmp=v1`. On a yard whose init never finished, the marker also means that its first
+boot is finished; without it a repeated `yard init` restarts the yard once more. Host and guest safety checks run before stopping the yard.
 That approval also covers interrupting connected sessions. The stop runs
 `lifecycle-guard.sh stop --interrupt-sessions`: it still pauses new SSH connections and profile
 owner services and probes for sessions, but warns about VS Code Remote-SSH, SSH shells, the SSH agent
@@ -1581,9 +1586,9 @@ applies both to `yard update --rollback` and explicit older version selection, b
 preparation or release mutation. Independent registry, configuration, VM and profile findings
 remain visible. These blocking boundaries do not make incompatible history readable. A blocking
 declaration is not bypassed by selecting an older version or running bootstrap.
-Keep the newer release active, or restore a complete pre-upgrade backup into a clean
-installation of the older release. Restoring only
-release binaries is insufficient; restore the corresponding settings, history and yard state.
+Keep the newer release active. Returning to such an old release means a clean installation of it:
+Subyard makes no backup of the whole installation, and old release binaries cannot read the newer
+settings, history and yard state.
 Newer targets and same-release repair are unaffected. The target's verified version decides:
 a release declares boundaries only below itself, so an unversioned active build applies them too,
 and only a target whose version cannot be read refuses for every blocking boundary.
@@ -3414,8 +3419,9 @@ Capture results outside the public repository and never include credentials or p
 
 ## Adding a command, stage, or resource
 
-- Command: add one validated registry row and a Go use case. Add Shell only for a physical leaf, then
-  extend a contract/integration test. Do not add another dispatch list.
+- Command: add one entry to `internal/command/table.go` and a Go use case, then run `make cli-docs` to
+  regenerate the registry and the CLI reference. Add Shell only for a physical leaf, then extend a
+  contract/integration test. Do not add another dispatch list.
 - Stage: add one Go descriptor and a typed probe/apply port; add no-op, drift, failed-verify, and
   resume coverage. Add shell only for an unavoidable physical operation.
 - Profile resource: keep mechanics below its profile, add a `.res` descriptor and executable

@@ -113,11 +113,6 @@ func TestHardCleanupFinishesAfterAFailedRemoval(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newFixture(t, withEnv("SRV_POOL=default", "SRV_VOLUME=yard-srv"))
-			registry, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "commands.registry"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			fixture.Write("config/commands.registry", string(registry))
 			fixture.Write("scripts/lib/yard-cleanup-hard.py", "# fixture\n")
 			fixture.Write("data/keep", "")
 			host := &removalHost{keepsService: test.keepsService, units: filepath.Dir(fixture.Write("units/boot.service", "unit\n")),

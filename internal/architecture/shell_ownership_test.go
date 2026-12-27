@@ -32,22 +32,8 @@ func TestProductionShellIsReachableAndLeafOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	manifestFile, err := os.Open(filepath.Join(root, "config", "commands.registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest, parseErr := command.Parse(manifestFile)
-	closeErr := manifestFile.Close()
-	if parseErr != nil {
-		t.Fatal(parseErr)
-	}
-	if closeErr != nil {
-		t.Fatal(closeErr)
-	}
-	definitions := manifest.Commands()
-	// Script handlers are outside the registry grammar: every command names a
-	// native family, and no replaced shell path of it returns.
-	for _, definition := range definitions {
+	// Every command names a native family, and no replaced shell path of it returns.
+	for _, definition := range command.Shipped().Commands() {
 		family := strings.TrimPrefix(definition.Family.String(), "@")
 		for _, candidate := range []string{
 			definition.Name + ".sh", "yard-" + definition.Name + ".sh",

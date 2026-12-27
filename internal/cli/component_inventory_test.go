@@ -23,9 +23,6 @@ func TestProfileListCLIIncludesImplicitEmptyAndForbiddenCatalogEntries(t *testin
 			cliFixture, handler, runner, incus := newOwnerQueryFixture(t)
 			root := handler.cli.options.RepositoryRoot
 			writeCLIFile(t, filepath.Join(root, "config/retired-components.json"), `{"schema_version":1,"components":[{"kind":"profile","id":"removed-profile"}]}`, 0644)
-			manifest := filepath.Join(root, "config/commands.registry")
-			data := mustReadConfigFixture(t, manifest)
-			writeCLIFile(t, manifest, string(data)+"profile||@profile||deny|mutate|dynamic|public|lifecycle|profile|profile <command> [id]|profiles|--json --yes --help|list enable disable setup status\n", 0o600)
 			home := handler.loaded.Context.Paths.ConfigHome
 			if selection != "absent" {
 				value := ""

@@ -13,10 +13,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/audit"
+	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/migration"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/shellquote"
@@ -54,6 +57,17 @@ func runUpdateFollowupOwnerProcess() {
 	var actors []releasetransition.V2ActivationReconciler
 	for _, name := range names {
 		actors = append(actors, &updateFollowupYard{home: request.ConfigHome, name: name})
+	}
+	if os.Getenv("UPDATE_FOLLOWUP_SCENARIO") == "removed-profile" {
+		checkout := os.Getenv("UPDATE_FOLLOWUP_CHECKOUT")
+		catalog, err := config.LoadCatalog(checkout)
+		if err != nil {
+			panic(err)
+		}
+		actors = append(actors, &migration.RetiredLeftovers{RepositoryRoot: checkout, LoadTargets: func(context.Context) ([]migration.RegisteredYardTarget, error) {
+			return []migration.RegisteredYardTarget{{Loaded: config.Loaded{Catalog: catalog, Context: domain.Context{YardName: "default"},
+				EnvironmentProfiles: config.EnvironmentProfileSelection{Requested: []string{"openclaw"}}}, Runtime: reconcileruntime.Runtime{Incus: &testkit.Incus{}}}}, nil
+		}})
 	}
 	response, err := executeReleaseTransitionRequest(context.Background(), os.Getenv("UPDATE_FOLLOWUP_REPOSITORY"), request,
 		func(_ releasetransition.PlanToken, grant releasetransition.Authorization) bool { return grant != "" },
@@ -236,6 +250,24 @@ func TestUpdateCompletesFreshActivationRepairInOneCommand(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The operator of a yard that selects a removed profile reads the notice in the
+// result of the update. The starting release prints only the final check, a
+// fresh inspection of the release that is then already active.
+func TestUpdateResultNamesASelectedRemovedProfile(t *testing.T) {
+	cliFixture, root, environment, runtimeRoot := newUpdateFollowupFixture(t)
+	environment = append(environment, "UPDATE_FOLLOWUP_SCENARIO=removed-profile", "UPDATE_FOLLOWUP_CHECKOUT="+repositoryRoot(t))
+	var stdout, stderr bytes.Buffer
+	program := cliFixture.New(Options{RepositoryRoot: root, Environment: environment, WorkingDir: root, Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: &stderr,
+		Arguments: []string{"update", "--version", "1.2.3", "--runtime-root", runtimeRoot, "--yes"}})
+	if code := program.Run(context.Background()); code != 0 {
+		t.Fatalf("code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	_, result, found := strings.Cut(stdout.String(), "Status: ready")
+	if !found || strings.Count(result, "  Warning: yard default: the openclaw profile no longer exists; run yard -Y default profile disable openclaw. ") != 1 {
+		t.Fatalf("the update result does not name the removed profile:\n%s\n%s", stdout.String(), stderr.String())
 	}
 }
 

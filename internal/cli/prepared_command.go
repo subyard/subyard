@@ -35,7 +35,7 @@ import (
 )
 
 // coreCommandBehavior binds a family's Traits to its preparation and physical
-// leaves. User-facing metadata continues to come from the command manifest.
+// leaves. User-facing metadata comes from the command table.
 type coreCommandBehavior struct {
 	prepare        func(*preparedCommand, context.Context, *setup.Draft) error
 	shellActions   func(string) map[string]map[string]ports.AdapterAction
@@ -144,16 +144,6 @@ func familyShellActions(family command.Family) func(string) map[string]map[strin
 
 func unsupportedFamily(family command.Family) error {
 	return fmt.Errorf("unsupported core handler %q", family)
-}
-
-// validateFamilyBindings refuses a family whose Traits and preparation disagree.
-func validateFamilyBindings() error {
-	for _, family := range command.Families() {
-		if prepared := familyPreparation(family) != nil; prepared != family.Traits().Prepared {
-			return unsupportedFamily(family)
-		}
-	}
-	return nil
 }
 
 func lifecycleShellActions(root string) map[string]map[string]ports.AdapterAction {
@@ -438,6 +428,15 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 			return nil, &appoperation.PreparationError{Phase: "prepare", Err: err}
 		}
 		return prepared, nil
+	}
+	reader, _ := cli.statusPorts()
+	if waiter, ok := reader.(interface {
+		WaitInstanceIdle(context.Context, string, string, time.Duration, io.Writer) error
+	}); ok && prepared.Loaded.Context.AccessKind == domain.AccessLocal && slices.Contains([]command.Family{command.FamilyInit,
+		command.FamilyLifecycle, command.FamilyTeardown, command.FamilyCleanup, command.FamilyService}, prepared.Definition.Family) {
+		if err = waiter.WaitInstanceIdle(ctx, prepared.Loaded.Context.IncusProject, prepared.Loaded.Context.YardInstanceName, time.Minute, cli.options.Stderr); err != nil {
+			return nil, err
+		}
 	}
 	if err = behavior.prepare(prepared, ctx, request.Bootstrap); err != nil {
 		return nil, &appoperation.PreparationError{Phase: "prepare", Err: err}
@@ -724,7 +723,12 @@ func (prepared *preparedCommand) prepareInit(ctx context.Context, bootstrap *set
 		return nil
 	}
 	cli := prepared.CLI
-	prepared.readiness = func() { printIgnoredAssignments(cli.options.Stdout, "  ", "", prepared.Loaded) }
+	prepared.readiness = func() {
+		printIgnoredAssignments(cli.options.Stdout, "  ", "", prepared.Loaded)
+		for _, notice := range prepared.Loaded.RemovedProfileNotices() {
+			fmt.Fprintf(cli.options.Stdout, "  %s\n", notice)
+		}
+	}
 	if prepared.Loaded.Context.YardName == legacyTestYardName {
 		return errors.New(legacyTestYardWarning)
 	}

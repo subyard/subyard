@@ -39,6 +39,9 @@ case "${1:-} ${2:-}" in
       exit 91
     fi
     touch "$MOCK_PROJECT"
+    shift 3
+    while [ "${1:-}" = -c ]; do printf '%s\n' "$2"; shift 2; done > "$MOCK_PROJECT_OWNER"
+    [ "${MOCK_PROJECT_CREATE_STOPS:-0}" = 0 ] || exit 130
     ;;
   'project set')
     if [[ "${4:-}" = user.subyard.installation=* ]]; then
@@ -86,6 +89,11 @@ esac
 MOCK
 chmod +x "$TMP/bin/incus"
 
+# Interrupted right after Incus created the project: it must already be this installation's.
+if MOCK_PROJECT_CREATE_STOPS=1 "$ROOT/scripts/02-create-project.sh" --yes >/dev/null; then fail 'interrupted creation succeeded'; fi
+"$ROOT/scripts/02-create-project.sh" --yes >/dev/null || fail 'a repeat refused the project that an interrupted one created'
+rm "$MOCK_PROJECT" "$MOCK_PROJECT_OWNER" "$MOCK_INCUS_LOG"
+: > "$MOCK_PROFILE_DEVICES"
 "$ROOT/scripts/02-create-project.sh" --yes >/dev/null <<<'must-not-reach-incus'
 "$ROOT/scripts/02-create-project.sh" --yes >/dev/null
 

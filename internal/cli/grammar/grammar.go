@@ -98,13 +98,12 @@ func YardAfterCommand(definition command.Definition) bool {
 // arguments and selects its yard, as the leading form does. It reads only
 // arguments that certainly are the command's own: it stops at "--", at the verb
 // of a resource command, whose handler owns the rest, and at an option the
-// command's Spec does not declare, which may take a value. A selector behind
+// command table does not declare, which may take a value. A selector behind
 // that point stays an argument, for the command to refuse or pass on.
 func (globals *Globals) TakeYard(definition command.Definition) error {
 	if !YardAfterCommand(definition) {
 		return nil
 	}
-	spec, _ := command.SpecOf(definition.Name)
 	arguments := globals.Rest
 	end := len(arguments)
 	if separator := slices.Index(arguments, "--"); separator >= 0 {
@@ -117,10 +116,10 @@ scan:
 	for ; index < end; index++ {
 		argument := arguments[index]
 		option, value, inline := strings.Cut(argument, "=")
-		class, declared := spec.Options[option]
+		declared := slices.Contains(definition.Options, option) || slices.Contains(definition.Unlisted, option)
 		switch {
 		case argument == "-y" || argument == "--yes" || argument == "-h" || argument == "--help":
-		case declared && class == command.OptionValue && !inline && index+1 < end:
+		case slices.Contains(definition.Values, option) && !inline && index+1 < end:
 			kept = append(kept, argument)
 			index++
 		case declared:
@@ -214,7 +213,7 @@ type Request struct {
 	Attempt domain.Verb
 }
 
-// verbReads is the reader class the registry Spec declares for a family's verb.
+// verbReads is the reader class the command table declares for a family's verb.
 func verbReads(family command.Family, verb string) bool {
 	return command.VerbReads(strings.TrimPrefix(family.String(), "@"), verb)
 }
@@ -457,15 +456,8 @@ func ConfigReadOnly(arguments []string) bool {
 	if len(arguments) == 0 {
 		return true
 	}
-	switch arguments[0] {
-	case "fields", "show", "paths", "status":
-		return true
-	case "sync":
-		if len(arguments) > 1 {
-			return arguments[1] == "path" || arguments[1] == "help"
-		}
-	}
-	return false
+	return verbReads(command.FamilyConfig, arguments[0]) ||
+		arguments[0] == "sync" && len(arguments) > 1 && (arguments[1] == "path" || arguments[1] == "help")
 }
 
 // ConfigEarly is the config action dispatched before the gate and its

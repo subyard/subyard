@@ -82,11 +82,6 @@ func TestCleanupAssessmentRejectsMalformedAndTrailingResponsesBeforeApply(t *tes
 func TestCleanupSoftCommandUsesRegisteredDestructiveAction(t *testing.T) {
 	cliFixture := newFixture(t)
 	root, environment := cliFixture.Root, cliFixture.Environment
-	shipped, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "commands.registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	testkit.WriteFile(t, filepath.Join(root, "config", "commands.registry"), shipped, 0600)
 	if err := os.MkdirAll(filepath.Join(root, "scripts", "lib"), 0700); err != nil {
 		t.Fatal(err)
 	}

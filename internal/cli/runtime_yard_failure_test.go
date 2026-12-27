@@ -423,15 +423,6 @@ if [ "$1" = --version ]; then printf 'yard-engine 1.2.3\n'; exit; fi
 cat >/dev/null
 case "$request" in *) cat '%s' ;; esac
 `, inspect)))
-	registry := filepath.Join(root, "config", "commands.registry")
-	shipped := string(mustReadConfigFixture(t, filepath.Join(repositoryRoot(t), "config", "commands.registry")))
-	extra := ""
-	for _, line := range strings.Split(shipped, "\n") {
-		if strings.HasPrefix(line, "config|") || strings.HasPrefix(line, "profile|") {
-			extra += line + "\n"
-		}
-	}
-	testkit.WriteFile(t, registry, append(mustReadConfigFixture(t, registry), extra...), 0o600)
 	request, _ := repairRequest(t, scenario.fixture)
 	scenario.request.ArtifactDigest = request.ArtifactDigest
 	return inspect
@@ -768,14 +759,6 @@ func TestConfigurationCommandsOnUnpendingYardWhileAnotherIsPending(t *testing.T)
 	} {
 		t.Run(test.resource, func(t *testing.T) {
 			fixture := pendingInitGateFixtureFor(t, true, "named", test.resource, "")
-			registry := filepath.Join(fixture.cli.options.RepositoryRoot, "config", "commands.registry")
-			extra := ""
-			for _, line := range strings.Split(string(mustReadConfigFixture(t, filepath.Join(repositoryRoot(t), "config", "commands.registry"))), "\n") {
-				if strings.HasPrefix(line, "config|") || strings.HasPrefix(line, "profile|") {
-					extra += line + "\n"
-				}
-			}
-			testkit.WriteFile(t, registry, append(mustReadConfigFixture(t, registry), extra...), 0o600)
 			declareYardScopedRuntimes(t, &fixture)
 			for _, arguments := range [][]string{
 				{"-Y", "default", "init", "--yes"},

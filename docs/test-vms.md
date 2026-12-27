@@ -474,7 +474,7 @@ that actually coordinate two independent hosts, such as the full P0 matrix; it i
 requirement for Subyard development. `--vm 1` on the default `subyard-pair` only selects where
 the payload runs: the broker still allocates both guests unless `--vm-count 1` is supplied.
 That singleton reserves 4.5 GiB including VM overhead, rather than the pair's 9 GiB.
-OpenClaw, GitHub, Hermes, Orca and subyard-dev acceptance request one standard guest; Amnezia
+GitHub, Hermes, Orca and subyard-dev acceptance request one standard guest; Amnezia
 retains its owner/client pair. Android uses its larger guest except for the skills lane below. The generic Android VM base
 does not include the SDK; the fixture provisions it.
 The ordinary Android `--lane full` gate initializes and provisions a real yard, builds one
@@ -1342,8 +1342,7 @@ gets clean VMs, so `SUBYARD_E2E_ORCA_RESUME` cannot continue a previous lease. R
 evidence and remaining checks in the current task plan and rerun the independent segment.
 
 Live account/service checks follow the [external-check contract](reference/release-publication.md#external-checks).
-Required synthetic VM fixtures, including OpenClaw staging safety/lifecycle, establish their own
-boundaries; they do not prove real service behavior.
+Required synthetic VM fixtures establish their own boundaries; they do not prove real service behavior.
 
 For a narrow predecessor upgrade check, set `SUBYARD_E2E_ORCA_UPGRADE_FROM` to an exact published
 version and `SUBYARD_E2E_ORCA_UPGRADE_INSTALLER_SHA256` to that release's installer asset digest.
