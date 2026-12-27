@@ -128,7 +128,18 @@ func (cli *CLI) grammarStage(ctx context.Context) (*invocation, int, bool) {
 		cli.errorf("%v", err)
 		return nil, 2, true
 	}
-	inv := &invocation{ctx: ctx, yard: globals.Yard, explicit: globals.Explicit, yes: globals.Yes}
+	inv := &invocation{ctx: ctx, yes: globals.Yes}
+	if len(globals.Rest) != 0 {
+		inv.definition, inv.core = cli.manifest.Lookup(globals.Rest[0])
+		inv.resource, inv.profileResource = cli.resources.Lookup(globals.Rest[0])
+	}
+	if inv.core || inv.profileResource {
+		if err := globals.TakeYard(inv.definition); err != nil {
+			cli.errorf("%v", err)
+			return nil, 2, true
+		}
+	}
+	inv.yard, inv.explicit = globals.Yard, globals.Explicit
 	// Credential assignments may address a local yard by its stable ID.
 	if domain.YardIDShape(inv.yard) {
 		if configHome, homeErr := config.ResolveConfigHome(firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), cli.env); homeErr == nil {
@@ -154,8 +165,6 @@ func (cli *CLI) grammarStage(ctx context.Context) (*invocation, int, bool) {
 	if inv.yes {
 		inv.args = append([]string{"--yes"}, inv.args...)
 	}
-	inv.definition, inv.core = cli.manifest.Lookup(inv.name)
-	inv.resource, inv.profileResource = cli.resources.Lookup(inv.name)
 	if !inv.core && !inv.profileResource {
 		cli.errorf("unknown command %q\nTry %q.", inv.name, cli.options.Program+" --help")
 		return nil, 2, true

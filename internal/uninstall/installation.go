@@ -184,7 +184,7 @@ func (inspection *InstallationInspection) Publish(value Installation) error {
 	if err != nil {
 		return err
 	}
-	return config.CompareAndSwapLocalSettingsAt(inspection.root, ManifestName, config.BindPersistentSnapshot(inspection.Snapshot), body, nil, nil, nil)
+	return config.CompareAndSwapLocalSettingsAt(inspection.root, ManifestName, config.BindPersistentSnapshot(inspection.Snapshot), body)
 }
 
 // Installation records entrypoints outside the normal config/data roots.

@@ -36,6 +36,17 @@ def generate(manifest):
         for name in manifest[section]:
             lines.append(f'{ids[section][name]} {kind} = {json.dumps(name)}')
         lines.append(")")
+    refusals = {}
+    for entry in manifest["refusalCodes"].values():
+        refusals.setdefault(entry["source"], []).extend(entry["codes"])
+    lines += ["", "const ("]
+    lines += [f'HostRefusal{identifier(code, {})} = {json.dumps(code)}' for code in refusals["host"]]
+    lines += [")", "", "// DeclaredRefusalCode reports a refusal code that the vocabulary lists for source.",
+              "func DeclaredRefusalCode(source, code string) bool {", "switch source {"]
+    for source, codes in refusals.items():
+        lines += [f'case {json.dumps(source)}:', "switch code {",
+                  "case " + ", ".join(map(json.dumps, codes)) + ":", "return true", "}"]
+    lines += ["}", "return false", "}"]
     lines += ["", "// MethodCapabilities returns a fresh method-to-capability set.",
               "func MethodCapabilities() map[string]string {", "return map[string]string {"]
     for name, entry in manifest["methods"].items():

@@ -223,6 +223,61 @@ exec /usr/bin/timeout "$@"
             (status(42), metadata), (watch(42), None),
         ] + [(retries, None, 4)] * 3, status=2)
 
+    def test_red_runs_keeps_causes_and_counts_a_retry_with_its_original_run(self):
+        def run(run_id, title, conclusion="failure"):
+            return dict(id=run_id, run_attempt=1, created_at="2026-01-01T00:23:00Z", display_title=title,
+                        status="completed", conclusion=conclusion)
+
+        def job(job_id, name, conclusion="success", check="success"):
+            return dict(id=job_id, name=name, conclusion=conclusion,
+                        steps=[dict(name="Run the check", conclusion=check)])
+
+        def jobs_of(run_id, *rows):
+            return (["api", "--paginate", "--slurp", f"{runs}/{run_id}/jobs?filter=all&per_page=100"],
+                    [dict(jobs=list(rows))])
+
+        listing = (["api", "--method", "GET", "--paginate", "--slurp", "-f", "branch=master", "-f", "per_page=100",
+                    "-f", "created=>=2026-01-01", f"{actions}/workflows/periodic-e2e.yml/runs"],
+                   [dict(total_count=6, workflow_runs=[
+                       retry(41, 9, 3) | dict(status="completed", conclusion="failure"),
+                       run(42, "Periodic E2E (ubuntu-24.04)"),
+                       run(43, "Nested VM checks on Intel, attempt 1, for run 42 (ubuntu-24.04)"),
+                       run(44, "Nested VM checks on Intel, attempt 2, for run 42 (ubuntu-24.04)"),
+                       run(45, "Periodic E2E (debian-13)", "cancelled"),
+                       run(46, "Periodic E2E (debian-13)", "success")])])
+        log = ("2026-01-01T01:00:00.0Z check:one: pass in 5s\n"
+               "2026-01-01T01:00:09.0Z check:two: fail(1) in 9s\n")
+        header = "date\tcheck\timage\trun\tjob\tclass\treason\tfix\n"
+        url = f"https://github.com/{repo}/actions/runs"
+        kept = header + f"# by hand\n2026-01-01\tp0:a\tubuntu-24.04\t42\t{url}/42/job/1\tproduct\twhy\t#7\n"
+        ledger = self.root / "ledger.tsv"
+        ledger.write_text(kept)
+        args = [str(ledger), "--since", "2026-01-01", "--cache", str(self.root / "cache")]
+        result = self.check("red-runs.py", args, [
+            listing,
+            jobs_of(42, job(1, "p0:a", "failure", "failure"), job(2, "batch:system-container/1", "failure", "failure"),
+                    job(3, "nested", check="skipped")),
+            (["api", "--allow-escape-sequences", f"{actions}/jobs/2/logs"], log),
+            jobs_of(43, job(4, "nested #1", check="skipped"), job(5, "nested #2", "failure", "failure")),
+            jobs_of(44, job(6, "nested #1", "failure", "failure")),
+            jobs_of(46, job(7, "p0:a")),
+        ])
+        added = "".join(f"2026-01-01\t{check}\tubuntu-24.04\t42\t{url}/{job}\tunclassified\t-\t-\n"
+                        for check, job in (("nested", "43/job/5"), ("two", "42/job/2")))
+        self.assertEqual(ledger.read_text(), kept + added)
+        table = result.stdout.splitlines()
+        self.assertIn("p0:a\t2\t1\t1\t0\t0\t0\t0", table)
+        self.assertIn("nested\t1\t1\t0\t0\t0\t0\t1", table)
+        self.assertIn("one\t1\t0\t0\t0\t0\t0\t0", table)
+        self.assertIn("2 added, 2 unclassified", table)
+
+        again = self.check("red-runs.py", args, [listing])
+        self.assertIn("0 added, 2 unclassified", again.stdout)
+        self.assertEqual(ledger.read_text(), kept + added)
+
+        ledger.write_text(kept.replace("product", "prodct"))
+        self.assertIn("ledger.tsv:3: need 8", self.check("red-runs.py", args, [], status=1).stderr)
+
 
 unittest.main()
 PY

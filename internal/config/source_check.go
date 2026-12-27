@@ -1,7 +1,6 @@
 package config
 
 import (
-	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -48,15 +47,5 @@ func SourceNext(home, yard string, err error) string {
 	if retry := SourceAliasRepairRetry(home, yard, err); strings.Contains(retry, "config repair-alias") {
 		return retry
 	}
-	command := "run yard -Y " + yard + " config validate on the owner to see the full reason"
-	var names []string
-	for _, source := range sourceErrors(err) {
-		if name := recognizedSettingKey(Catalog{}, source.Key); name != "" && !slices.Contains(names, name) {
-			names = append(names, name)
-		}
-	}
-	if len(names) == 1 {
-		return "check the setting " + names[0] + "; " + command
-	}
-	return command
+	return "run yard -Y " + yard + " config validate on the owner to see the full reason"
 }

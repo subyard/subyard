@@ -186,6 +186,38 @@ const (
 	EventOutputReady       = "output.ready"
 )
 
+const (
+	HostRefusalConfigCheckoutDirty             = "config-checkout-dirty"
+	HostRefusalConfigCheckoutDiverged          = "config-checkout-diverged"
+	HostRefusalConfigGitAuth                   = "config-git-auth"
+	HostRefusalConfigGitHostKey                = "config-git-host-key"
+	HostRefusalConfigGitKeyLocked              = "config-git-key-locked"
+	HostRefusalConfigGitNetwork                = "config-git-network"
+	HostRefusalIncusAccessNewLogin             = "incus-access-new-login"
+	HostRefusalRootAuthorizationFailed         = "root-authorization-failed"
+	HostRefusalRootAuthorizationNotSessionWide = "root-authorization-not-session-wide"
+	HostRefusalRootAuthorizationTimedOut       = "root-authorization-timed-out"
+	HostRefusalRootAuthorizationUnavailable    = "root-authorization-unavailable"
+	HostRefusalYardSshActive                   = "yard-ssh-active"
+)
+
+// DeclaredRefusalCode reports a refusal code that the vocabulary lists for source.
+func DeclaredRefusalCode(source, code string) bool {
+	switch source {
+	case "config":
+		switch code {
+		case "access-kind-invalid", "block-storage-requires-size", "conflicting-command-settings", "context-identity-required", "dependency-directory-not-owned", "dependency-directory-unsafe", "derived-port-source", "dev-uid-negative", "duplicate-integration", "duplicate-unknown-integration", "e2e-vm-boot-timeout-range", "e2e-vm-cpu", "e2e-vm-disk-minimum", "e2e-vm-image-unsafe", "e2e-vm-slot-count-range", "exclusive-requires-named-yard", "home-not-absolute", "host-base-mismatch", "host-cpu-unavailable", "integration-retired", "nested-e2e-vms-require-container", "operator-home-required", "owner-endpoint-required", "owner-yard-name-required", "path-not-absolute", "path-not-normalized", "path-too-broad", "port-collision", "profile-name-invalid", "profile-requires-dedicated-preset", "profile-requires-host-access", "profile-unsupported-egress-services", "profile-unsupported-host-access", "profile-unsupported-peers", "profile-unsupported-scope", "profile-unsupported-service-routes", "resource-ingress-enabled", "resource-shutdown-unverified", "role-forbids-coding-tools", "role-forbids-setting", "role-permits-only-profile", "role-requires-disabled", "role-requires-yard-kind", "root-not-directory", "setting-canonical-port", "setting-numeric", "setting-positive-integer", "setting-positive-size", "setting-zero-one", "shift-mode-invalid", "shipped-package-symlink", "shipped-package-unavailable", "source-invalid", "ssh-port-range", "sync-manifest-invalid", "sync-manifest-unsupported", "template-forbids-coding-tools", "transaction-interrupted", "unknown-integration", "unknown-yard", "unknown-yard-template", "vm-features-require-vm", "yard-kind-invalid", "yard-name-invalid", "yard-name-required", "yard-template-invalid":
+			return true
+		}
+	case "host":
+		switch code {
+		case "config-checkout-dirty", "config-checkout-diverged", "config-git-auth", "config-git-host-key", "config-git-key-locked", "config-git-network", "incus-access-new-login", "root-authorization-failed", "root-authorization-not-session-wide", "root-authorization-timed-out", "root-authorization-unavailable", "yard-ssh-active":
+			return true
+		}
+	}
+	return false
+}
+
 // MethodCapabilities returns a fresh method-to-capability set.
 func MethodCapabilities() map[string]string {
 	return map[string]string{

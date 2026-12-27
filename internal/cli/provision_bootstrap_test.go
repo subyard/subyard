@@ -193,30 +193,6 @@ func TestSelectedProvisionLeavesRegistrationToInit(t *testing.T) {
 	}
 }
 
-func TestProvisionBootstrapPreservesGroupReexecContinuation(t *testing.T) {
-	fixture := newFixture(t, withWorkingDir(""))
-	root := fixture.Root
-	writeProvisionProfile(t, root, "sample")
-	program := fixture.New(Options{InitPlatform: newInitPlatformFixture()})
-	loaded, err := program.loadContext("default")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bootstrap, err := program.setup().PrepareBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bootstrap.Init == nil {
-		t.Fatal("fresh profile skipped init")
-	}
-	program.options.InitPlatform = nil
-	bootstrap.Init.RebuildPlatform(program.setup())
-	runtime := nativeRuntime(bootstrap.Init.Platform)
-	if runtime.ProvisionProfile != "sample" {
-		t.Fatalf("group reexec lost provision continuation: %q", runtime.ProvisionProfile)
-	}
-}
-
 func (f *profileInstallFixture) Run(_ context.Context, request domain.AdapterRequest, _ io.Reader) (domain.AdapterResult, string, error) {
 	result := domain.AdapterResult{Schema: 1, OperationID: request.OperationID, Status: "ok"}
 	switch request.Action {

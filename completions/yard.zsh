@@ -52,6 +52,41 @@ _yard() {
     words[2]="--yard=${words[2]#@}"
   fi
 
+  # A yard named after the command is no argument of it: complete its value here, then drop it,
+  # so that the positions below are those of the command's own arguments. The engine says which
+  # commands take it there.
+  integer command_index=2 index
+  case ${words[2]:-} in
+    -Y|--yard) command_index=4 ;;
+    --yard=*) command_index=3 ;;
+  esac
+  local yard_options=
+  if (( CURRENT > command_index )); then
+    yard_options="$(yard --command-yard "${words[command_index]}" 2>/dev/null)"
+  fi
+  if [[ -n $yard_options ]]; then
+    (( command_index == 2 )) || yard_options=
+    for (( index = command_index + 1; index <= CURRENT; index++ )); do
+      case ${words[index]} in
+        --) (( index == CURRENT )) || yard_options=; break ;;
+        -Y|--yard)
+          (( index < CURRENT )) || break
+          if (( index + 1 == CURRENT )); then _yard_yard_names; return; fi
+          words[index,index+1]=()
+          (( CURRENT -= 2, index-- ))
+          yard_options=
+          ;;
+        --yard=*)
+          if (( index == CURRENT )); then compset -P '--yard='; _yard_yard_names; return; fi
+          words[index]=()
+          (( CURRENT--, index-- ))
+          yard_options=
+          ;;
+      esac
+    done
+    if [[ -n $yard_options && $PREFIX == -* ]]; then compadd -- ${=yard_options}; fi
+  fi
+
   local curcontext="$curcontext" state line
   typeset -A opt_args
 

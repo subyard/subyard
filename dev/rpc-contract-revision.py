@@ -32,7 +32,7 @@ import time
 CONTRACT = "api/yard-rpc/v1"
 REVISIONS = "api/yard-rpc/revisions"
 SNAPSHOT = f"{REVISIONS}/released"
-SECTIONS = ("capabilities", "methods", "errorCodes", "events")
+SECTIONS = ("capabilities", "methods", "errorCodes", "events", "refusalCodes")
 # The first supported contract revision and the first release that ships it; every published
 # baseline since that release must be frozen. Older contracts are not supported.
 FIRST_REVISION = 3

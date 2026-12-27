@@ -48,7 +48,7 @@ func runTTYUnlockFixture(path string) int {
 	if err := os.WriteFile(path+".pid", []byte(strconv.Itoa(os.Getpid())), 0600); err != nil { //nolint:forbidigo // fake without testing.TB
 		return 2
 	}
-	manager := Manager{Config: cfg.Config, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Environment: []string{"PATH=/usr/bin:/bin", "SSH_ASKPASS_REQUIRE=never"}}
+	manager := Manager{Config: cfg.Config, Environment: []string{"PATH=/usr/bin:/bin", "SSH_ASKPASS_REQUIRE=never"}}
 	if cfg.CheckQueuedInput {
 		go func() {
 			ticker := time.NewTicker(10 * time.Millisecond)

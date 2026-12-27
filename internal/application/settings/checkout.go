@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/safefs"
 )
 
@@ -190,4 +191,25 @@ func syncDirectoryChain(path, stop string) error {
 		}
 		current = next
 	}
+}
+
+// applyMovedCheckout protects a checkout that a pull or push moved and applies its
+// settings if they are the previewed ones. moved and command word the refusals.
+func applyMovedCheckout(options configsync.Options, checkout, previewed, moved, command string) (configsync.Plan, error) {
+	if err := hardenCheckout(checkout); err != nil {
+		return configsync.Plan{}, fmt.Errorf("protect %s configuration checkout: %w", moved, err)
+	}
+	options.SourceRoot = checkout
+	options.SourceIdentityRoot = checkout
+	plan, err := configsync.BuildPlan(options)
+	if err != nil {
+		return configsync.Plan{}, fmt.Errorf("revalidate %s configuration: %w", moved, err)
+	}
+	if plan.Digest != previewed {
+		return configsync.Plan{}, errors.New("configuration source or live settings changed after preview; rerun " + command)
+	}
+	if err := configsync.Apply(plan); err != nil {
+		return configsync.Plan{}, err
+	}
+	return plan, nil
 }

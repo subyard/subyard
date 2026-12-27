@@ -138,7 +138,7 @@ func (handler *rpcHandler) offerRepairs(fault *rpc.Error) *rpc.Error {
 // connection. Revoking an active key grant closes the connection that grant
 // holds; any other connection belongs to an application on some computer.
 func (handler *rpcHandler) yardSSHActiveError(ctx context.Context, loaded config.Loaded, err error) *rpc.Error {
-	refusal := rpc.Refusal{Source: rpc.RefusalSourceHost, Code: "yard-ssh-active",
+	refusal := rpc.Refusal{Source: rpc.RefusalSourceHost, Code: rpc.HostRefusalYardSshActive,
 		Text: "An SSH connection into the yard is still active.", Next: "close remote clients and shells, then retry"}
 	if status := handler.cli.sshAgentStatus(ctx, loaded.Context); status != nil && status.State != "locked" {
 		refusal.Repair = handler.repair(loaded.Context.YardName, []string{"ssh-agent", "lock"})

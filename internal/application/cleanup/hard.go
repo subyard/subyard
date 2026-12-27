@@ -223,37 +223,48 @@ func InspectJournals(dataHome string) ([]string, error) {
 }
 
 func ReadJournal(path string) (*Journal, error) {
-	if err := cleanupAncestors(path); err != nil {
+	journal := &Journal{}
+	if exists, err := readRecord(path, "recovery journal", journal); err != nil || !exists {
 		return nil, err
+	}
+	if journal.Schema != 1 || !domain.SafeID(journal.Token) {
+		return nil, errors.New("invalid hard cleanup recovery journal")
+	}
+	return journal, nil
+}
+
+// readRecord decodes the private cleanup record at path; what names it in refusals.
+func readRecord(path, what string, record any) (exists bool, err error) {
+	if err := cleanupAncestors(path); err != nil {
+		return false, err
 	}
 	// A FIFO opens without waiting for a writer and then fails the type check.
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return false, nil
 	}
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	defer file.Close()
 	_ = safefs.RepairMode(file, 0o077)
 	info, err := file.Stat()
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || st.Uid != uint32(os.Getuid()) || st.Nlink != 1 || info.Size() > 32<<20 {
-		return nil, errors.New("unsafe hard cleanup recovery journal")
+		return false, errors.New("unsafe hard cleanup " + what)
 	}
 	decoder := json.NewDecoder(io.LimitReader(file, 32<<20))
 	decoder.DisallowUnknownFields()
-	var journal Journal
-	if err := decoder.Decode(&journal); err != nil {
-		return nil, err
+	if err := decoder.Decode(record); err != nil {
+		return false, err
 	}
-	if decoder.Decode(new(any)) != io.EOF || journal.Schema != 1 || !domain.SafeID(journal.Token) {
-		return nil, errors.New("invalid hard cleanup recovery journal")
+	if decoder.Decode(new(any)) != io.EOF {
+		return false, errors.New("invalid hard cleanup " + what)
 	}
-	return &journal, nil
+	return true, nil
 }
 
 func SaveJournal(path string, journal *Journal) error {

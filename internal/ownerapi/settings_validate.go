@@ -1,6 +1,8 @@
 package ownerapi
 
 import (
+	"strings"
+
 	"github.com/Subyard/Subyard/internal/config"
 )
 
@@ -14,6 +16,8 @@ type SettingsRefusal struct {
 	Code string `json:"code"`
 	Text string `json:"text"`
 	Next string `json:"next,omitempty"`
+	// Names are the validated names the refusal refers to.
+	Names []string `json:"names,omitempty"`
 }
 
 // SettingsNote is one assignment that loads but needs attention. It carries no
@@ -32,7 +36,7 @@ type YardValidation struct {
 	// Incomplete means that some causes are not in Refusals.
 	Incomplete bool              `json:"incomplete"`
 	Refusals   []SettingsRefusal `json:"refusals"`
-	// Next is present whenever Incomplete is true.
+	// Next is present whenever Incomplete is true or one exact repair applies.
 	Next         string         `json:"next,omitempty"`
 	Notes        []SettingsNote `json:"notes"`
 	NotesOmitted int            `json:"notesOmitted"`
@@ -60,8 +64,9 @@ func (service Service) SettingsValidate(environment map[string]string) SettingsV
 		yard := YardValidation{Yard: check.Yard, Valid: check.Err == nil, Refusals: []SettingsRefusal{}, Notes: []SettingsNote{}}
 		if check.Err != nil {
 			yard.Refusals, yard.Incomplete = service.ConfigRefusals(check.Err)
-			if yard.Incomplete || len(yard.Refusals) == 0 {
-				yard.Incomplete, yard.Next = true, config.SourceNext(home, check.Yard, check.Err)
+			yard.Incomplete = yard.Incomplete || len(yard.Refusals) == 0
+			if next := config.SourceNext(home, check.Yard, check.Err); yard.Incomplete || strings.Contains(next, "config repair-alias") {
+				yard.Next = next
 			}
 		}
 		for _, note := range settingsNotes(check.Loaded) {

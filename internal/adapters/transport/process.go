@@ -10,9 +10,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/shellquote"
 )
@@ -162,29 +162,29 @@ func (transport Process) CallReader(ctx context.Context, request io.Reader) ([]b
 	}
 	defer cancel()
 	command := exec.CommandContext(callContext, transport.Program, transport.Arguments...)
-	killProcessGroup(command)
+	childwork.Probe(command)
 	command.Dir = transport.Directory
 	if transport.Env != nil {
 		command.Env = transport.Env
 	}
 	command.Stdin = request
-	limit := transport.MaxBytes
+	limit := int(transport.MaxBytes)
 	if limit <= 0 {
 		limit = defaultLimit
 	}
-	stdout := &limitedBuffer{limit: limit}
-	stderr := &limitedBuffer{limit: limit}
+	stdout := &childwork.BoundedOutput{Limit: limit}
+	stderr := &childwork.BoundedOutput{Limit: limit}
 	command.Stdout = stdout
 	command.Stderr = stderr
 	err := command.Run()
-	if stdout.exceeded || stderr.exceeded {
+	if stdout.Overflow || stderr.Overflow {
 		return nil, errors.New("transport output exceeded limit")
 	}
 	if callContext.Err() != nil {
 		return nil, fmt.Errorf("transport cancelled: %w", context.Cause(callContext))
 	}
 	if err != nil {
-		message := strings.TrimSpace(stderr.buffer.String())
+		message := strings.TrimSpace(stderr.String())
 		if message == "" {
 			message = err.Error()
 		}
@@ -194,43 +194,10 @@ func (transport Process) CallReader(ctx context.Context, request io.Reader) ([]b
 		if exited {
 			exitCode = exitError.ExitCode()
 		}
-		return bytes.Clone(stdout.buffer.Bytes()), &ProcessError{
+		return bytes.Clone(stdout.Bytes()), &ProcessError{
 			ExitCode: exitCode, Message: message,
 			guestExited: transport.SSHTarget != "" && exited && exitCode > 0 && exitCode < 255,
 		}
 	}
-	return bytes.Clone(stdout.buffer.Bytes()), nil
-}
-
-// killProcessGroup makes a cancelled command end with every process it started.
-func killProcessGroup(command *exec.Cmd) {
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error {
-		if command.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-	}
-	command.WaitDelay = 2 * time.Second
-}
-
-type limitedBuffer struct {
-	buffer   bytes.Buffer
-	limit    int64
-	exceeded bool
-}
-
-func (buffer *limitedBuffer) Write(value []byte) (int, error) {
-	remaining := buffer.limit - int64(buffer.buffer.Len())
-	if remaining <= 0 {
-		buffer.exceeded = true
-		return len(value), nil
-	}
-	write := value
-	if int64(len(write)) > remaining {
-		write = write[:remaining]
-		buffer.exceeded = true
-	}
-	_, _ = buffer.buffer.Write(write)
-	return len(value), nil
+	return bytes.Clone(stdout.Bytes()), nil
 }

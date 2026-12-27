@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -156,6 +158,29 @@ func TestRPCManifestMethodsAndDispatch(t *testing.T) {
 				t.Fatalf("dispatch %s: %v", method, err)
 			}
 		})
+	}
+}
+
+// Clients match these codes: a renamed, removed or unpublished one fails here.
+func TestRPCManifestListsEveryConfigRefusalCode(t *testing.T) {
+	want := []string{config.SourceInvalidCode}
+	for code := range 256 {
+		if name := domain.ConfigRefusalCode(code).Name(); name != "" {
+			want = append(want, name)
+		}
+	}
+	var got []string
+	for _, entry := range readRPCSnapshot(t, filepath.Join(repositoryRoot(t), "api/yard-rpc/v1")).Vocabulary.Sections["refusalCodes"] {
+		if entry["source"] == rpc.RefusalSourceConfig {
+			for _, code := range entry["codes"].([]any) {
+				got = append(got, code.(string))
+			}
+		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("published %v\nproduced %v", got, want)
 	}
 }
 

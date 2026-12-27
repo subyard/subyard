@@ -48,7 +48,9 @@ type Definition struct {
 	Display      string
 	Summary      string
 	Options      []string
-	// Values are the Options that take a value.
+	// Unlisted are options the parser takes that help and completion do not offer.
+	Unlisted []string
+	// Values are the Options and Unlisted that take a value.
 	Values []string
 	Verbs  []string
 	// Readers are the Verbs that only read; admission treats every other verb
@@ -139,6 +141,7 @@ func (definition Definition) Row() string {
 func (definition Definition) Clone() Definition {
 	definition.Aliases = slices.Clone(definition.Aliases)
 	definition.Options = slices.Clone(definition.Options)
+	definition.Unlisted = slices.Clone(definition.Unlisted)
 	definition.Values = slices.Clone(definition.Values)
 	definition.Verbs = slices.Clone(definition.Verbs)
 	definition.Readers = slices.Clone(definition.Readers)

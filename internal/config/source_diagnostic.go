@@ -28,6 +28,7 @@ type SourceError struct {
 	cause        error
 	ownerLocal   bool
 	localDetails string
+	unknownKey   bool // Key is an operator-written name outside the catalog.
 }
 
 func (err *SourceError) Error() string {
@@ -375,8 +376,7 @@ func SourceAliasRepairRetry(home, yard string, cause error) string {
 type ConfigDiagnostic struct {
 	Refusals []string
 	Next     []string
-	// Typed holds the refusals that are domain.ConfigRefusal values, in
-	// collected order; their texts are also in Refusals.
+	// Typed holds the refusals that have a published code, in collected order.
 	Typed        []TypedRefusal
 	Unclassified bool
 	// typedAt is the index in Refusals of each Typed entry.
@@ -386,12 +386,29 @@ type ConfigDiagnostic struct {
 	seenNext     map[string]bool
 }
 
-// TypedRefusal is one rendered domain.ConfigRefusal with its fixed next step
-// and the validated names it refers to.
+// SourceInvalidCode is the wire name of a refused configuration source; never rename it.
+const SourceInvalidCode = "source-invalid"
+
+// TypedRefusal is one domain.ConfigRefusal or refused configuration source with
+// its wire name, fixed next step and the validated names it refers to.
 type TypedRefusal struct {
-	Code       domain.ConfigRefusalCode
+	Code       string
 	Text, Next string
 	Names      []string
+}
+
+// typedSource omits the path, the line, local details and an unknown name of source.
+func typedSource(source *SourceError, next string) TypedRefusal {
+	typed := TypedRefusal{Code: SourceInvalidCode, Text: source.Role + ": " + source.Reason, Next: next}
+	if source.Path != "" {
+		typed.Next = "run config validate on the owner to find the source, then correct it"
+	}
+	if source.unknownKey {
+		typed.Text = source.Role + ": an unknown setting " + source.Reason
+	} else if _, ok := domain.ConfigSettingName(source.Key); ok {
+		typed.Text, typed.Names = source.Key+": "+source.Reason, []string{source.Key}
+	}
+	return typed
 }
 
 // Complete reports that every cause is a typed refusal.
@@ -450,12 +467,16 @@ func (diagnostic *ConfigDiagnostic) add(configHome string, err error) {
 			return
 		case *SourceError:
 			message, _ := SourceDiagnostic(configHome, typed)
-			diagnostic.addRefusal(message)
+			next := "use a supported value for the named setting"
 			if typed.Path != "" {
-				diagnostic.addNext("correct the named configuration source, then run config validate")
-			} else {
-				diagnostic.addNext("use a supported value for the named setting")
+				next = "correct the named configuration source, then run config validate"
 			}
+			// Protected owner metadata is not a configuration source.
+			if diagnostic.addRefusal(message) && !typed.ownerLocal {
+				diagnostic.Typed = append(diagnostic.Typed, typedSource(typed, next))
+				diagnostic.typedAt = append(diagnostic.typedAt, len(diagnostic.Refusals)-1)
+			}
+			diagnostic.addNext(next)
 			return
 		case *domain.ConfigRefusal:
 			diagnostic.addTyped(typed, typed.Error())
@@ -485,7 +506,7 @@ func (diagnostic *ConfigDiagnostic) add(configHome string, err error) {
 				}
 				if at := slices.Index(nested.typedAt, index); at >= 0 {
 					refusalTyped := nested.Typed[at]
-					refusalTyped.Text = labeled(refusal)
+					refusalTyped.Text = labeled(strings.TrimPrefix(refusalTyped.Text, typed.PublicConfigLabel()+": "))
 					diagnostic.Typed = append(diagnostic.Typed, refusalTyped)
 					diagnostic.typedAt = append(diagnostic.typedAt, len(diagnostic.Refusals)-1)
 				}
@@ -532,7 +553,7 @@ func yardFileSource(configHome, yardFile string) string {
 
 func (diagnostic *ConfigDiagnostic) addTyped(refusal *domain.ConfigRefusal, text string) {
 	if diagnostic.addRefusal(text) {
-		diagnostic.Typed = append(diagnostic.Typed, TypedRefusal{refusal.Code(), text, refusal.Next(), refusal.Names()})
+		diagnostic.Typed = append(diagnostic.Typed, TypedRefusal{refusal.Code().Name(), text, refusal.Next(), refusal.Names()})
 		diagnostic.typedAt = append(diagnostic.typedAt, len(diagnostic.Refusals)-1)
 	}
 	diagnostic.addNext(refusal.Next())

@@ -188,7 +188,7 @@ func TestTestVMRecoverVerifiesCompletedRecoveryIdentity(t *testing.T) {
 				if _, started, err := store.BeginExpectedRecovery(expected); err != nil || !started {
 					t.Fatalf("begin recovery: started=%v error=%v", started, err)
 				}
-				finished, err := store.FinishRecovery(expected.SlotID, nil, "", "")
+				finished, err := store.FinishRecovery(expected.SlotID, nil, "")
 				if err != nil {
 					t.Fatal(err)
 				}

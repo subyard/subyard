@@ -34,8 +34,13 @@ func TestTableIsWellFormed(t *testing.T) {
 			}
 		}
 		for _, value := range definition.Values {
-			if !slices.Contains(definition.Options, value) {
+			if !slices.Contains(definition.Options, value) && !slices.Contains(definition.Unlisted, value) {
 				t.Errorf("%s: value option %q is not an option", definition.Name, value)
+			}
+		}
+		for _, option := range definition.Unlisted {
+			if slices.Contains(definition.Options, option) {
+				t.Errorf("%s: %q is both listed and unlisted", definition.Name, option)
 			}
 		}
 		for _, verb := range definition.Readers {

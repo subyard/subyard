@@ -726,7 +726,6 @@ func TestLeaseRecoveryJournalSurvivesPreviousProducerRewrite(t *testing.T) {
 		grant.SlotID,
 		errors.New("capacity unavailable"),
 		"",
-		"",
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -811,7 +810,6 @@ func TestLeaseStoreRecoveryScheduleGenerationAndFencing(t *testing.T) {
 		grant.SlotID,
 		errors.New("capacity offline"),
 		"",
-		"",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -830,7 +828,7 @@ func TestLeaseStoreRecoveryScheduleGenerationAndFencing(t *testing.T) {
 	if err != nil || !started || second.RecoveryAttempt != 2 {
 		t.Fatalf("second recovery = %#v, %v, %v", second, started, err)
 	}
-	available, err := store.FinishRecovery(grant.SlotID, nil, "", "")
+	available, err := store.FinishRecovery(grant.SlotID, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -921,7 +919,6 @@ func TestLeaseStoreRecoveryBackoffNeverBecomesTerminal(t *testing.T) {
 			grant.SlotID,
 			fmt.Errorf("fixture failure %d", index+1),
 			"",
-			"",
 		)
 		if finishErr != nil {
 			t.Fatal(finishErr)
@@ -936,7 +933,7 @@ func TestLeaseStoreRecoveryBackoffNeverBecomesTerminal(t *testing.T) {
 	if err != nil || !ok || started.RecoveryAttempt != 6 {
 		t.Fatalf("unbounded retry = %#v, %v, %v", started, ok, err)
 	}
-	available, err := store.FinishRecovery(grant.SlotID, nil, "", "")
+	available, err := store.FinishRecovery(grant.SlotID, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1025,7 +1022,7 @@ func TestLeaseStoreExpectedRecoveryRejectsReplacementPair(t *testing.T) {
 	if _, started, err := store.BeginScheduledRecovery(grant.SlotID, true); err != nil || !started {
 		t.Fatalf("begin fixture recovery = %v, %v", started, err)
 	}
-	if _, err := store.FinishRecovery(grant.SlotID, nil, "", ""); err != nil {
+	if _, err := store.FinishRecovery(grant.SlotID, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, started, err := store.BeginExpectedRecovery(expected); !errors.Is(err, ErrLeaseTargetStale) || started {

@@ -373,7 +373,7 @@ func TestCanceledProvisioningRetainsMemoryUntilCleanup(t *testing.T) {
 				} else if state == SlotQuarantined {
 					_, _, err = store.BeginScheduledRecovery(first.SlotID, true)
 				} else {
-					_, err = store.FinishRecovery(first.SlotID, nil, "", "")
+					_, err = store.FinishRecovery(first.SlotID, nil, "")
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -449,7 +449,7 @@ func TestAdmissionCreditsOnlyConfirmedExistingDisk(t *testing.T) {
 			t.Fatal(err)
 		}
 		if i == 0 {
-			if err := store.withLock(true, func(pool *LeasePool) error {
+			if err := store.withLock(func(pool *LeasePool) error {
 				pool.Slots[0].Reserved = true
 				return nil
 			}); err != nil {

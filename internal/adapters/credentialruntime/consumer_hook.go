@@ -8,8 +8,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/Subyard/Subyard/internal/childwork"
 )
 
 func (runtime *Runtime) consumerStopHandler(consumer, zone string) (string, error) {
@@ -51,19 +52,12 @@ func (runtime *Runtime) runConsumerStopHandler(ctx context.Context, consumer, zo
 		}
 	}
 	command.Stdin = nil
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error {
-		if command.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-	}
-	command.WaitDelay = 2 * time.Second
-	stdout, stderr := &limitedBuffer{limit: 64 << 10}, &limitedBuffer{limit: 64 << 10}
+	childwork.Probe(command)
+	stdout, stderr := &childwork.BoundedOutput{Limit: 64 << 10}, &childwork.BoundedOutput{Limit: 64 << 10}
 	command.Stdout, command.Stderr = stdout, stderr
 	err = command.Run()
 	// Hooks receive metadata only; never relay arbitrary process output.
-	if err != nil || callContext.Err() != nil || stdout.exceeded || stderr.exceeded {
+	if err != nil || callContext.Err() != nil || stdout.Overflow || stderr.Overflow {
 		return errors.New("credential consumer stop could not be verified")
 	}
 	return nil

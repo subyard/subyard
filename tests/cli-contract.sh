@@ -55,6 +55,27 @@ completion_words="$({
   COMP_WORDS=("$ROOT/bin/yard" config sync pu); COMP_CWORD=3; _yard; printf '%s\n' "${COMPREPLY[@]}"
   COMP_WORDS=("$ROOT/bin/yard" config sync push --a); COMP_CWORD=4; _yard; printf '%s\n' "${COMPREPLY[@]}"
 } | sort -u)"
+# A yard named after the command keeps the positions of the command's own arguments.
+trailing_words="$({
+  # shellcheck source=completions/yard.bash
+  . "$ROOT/completions/yard.bash"
+  complete_words() { COMP_WORDS=("$ROOT/bin/yard" "$@"); COMP_CWORD=$#; COMPREPLY=(); _yard; printf '%s:' "$*"; printf ' %s' "${COMPREPLY[@]}"; echo; }
+  complete_words config -Y demo sy
+  complete_words config --yard = demo sync pu
+  complete_words integration -Y demo dis
+  complete_words config set -Y
+  complete_words service install x --y
+  complete_words shell -- --y
+  complete_words -Y demo stop --y
+})"
+expected_words="config -Y demo sy: sync
+config --yard = demo sync pu: pull push
+integration -Y demo dis: disable
+config set -Y: -Y
+service install x --y: --yes --yard
+shell -- --y: --yes
+-Y demo stop --y: --yes"
+[ "$(sed 's/--yard --yes/--yes --yard/' <<<"$trailing_words")" = "$expected_words" ] || fail "Bash completion of a trailing yard: $trailing_words"
 grep -qx -- '--reset' <<<"$completion_words" || fail 'Bash completion omitted manifest init options'
 grep -qx -- 'synthetic' <<<"$completion_words" || fail 'Bash completion omitted profile values'
 grep -qx -- '--resources' <<<"$completion_words" || fail 'Bash completion omitted global resources option'

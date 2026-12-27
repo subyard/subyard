@@ -13,6 +13,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/rpc"
 )
@@ -56,9 +57,9 @@ func (ssh OwnerSSH) OpenSession(ctx context.Context, destination, yard string, e
 	command := exec.CommandContext(sessionContext, process.Program, process.Arguments...)
 	command.Env = environment
 	command.Dir = directory
-	stderr := &limitedBuffer{limit: rpc.MaxFrameSize}
+	stderr := &childwork.BoundedOutput{Limit: rpc.MaxFrameSize}
 	command.Stderr = stderr
-	killProcessGroup(command)
+	childwork.Probe(command)
 	input, err := command.StdinPipe()
 	if err != nil {
 		cancel()
@@ -82,7 +83,7 @@ func (ssh OwnerSSH) OpenSession(ctx context.Context, destination, yard string, e
 	_ = remoteOutput.Close()
 	done := make(chan struct{})
 	go func() { _ = command.Wait(); close(done) }()
-	session := &OwnerSession{codec: rpc.NewCodec(output, input), diagnostics: stderr.buffer.Bytes, stopLimit: ownerStopLimit}
+	session := &OwnerSession{codec: rpc.NewCodec(output, input), diagnostics: stderr.Bytes, stopLimit: ownerStopLimit}
 	var once sync.Once
 	session.close = func() error {
 		once.Do(func() { _ = input.Close(); cancel(); _ = output.Close(); <-done })
