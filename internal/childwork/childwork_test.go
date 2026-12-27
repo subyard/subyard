@@ -272,10 +272,11 @@ func TestScriptGetsOnlyItsOwnDescriptors(t *testing.T) {
 	}
 	defer held.Close()
 	defer Hold(held)()
-	command := script("", `readlink /proc/$$/fd/3; ls /proc/$$/fd | wc -l`)
+	// A pipeline would add its own descriptors to the shell for a moment.
+	command := script("", `readlink /proc/$$/fd/3; ls /proc/$$/fd; :`)
 	var output bytes.Buffer
 	command.Stdout, command.ExtraFiles = &output, []*os.File{held}
-	if err := RunScript(t.Context(), command); err != nil || output.String() != held.Name()+"\n4\n" {
+	if err := RunScript(t.Context(), command); err != nil || output.String() != held.Name()+"\n0\n1\n2\n3\n" {
 		t.Fatalf("result = %v, output %q", err, output.String())
 	}
 }
