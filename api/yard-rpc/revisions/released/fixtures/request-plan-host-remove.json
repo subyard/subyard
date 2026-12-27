@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-host-remove",
+  "operationId": "operation-host-remove",
+  "method": "operation.plan",
+  "params": {
+    "command": "host",
+    "arguments": [
+      "remove",
+      "owner-b"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

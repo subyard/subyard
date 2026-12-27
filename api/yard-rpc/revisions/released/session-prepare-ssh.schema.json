@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "session-prepare-ssh.schema.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "kind": {
+      "const": "ssh"
+    },
+    "scope": {
+      "const": "yard"
+    },
+    "yardName": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "ssh": {
+      "type": "object",
+      "properties": {
+        "sshAlias": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "devUser": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "address": {
+          "const": "127.0.0.1"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "hostKey": {
+          "type": "string",
+          "pattern": "^ssh-ed25519 [A-Za-z0-9+/]+={0,2}$"
+        },
+        "hostKeyFingerprint": {
+          "type": "string",
+          "pattern": "^SHA256:[A-Za-z0-9+/]+$"
+        }
+      },
+      "required": [
+        "sshAlias",
+        "devUser",
+        "address",
+        "port",
+        "hostKey",
+        "hostKeyFingerprint"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "scope",
+    "yardName",
+    "ssh"
+  ],
+  "additionalProperties": false
+}

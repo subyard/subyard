@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "settings-applied",
+  "result": {
+    "schemaVersion": 1,
+    "yards": [
+      {
+        "yard": "default",
+        "state": "compared",
+        "differences": [],
+        "unknown": [
+          "WEB_PREVIEW_HOST_PORT"
+        ]
+      },
+      {
+        "yard": "build",
+        "state": "stopped",
+        "differences": [],
+        "unknown": [
+          "AGENT_claude_CONFIG",
+          "DEV_SUDO",
+          "ENVIRONMENT_PROFILES",
+          "WEB_PREVIEW_HOST_PORT"
+        ]
+      },
+      {
+        "yard": "research",
+        "state": "compared",
+        "reason": "no-baseline",
+        "differences": [
+          {
+            "name": "ENVIRONMENT_PROFILES",
+            "valueAvailable": true,
+            "installed": "github",
+            "desired": "github android"
+          }
+        ],
+        "unknown": [
+          "DEV_SUDO",
+          "WEB_PREVIEW_HOST_PORT"
+        ]
+      },
+      {
+        "yard": "work",
+        "state": "compared",
+        "differences": [
+          {
+            "name": "AGENT_claude_CONFIG",
+            "valueAvailable": false
+          },
+          {
+            "name": "DEV_SUDO",
+            "valueAvailable": true,
+            "installed": "prompt",
+            "desired": "no"
+          }
+        ],
+        "unknown": [
+          "WEB_PREVIEW_HOST_PORT"
+        ]
+      }
+    ],
+    "inventoryValid": true,
+    "tracked": [
+      "AGENT_claude_CONFIG",
+      "DEV_SUDO",
+      "ENVIRONMENT_PROFILES",
+      "WEB_PREVIEW_HOST_PORT"
+    ]
+  }
+}
