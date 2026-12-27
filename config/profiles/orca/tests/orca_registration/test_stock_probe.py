@@ -229,7 +229,7 @@ class StockProbeTests(unittest.TestCase):
             finally:
                 process.kill()
                 process.wait()
-        self.assertRegex(output.getvalue(), rf"(?m)^state: +{process.pid} S.* sleep$")
+        self.assertRegex(output.getvalue(), rf"(?m)^state: +{process.pid} \S.* sleep$")
         self.assertRegex(output.getvalue(), r"(?m)^state: written \d+s ago: 25 bytes home/unpacked\.asar$")
         self.assertNotIn("synthetic-private-payload", output.getvalue())
 

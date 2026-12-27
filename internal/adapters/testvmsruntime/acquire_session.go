@@ -112,7 +112,11 @@ func (facade Facade) newAcquireSession(grant LeaseGrant) *acquireSession {
 				deadline.Reset(15 * time.Second)
 			case <-ticker.C:
 				slot, err := storeSlot(facade.Store, grant.SlotID)
-				if err != nil || slot.LeaseID != grant.LeaseID || slot.LeaseEpoch != grant.LeaseEpoch || (slot.State != SlotProvisioning && slot.State != SlotHeld) {
+				if err != nil {
+					cancel(fmt.Errorf("the lease store could not be read: %w", err))
+					return
+				}
+				if slot.LeaseID != grant.LeaseID || slot.LeaseEpoch != grant.LeaseEpoch || (slot.State != SlotProvisioning && slot.State != SlotHeld) {
 					cancel(errAcquireLeaseEnded)
 					return
 				}

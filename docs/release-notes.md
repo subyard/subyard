@@ -4,8 +4,8 @@
 
 - When `yard init` cannot continue a developer rename because of the `git-fetch` or `telemetry` profile,
   it now names the reason, for example that the yard is not running.
-- A test VM request that the broker cancels now says why, for example that its client closed the
-  connection.
+- A test VM request that the broker cancels now says why, for example that no keepalive came
+  from its client for 15 seconds.
 - The journal of the Android emulator service keeps the last lines of a failed SDK or image installation.
 
 ## 0.43.0

@@ -151,7 +151,7 @@ def main():
             print(json.dumps({'state': 'drift'}))
         elif operation == 'observe':
             print(json.dumps({'state': 'deferred' if status else 'absent', 'actual': '', 'desired': ''}))
-        elif operation == 'identity-observe':
+        elif operation.startswith('identity-'):
             raise ValueError('the yard is not running')
         return 0
     if status != 'RUNNING':
@@ -233,6 +233,7 @@ if __name__ == '__main__':
             print('subyard-profile-observation-refusal-v1 '+json.dumps({'message': str(error), 'retry': error.retry}), file=sys.stderr)
         if sys.argv[1:3] in (['--runtime', 'identity-observe'], ['--runtime', 'identity-apply']):
             # Core shows the first such line: the guest's own refusal, when it sent one, came before.
-            print('Telemetry identity: '+(str(error) if type(error) is ValueError else type(error).__name__), file=sys.stderr)
+            reason = str(error) if type(error) in (ValueError, Refusal) else type(error).__name__
+            print('Telemetry identity: '+reason[:200], file=sys.stderr)
         print('telemetry: owner transport or native ownership unavailable', file=sys.stderr)
         raise SystemExit(2)

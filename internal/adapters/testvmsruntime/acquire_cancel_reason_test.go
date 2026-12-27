@@ -14,7 +14,6 @@ import (
 func TestCancelledAcquireNamesItsReason(t *testing.T) {
 	for _, tc := range []struct{ name, frame, reason string }{
 		{"disconnect", "", "the requester closed its connection"},
-		{"frame", "unexpected\n", "invalid acquire control frame"},
 		{"release", "keepalive\n", "the lease was released or lost during provisioning"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

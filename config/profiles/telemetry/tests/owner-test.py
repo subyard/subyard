@@ -318,6 +318,23 @@ print(json.dumps({'state':'absent','actual':'','desired':''}))
                 self.assertEqual(stderr.getvalue(), expected)
                 self.assertNotIn('PRIVATE', stderr.getvalue())
 
+    def test_identity_refusal_fits_the_line_that_core_shows(self):
+        owner = Path(__file__).resolve().parents[1]/'owner.py'
+        with tempfile.TemporaryDirectory() as name:
+            incus = Path(name)/'incus'
+            reasons = json.dumps([['check-refusal', 'managed asset changed']]*11)
+            for state, action, expected in (
+                    ('RUNNING', ['identity-observe', 'next', 'a'*64], 'managed asset changed; '),
+                    ('STOPPED', ['identity-observe', 'next', 'a'*64], 'the yard is not running'),
+                    ('STOPPED', ['identity-apply', 'a'*64], 'the yard is not running')):
+                incus.write_text(f'#!/bin/sh\n[ "$1" != list ] || {{ echo yard,{state}; exit; }}\n'
+                                 f"cat >/dev/null; echo 'telemetry-native-refusal-v2 {reasons}' >&2; exit 2\n")
+                incus.chmod(0o755)
+                result = subprocess.run([sys.executable, '-B', str(owner), '--runtime', *action], capture_output=True, text=True,
+                                        env=dict(PATH=name+':/usr/bin:/bin', INCUS_PROJECT='project', YARD_INSTANCE_NAME='yard', DEV_USER='dev'))
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertRegex(result.stderr, '(?m)^Telemetry identity: (?='+expected+')[ -~]{1,200}$')
+
     def test_module_and_policy_refusals_reach_the_owner_in_order(self):
         owner = runpy.run_path(str(Path(__file__).resolve().parents[1]/'owner.py'))
         path = '/etc/codex/managed_config.toml'
