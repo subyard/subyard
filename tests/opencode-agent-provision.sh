@@ -15,6 +15,8 @@ mkdir -p "$tmp/system-bin" "$tmp/home" "$tmp/bin" "$tmp/pause"
 cat > "$tmp/installer" <<'INSTALLER'
 #!/usr/bin/env bash
 set -euo pipefail
+# The first run fails, like an outage during the installer's own download.
+if mkdir "$OPENCODE_TEST_COUNT.failed" 2>/dev/null; then exit 22; fi
 printf 'run\n' >> "$OPENCODE_TEST_COUNT"
 printf '%s\n' "$*" > "$OPENCODE_TEST_ARGS"
 mkdir -p "$HOME/.opencode/bin"
@@ -84,6 +86,7 @@ common_env=(
 
 env "${common_env[@]}" bash "$HOOK" >/dev/null
 [ "$(wc -l < "$tmp/requests")" -eq 2 ] || fail "a temporary download failure was not retried once"
+[ -d "$OPENCODE_TEST_COUNT.failed" ] || fail "the fake installer did not fail once"
 [ -x "$tmp/home/.opencode/bin/opencode" ] || fail "official installer target is missing"
 [ -L "$tmp/bin/opencode" ] || fail "yard-wide OpenCode link is missing"
 [ "$(readlink "$tmp/bin/opencode")" = "$tmp/home/.opencode/bin/opencode" ] \

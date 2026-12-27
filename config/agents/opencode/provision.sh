@@ -138,7 +138,15 @@ if [ ! -x "$INSTALL_BIN" ]; then
   # Download completely before running anything.
   installer="$(mktemp)"
   subyard_download_https_atomic "$INSTALL_URL" "$installer" 0600 || die "installer download from $INSTALL_URL failed"
-  run_as_dev bash -s -- --no-modify-path < "$installer"
+  # The installer's own downloads may have no retry.
+  for attempt in 1 2 3; do
+    status=0
+    run_as_dev bash -s -- --no-modify-path < "$installer" || status=$?
+    [ "$status" != 0 ] && [ "$attempt" -lt 3 ] || break
+    printf 'The official installer failed with status %s; trying again\n' "$status" >&2
+    sleep "$((attempt * 5))"
+  done
+  [ "$status" = 0 ] || die "the official installer failed with status $status"
 fi
 [ -x "$INSTALL_BIN" ] || die "installer did not create $INSTALL_BIN"
 
