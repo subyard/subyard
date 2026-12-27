@@ -893,8 +893,8 @@ and release tier selection.
 
 The Periodic E2E workflow (`.github/workflows/periodic-e2e.yml`) runs the long VM checks of release
 acceptance on GitHub-hosted runners, so their failures surface between releases. It checks the latest
-`master` commit at 00:23 and 12:23 UTC on `debian-13` and at 06:23 and 18:23 UTC on
-`ubuntu-24.04`. A separate daily run at 05:00 UTC uses Debian 13 VMs for release lanes whose
+`master` commit at 00:23 and 12:23 UTC on `debian-13`, at 06:23 and 18:23 UTC on
+`ubuntu-24.04` and at 21:23 UTC on `ubuntu-26.04`. A separate daily run at 05:00 UTC uses Debian 13 VMs for release lanes whose
 full-release tier is VM and whose regular schedules use only runners or system containers. Dispatch with
 `release_vm=true` to use the daily selection. The triggering cron entry determines the image
 even when GitHub starts the run late. Each regular slot checks coverage for its own commit and

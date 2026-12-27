@@ -5,7 +5,8 @@ run-name: >-
   || ((inputs.release_vm || github.event.schedule == '0 5 * * *') && format('{0}, release VM checks', github.workflow))
   || (inputs.checks && format('{0}, selected checks', github.workflow)) || github.workflow }}${{
   format(' ({0})',
-  inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04') || 'debian-13') }}
+  inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04')
+  || (github.event.schedule == '23 21 * * *' && 'ubuntu-26.04') || 'debian-13') }}
 
 # Periodic full end-to-end run: the long VM checks of release acceptance on hosted runners, so
 # their failures surface between releases. A red check here is a finding to fix early; this
@@ -16,6 +17,7 @@ on:
     - cron: '23 0,12 * * *' # debian-13, UTC
     - cron: '0 5 * * *' # release VM checks, debian-13, UTC
     - cron: '23 6,18 * * *' # ubuntu-24.04, UTC
+    - cron: '23 21 * * *' # ubuntu-26.04, UTC
   workflow_dispatch:
     inputs:
       image:
@@ -57,7 +59,8 @@ concurrency:
     periodic-e2e-${{ github.ref }}${{ inputs.origin && format('-retry-{0}', inputs.origin)
     || (inputs.checks || inputs.release_vm || github.event.schedule == '0 5 * * *') && format(':selected:{0}', github.run_id)
     || format(':image:{0}',
-    inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04') || 'debian-13') }}
+    inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04')
+    || (github.event.schedule == '23 21 * * *' && 'ubuntu-26.04') || 'debian-13') }}
   # A full run replaces the unfinished earlier full run on the branch for the same image. A run of
   # selected checks has a group of its own and never replaces or is replaced. Retries are grouped
   # by their origin, so only the supersede job cancels them: a run on another branch or image, or
@@ -66,7 +69,7 @@ concurrency:
 
 env:
   CANDIDATE_VERSION: 1.0.0-ci.periodic-e2e
-  LEASE_IMAGE: ${{ inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04') || 'debian-13' }}
+  LEASE_IMAGE: ${{ inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04') || (github.event.schedule == '23 21 * * *' && 'ubuntu-26.04') || 'debian-13' }}
   RELEASE_VM: ${{ inputs.release_vm || github.event.schedule == '0 5 * * *' }}
   # A retry runs each nested VM check on this many runners at once. Intel's share of hosted
   # runners varies from about one in four to one in twenty, so a single copy may need dozens of

@@ -586,9 +586,10 @@ assert image_input["type"] == "choice" and image_input["default"] == images[0]
 assert tuple(image_input["options"]) == images
 debian, ubuntu, _ = images
 daily_cron = "0 5 * * *"
-assert {entry["cron"] for entry in events["schedule"]} == {"23 0,12 * * *", "23 6,18 * * *", daily_cron}
+assert {entry["cron"] for entry in events["schedule"]} == {"23 0,12 * * *", "23 6,18 * * *", "23 21 * * *", daily_cron}
 assert events["push"]["branches"] == ["ci-probe/**"]
-lease_image = "inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04') || 'debian-13'"
+lease_image = ("inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04')"
+               " || (github.event.schedule == '23 21 * * *' && 'ubuntu-26.04') || 'debian-13'")
 assert workflow["env"]["LEASE_IMAGE"] == f"${{{{ {lease_image} }}}}"
 release_vm_input = f"inputs.release_vm || github.event.schedule == '{daily_cron}'"
 assert workflow["env"]["RELEASE_VM"] == f"${{{{ {release_vm_input} }}}}"
