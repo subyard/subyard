@@ -50,9 +50,20 @@ guest_ssh() { cat "$root/scripts/lib/sshd.sh" "$profile/guest-ssh.sh" | yexec sh
 . "$here/route.sh"
 # shellcheck source=config/profiles/herdr/resources/herdr/pair.sh
 . "$here/pair.sh"
+yard_unread='Herdr could not read the yard state from Incus'
+# The power state, empty for a yard that does not exist: before init its project, or Incus itself,
+# is missing too. A failed read fails.
+yard_power() {
+  local projects
+  command -v incus >/dev/null || return 0
+  power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME" && return
+  projects=$(incus query /1.0/projects) &&
+    jq -en --arg project "/1.0/projects/$INCUS_PROJECT" 'input | index($project) == null' <<< "$projects" >/dev/null
+}
 yard_running() {
-  command -v incus >/dev/null &&
-    [ "$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" = RUNNING ]
+  local power
+  power=$(yard_power) || die "$yard_unread"
+  [ "$power" = RUNNING ]
 }
 allowed_refusals() {
   [ "$YARD_KIND" = container ] || printf '%s\n' 'Herdr supports container yards only'
@@ -341,18 +352,14 @@ identity_stop() {
   ' herdr "$discovery_timer" "$discovery_unit" "$unit" "$DEV_UID" "$helper" || true
 }
 runtime() {
-  local mode="${1:-}" state=absent actual='' desired='' installed=false consequence='' power=''
+  local mode="${1:-}" state=absent actual='' desired='' installed=false consequence=''
   [ "$#" -gt 0 ] || die 'Herdr runtime mode is required'
   shift
   case "$mode" in
     identity-observe) [ "$#" -eq 2 ] || die 'invalid Herdr identity observation arguments'; identity_recipe "$@"; return ;;
     identity-apply) [ "$#" -eq 1 ] || die 'invalid Herdr identity apply arguments'; identity_stop; return ;;
   esac
-  if [ "$YARD_KIND" = container ] && [ "$NESTED_E2E_VMS" != 1 ]; then
-    power=$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME") || die 'Herdr could not read the yard state from Incus'
-    [ "$power" = RUNNING ] || state=deferred
-  fi
-  if [ "$power" = RUNNING ]; then
+  if [ "$YARD_KIND" = container ] && [ "$NESTED_E2E_VMS" != 1 ] && yard_running; then
     if yexec test -x "$helper"; then
       installed=true
       desired=$(digest)
@@ -367,6 +374,8 @@ runtime() {
       state=stale
       if [ "$actual" = "$desired" ]; then state=current; fi
     fi
+  elif [ "$YARD_KIND" = container ] && [ "$NESTED_E2E_VMS" != 1 ]; then
+    state=deferred
   fi
   if [ "$mode" = apply ]; then
     [ "$#" -eq 3 ] && [ "$installed" = true ] && [ "$actual" = "$2" ] && [ "$desired" = "$3" ] || die 'Herdr runtime plan is stale'
@@ -424,7 +433,7 @@ else
 fi
 
 assessment() {
-  local mode="$1" ready=false consequence desired target old result count observed=unknown installed version
+  local mode="$1" ready=false consequence desired target old result count observed=unknown installed version power
   target="incus:$INCUS_PROJECT/$YARD_INSTANCE_NAME/herdr"
   case "$action" in
     status|is-up|logs)
@@ -433,7 +442,10 @@ assessment() {
     pair) pair_assessment; return ;;
     sync)
       result=$(allowed_refusals)
-      if yard_running; then
+      power=$(yard_power) || power=unread
+      if [ "$power" = unread ]; then
+        result+="${result:+$'\n'}$yard_unread"
+      elif [ "$power" = RUNNING ]; then
         running || result+="${result:+$'\n'}Herdr Core is stopped; run '${PROG:-yard} herdr up'"
       else
         [ -n "$result" ] || svc_require_yard_running
@@ -528,7 +540,7 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
         [ "$sync_failed" = 0 ] || die 'Herdr is up, but project sync failed; see the error above, then run yard herdr sync' ;;
       is-up) yard_running && running && route_settled ;;
       status)
-        if ! yard_running; then printf 'Herdr: yard is stopped or unavailable\n'; exit; fi
+        if ! (yard_running) 2>/dev/null; then printf 'Herdr: yard is stopped or unavailable\n'; exit; fi
         if ! yexec test -x "$helper"; then printf 'Herdr: not installed\n'; exit; fi
         printf 'Minimum Core release: %s\n' "$HERDR_VERSION"
         if route_ready 2>/dev/null; then

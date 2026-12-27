@@ -17,10 +17,15 @@ cat > "$test_root/bin/incus" <<'INCUS'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1" in
-  list) [ "${HERDR_TEST_RUNNING:-no}" != unread ] || exit 1
+  list) case "${HERDR_TEST_RUNNING:-no}" in unread|no-project) exit 1 ;; esac
     if [ "${HERDR_TEST_RUNNING:-no}" = yes ]; then printf 'fixture,RUNNING\n'; fi ;;
   info) [ "${HERDR_TEST_RUNNING:-no}" = yes ] ;;
   query)
+    if [ "$2" = /1.0/projects ]; then
+      [ "${HERDR_TEST_RUNNING:-no}" != unread ] || exit 1
+      if [ "$HERDR_TEST_RUNNING" = no-project ]; then echo '["/1.0/projects/default"]'; else echo '["/1.0/projects/fixture"]'; fi
+      exit
+    fi
     if [ "${HERDR_TEST_DETACH:-ok}" = ok ] && grep -q '^config device remove ' "$HERDR_TEST_CALLS" 2>/dev/null; then
       jq -c 'del(.devices["herdr-ssh"]) | .devices //= {}' <<< "$HERDR_TEST_ROUTE"
     else printf '%s\n' "$HERDR_TEST_ROUTE"; fi ;;
@@ -324,6 +329,12 @@ if result=$(HERDR_TEST_RUNNING=no YARD_KIND=vm "$handler" sync 2>&1); then exit 
 [[ "$result" == *'container yards only'*'yard is not running'* ]]
 if result=$(HERDR_TEST_RUNNING=no "$handler" sync 2>&1); then exit 1; fi
 [[ "$result" != *'Herdr Core is stopped'* ]]
+# An unreadable yard is refused as such, never as stopped; before init its project is missing.
+if result=$(HERDR_TEST_RUNNING=unread YARD_KIND=vm "$handler" sync 2>&1); then exit 1; fi
+[[ "$result" == *'container yards only'*'could not read the yard state'* && "$result" != *'not running'* ]]
+if result=$(HERDR_TEST_RUNNING=unread "$handler" up 2>&1); then exit 1; fi
+[[ "$result" == *'could not read the yard state'* ]]
+HERDR_TEST_RUNNING=no-project "$handler" up | jq -e '.changed' >/dev/null
 printf '42\n' > "$HERDR_TEST_PID_PATH"
 steps=$("$handler" restart | jq -ce 'select(.changed) | .steps | select(.[0].desired == "running-after:42" and .[0].decision == "apply")')
 SUBYARD_RESOURCE_MODE=verify SUBYARD_RESOURCE_STEPS="$steps" "$handler" restart |
@@ -480,6 +491,8 @@ SUBYARD_RESOURCE_MODE=verify SUBYARD_RESOURCE_STEPS="$steps" "$handler" restart 
   [[ "$result" == *'ingress is not ready'*"${fp[office]} has authorization options"* ]]
   if result=$(HERDR_TEST_RUNNING=no "$handler" pair --from-host --all 2>&1); then exit 1; fi
   [[ "$result" == *'yard is not running'* ]]
+  if result=$(HERDR_TEST_RUNNING=unread "$handler" pair --from-host --all 2>&1); then exit 1; fi
+  [[ "$result" == *'could not read the yard state'* && "$result" != *'not running'* ]]
   chmod 0620 "$host_keys"
   if result=$(HERDR_TEST_LISTENER=down "$handler" pair --from-host --all 2>&1); then exit 1; fi
   [[ "$result" == *'ingress is not ready'*"could not read the owner account's authorized_keys"* ]]

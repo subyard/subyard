@@ -28,8 +28,9 @@ device_exists() {
 
 # The live route device as JSON, or null without one. A failed read fails.
 route_device() {
-  incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" |
-    jq -cn --arg device "$HERMES_DEVICE" 'input.devices | if type == "object" then .[$device] else error("no device map") end' ||
+  local body
+  body="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT")" &&
+    jq -cn --arg device "$HERMES_DEVICE" 'input.devices | if type == "object" then .[$device] else error("no device map") end' <<<"$body" ||
     die "could not read the devices of instance '$YARD_INSTANCE_NAME' (project $INCUS_PROJECT)"
 }
 
@@ -98,10 +99,9 @@ fingerprint_entries() {
   printf '%s' "$record" | sha256sum | awk '{print $1}'
 }
 
-device_fingerprint() {
-  local device entries=()
-  device="$(route_device)" || return 1
-  mapfile -t entries < <(jq -r 'objects | select(all(.[]; contains("\n") | not)) | to_entries[] | "\(.key)=\(.value)"' <<<"$device")
+device_fingerprint() { # <device>
+  local entries=()
+  mapfile -t entries < <(jq -r 'objects | select(all(.[]; contains("\n") | not)) | to_entries[] | "\(.key)=\(.value)"' <<<"$1")
   fingerprint_entries "${entries[@]}"
 }
 
@@ -121,10 +121,10 @@ route_configuration_matches() {
 }
 
 device_is_authorized() {
-  local marker fingerprint
-  device_exists || return 1
-  marker="$(ownership_marker)" || return 1
-  fingerprint="$(device_fingerprint)" || return 1
+  local marker device fingerprint
+  marker="$(ownership_marker)" || die 'could not read the Hermes route ownership'
+  device="$(route_device)" || exit 1
+  fingerprint="$(device_fingerprint "$device")" || return 1
   [ "$marker" = "$HERMES_OWNERSHIP_VERSION:$fingerprint" ] ||
     [ "$marker" = "$HERMES_OWNERSHIP_VERSION:pending:$fingerprint" ]
 }
@@ -133,7 +133,8 @@ device_is_authorized() {
 # release's down could drop the receipt and leave the route published.
 device_is_leftover() {
   local marker device listen
-  marker="$(ownership_marker)" && [ -z "$marker" ] || return 1
+  marker="$(ownership_marker)" || die 'could not read the Hermes route ownership'
+  [ -z "$marker" ] || return 1
   device="$(route_device)" || exit 1
   listen="$(jq -er --arg connect "tcp:127.0.0.1:$HERMES_GUEST_PORT" \
     'select(. == {type: "proxy", bind: "host", listen: .listen, connect: $connect}) | .listen' <<<"$device")" || return 1
@@ -150,10 +151,10 @@ refuse_unowned_device() {
 }
 
 device_is_active_owned() {
-  local marker fingerprint
-  device_exists || return 1
-  marker="$(ownership_marker)" || return 1
-  fingerprint="$(device_fingerprint)" || return 1
+  local marker device fingerprint
+  marker="$(ownership_marker)" || die 'could not read the Hermes route ownership'
+  device="$(route_device)" || exit 1
+  fingerprint="$(device_fingerprint "$device")" || return 1
   [ "$marker" = "$HERMES_OWNERSHIP_VERSION:$fingerprint" ]
 }
 
@@ -336,6 +337,7 @@ cmd_down() {
 }
 
 cmd_status() {
+  local route
   require_runtime_settings
   resolve_owner_address
   if guest_endpoint_ready; then
@@ -343,15 +345,17 @@ cmd_status() {
   else
     warn "guest loopback endpoint is not listening"
   fi
-  if route_matches; then
-    ok "owner route: tcp:$HERMES_OWNER_IP:$HERMES_DASHBOARD_HOST_PORT -> tcp:127.0.0.1:$HERMES_GUEST_PORT"
-  else
-    warn "owner route absent or divergent"
-  fi
+  # A failed read ends the subshell without an answer.
+  route="$(if route_matches; then printf yes; else printf no; fi 2>/dev/null)" || route=unknown
+  case "$route" in
+    yes) ok "owner route: tcp:$HERMES_OWNER_IP:$HERMES_DASHBOARD_HOST_PORT -> tcp:127.0.0.1:$HERMES_GUEST_PORT" ;;
+    no) warn "owner route absent or divergent" ;;
+    *) warn "owner route unreadable: whether it is published is unknown" ;;
+  esac
 }
 
 emit_resource_assessment() {
-  local action="$1" changed="$2" desired observed decision binding target consequence marker
+  local action="$1" changed="$2" desired observed decision binding target consequence device
   shift 2
   # Queries remain on the dedicated read contract.
   if [ "$action" != up ] && [ "$action" != down ]; then
@@ -365,17 +369,14 @@ emit_resource_assessment() {
   target="incus:$INCUS_PROJECT/$YARD_INSTANCE_NAME/$HERMES_DEVICE"
   desired=absent
   observed=absent
+  device="$(route_device)" || exit 1
+  if [ "$device" != null ]; then observed="sha256:$(device_fingerprint "$device")"; fi
   if [ "$action" = up ]; then
     desired="sha256:$(desired_route_fingerprint)"
-    observed=absent
-    if device_exists; then observed="sha256:$(device_fingerprint)"; fi
     # Active ownership and endpoint readiness are part of the same bounded route effect.
     if route_matches && owner_endpoint_ready; then observed="$desired"; else observed="pending:$observed"; fi
-  elif device_exists; then
-    observed="sha256:$(device_fingerprint)"
-  else
-    marker="$(ownership_marker)" || die 'could not read the Hermes route ownership'
-    [ -z "$marker" ] || observed=stale-ownership
+  elif [ "$observed" = absent ] && [ "$changed" = true ]; then
+    observed=stale-ownership
   fi
   decision=apply
   if [ "$changed" = false ]; then decision=skip; observed="$desired"; fi

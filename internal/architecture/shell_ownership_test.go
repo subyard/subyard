@@ -249,13 +249,10 @@ func TestProfilesReadIncusStateInMachineForm(t *testing.T) {
 	}
 	for call, want := range map[string]int{
 		`names="$(incus config device list "$yard")"`:              1,
-		"incus list \\\n  --project p":                             1,
 		`if ! incus info "$yard" >/dev/null; then`:                 1,
 		`run(['incus', 'config', 'show', name])`:                   1,
-		"incus list -f csv -c ns":                                  0,
 		"incus project list \\\n  --format json":                   0,
 		`self.incus("list", name, "-f", "csv")`:                    0,
-		`incus config device add "$yard" list proxy`:               0,
 		`warn "remove it: incus config device remove $yard route"`: 0,
 	} {
 		if got := len(humanIncusReads(call)); got != want {

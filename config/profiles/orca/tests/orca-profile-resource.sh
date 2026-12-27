@@ -82,8 +82,9 @@ chat_reset_state() {
   fi
 }
 case "${1:-}" in
-  info) [ ! -e "$state_root/missing-yard" ] ;;
-  list) if [ -e "$state_root/yard-stopped" ]; then printf '%s,STOPPED\n' "$2"; else printf '%s,RUNNING\n' "$2"; fi ;;
+  info) [ -z "${2:-}" ] || [ ! -e "$state_root/missing-yard" ] ;;
+  list) [ ! -e "$state_root/fail-list" ] || exit 1
+    if [ -e "$state_root/yard-stopped" ]; then printf '%s,STOPPED\n' "$2"; else printf '%s,RUNNING\n' "$2"; fi ;;
   file) exit 1 ;;
   query)
     if [ "$2" = '/1.0/instances?recursion=1&all-projects=true' ]; then
@@ -748,7 +749,7 @@ if ORCA_ADVERTISE_HOST=127.0.0.1 ORCA_HOST_PORT=17678 SUBYARD_RESOURCE_MODE="$pr
   "$ROOT/config/profiles/orca/resources/orca/handler.sh" up >"$TMP/unread-yard.out" 2>&1; then
   fail 'up assessed an unreadable yard as absent'
 fi
-grep -Fq 'could not read yard' "$TMP/unread-yard.out" || { cat "$TMP/unread-yard.out" >&2; fail 'up did not name the unreadable yard'; }
+grep -Fq 'could not read yard' "$TMP/unread-yard.out" && ! grep -Fq 'jq:' "$TMP/unread-yard.out" || { cat "$TMP/unread-yard.out" >&2; fail 'up did not name the unreadable yard'; }
 rm -f "$TMP/fail-instances"
 if [ "${1:-}" = --source-observer-fixture ]; then
   observer="$ROOT/config/profiles/orca/resources/orca/handler.sh"
@@ -910,6 +911,12 @@ done
   || fail 'pair restarted a stopped Orca service'
 [ "$(count_log '.pairing.url')" -eq 0 ] \
   || fail 'pair read a pairing capability while Orca was stopped'
+touch "$TMP/fail-list"
+if "$ROOT/config/profiles/orca/resources/orca/handler.sh" _runtime-contract observe >"$TMP/unread-power.out" 2>&1; then
+  fail 'the runtime observation took an unreadable yard state for a stopped yard'
+fi
+grep -Fq 'the yard state could not be read' "$TMP/unread-power.out" || { cat "$TMP/unread-power.out" >&2; fail 'the runtime observation did not name the unreadable yard state'; }
+rm -f "$TMP/fail-list"
 observation="$("$ROOT/config/profiles/orca/resources/orca/handler.sh" _runtime-contract observe)"
 jq -e '.state == "absent" and .actual == "" and .desired == ""' <<<"$observation" >/dev/null \
   || fail 'runtime contract observation did not distinguish an absent Orca installation'
