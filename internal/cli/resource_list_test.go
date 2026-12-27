@@ -29,7 +29,7 @@ ACTION="status status read-only not-needed"
 `
 
 // resourceListFixture has one resource for each kind of answer: machine and
-// server are selected, boot and plain are not, and network cannot run here for
+// server are selected, boot and plain are not, and guarded cannot run here for
 // two reasons at once.
 func resourceListFixture(t *testing.T) (*cliFixture, *rpcHandler, *testkit.Incus, string) {
 	t.Helper()
@@ -43,13 +43,13 @@ func resourceListFixture(t *testing.T) (*cliFixture, *rpcHandler, *testkit.Incus
 		"server":  up + "ACTION=\"link link external-change reversible\"\nPLAN_VERBS=\"down up link\"\n" + proxy("server", "loopback-or-tailscale") + "CLIENT=\"pairing-link link\"\n",
 		"boot":    "ACTION=\"up up bootstrap-change recreatable\"\n" + proxy("boot", "tailscale-only") + "BOOTSTRAP=profile\nCLIENT=pairing-link\n",
 		"plain":   up,
-		"network": up + "YARD_KINDS=vm\n",
+		"guarded": up + "YARD_KINDS=vm\n",
 	} {
 		directory := "config/profiles/" + name + "/"
 		fixture.Write(directory+"resources/"+name+".res", "HANDLER=handler.sh\nTITLE=\"The "+name+"\"\n"+resourceListActions+records, 0o600)
 		fixture.Write(directory+"handler.sh", "#!/bin/sh\necho guest-secret\necho guest-secret >&2\n[ \"$1\" = is-up ] || exit 9\n. \"$SUBYARD_REPOSITORY_ROOT/is-up\"\n", 0o700)
 	}
-	fixture.Write("config/profiles/network/profile.conf", "PROVISION_SCOPE=dedicated\n", 0o600)
+	fixture.Write("config/profiles/guarded/profile.conf", "PROVISION_SCOPE=dedicated\n", 0o600)
 	fixture.Write("is-up", "exit 0\n", 0o600)
 	fixture.Write(configsync.HostIDPath(fixture.ConfigHome), "Owner-Host\n", 0o600)
 	id := writeTestYardID(t, fixture.ConfigHome, "default")
@@ -108,7 +108,7 @@ func TestResourceListShowsEveryAppAndOnlyPlannableVerbs(t *testing.T) {
 		"server":  {true, "up", []string{"down", "up"}},
 		"boot":    {false, "", []string{"up"}},
 		"plain":   {false, "", []string{}},
-		"network": {false, "", []string{}},
+		"guarded": {false, "", []string{}},
 	} {
 		entry := byName[name]
 		if entry.Selected != want.selected || entry.State != want.state || !slices.Equal(entry.Plannable, want.plannable) || entry.Title != "The "+name {
@@ -125,7 +125,7 @@ func TestResourceListShowsEveryAppAndOnlyPlannableVerbs(t *testing.T) {
 		t.Errorf("unlisted verb: %v", fault)
 	}
 	var codes []string
-	for _, refusal := range byName["network"].Unsupported {
+	for _, refusal := range byName["guarded"].Unsupported {
 		if refusal.Text == "" {
 			t.Errorf("%s has no text", refusal.Code)
 		}
@@ -137,9 +137,9 @@ func TestResourceListShowsEveryAppAndOnlyPlannableVerbs(t *testing.T) {
 	// Two reasons of the profile itself are both reported.
 	handler.loaded.Environment["EXCLUSIVE_ENVIRONMENT_PROFILE"] = "server"
 	_, byName = listedResources(t, handler)
-	if entry := byName["network"]; len(entry.Unsupported) != 3 || entry.Unsupported[1].Code != "exclusive-role" ||
+	if entry := byName["guarded"]; len(entry.Unsupported) != 3 || entry.Unsupported[1].Code != "exclusive-role" ||
 		entry.Unsupported[2].Code != "dedicated-role-required" || entry.Unsupported[1].Text == "" {
-		t.Errorf("network in a reserved yard: %+v", entry.Unsupported)
+		t.Errorf("guarded in a reserved yard: %+v", entry.Unsupported)
 	}
 	handler.loaded.Environment["EXCLUSIVE_ENVIRONMENT_PROFILE"] = ""
 	// A selected app that cannot run here offers nothing and is not probed.
