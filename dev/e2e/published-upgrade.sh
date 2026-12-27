@@ -547,10 +547,13 @@ seed_openclaw_selection() {
 }
 
 verify_openclaw_notice() { # <update log>
-  grep -Fq 'the openclaw profile no longer exists; run yard -Y default profile disable openclaw.' "$1" \
-    || die 'the update did not say that the openclaw profile was removed'
+  local notice='the openclaw profile no longer exists; run yard -Y default profile disable openclaw.'
+  grep -Fq "$notice" "$1" || die 'the update did not say that the openclaw profile was removed'
+  operator_yard -Y default status >"$STATE_ROOT/openclaw-status.log" 2>&1 \
+    && grep -Fq "$notice" "$STATE_ROOT/openclaw-status.log" \
+    || { cat "$STATE_ROOT/openclaw-status.log" >&2; die 'yard status does not say that the openclaw profile was removed'; }
   operator_yard config validate >/dev/null || die 'the selection of the removed openclaw profile is not valid'
-  ok 'the update named the removed openclaw profile'
+  ok 'the update and yard status named the removed openclaw profile'
 }
 
 # The selection stays through the rollback and the update after it.
