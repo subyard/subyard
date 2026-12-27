@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "readiness",
+  "operationId": "readiness",
+  "result": {
+    "schemaVersion": 1,
+    "running": true,
+    "freshness": "current",
+    "observedAt": "2026-01-02T03:04:05Z",
+    "records": [
+      {
+        "kind": "security",
+        "state": "ready",
+        "findings": []
+      },
+      {
+        "kind": "resource",
+        "profile": "sample",
+        "name": "demo",
+        "state": "drift",
+        "findings": [
+          {
+            "id": "core-stopped",
+            "reason": "The service is not running",
+            "repair": {
+              "command": "demo",
+              "arguments": [
+                "run"
+              ],
+              "yard": "default"
+            }
+          }
+        ]
+      },
+      {
+        "kind": "resource",
+        "profile": "sample",
+        "name": "other",
+        "state": "unknown",
+        "findings": [],
+        "diagnostic": {
+          "code": "deadline",
+          "text": "profile check reason=deadline"
+        }
+      }
+    ],
+    "sshAgent": {
+      "state": "unlocked",
+      "expiresAt": "2026-01-02T05:04:05Z",
+      "remainingSeconds": 7200
+    }
+  }
+}

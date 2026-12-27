@@ -37,7 +37,19 @@
         "requested": true,
         "effective": true,
         "reason": "explicit-selection",
-        "sourceGroup": "local overrides"
+        "sourceGroup": "local overrides",
+        "provenance": [
+          {
+            "action": "add",
+            "scope": "shared",
+            "role": "Git scalar settings"
+          },
+          {
+            "action": "list",
+            "scope": "yard",
+            "role": "scalar settings"
+          }
+        ]
       },
       {
         "name": "resource-only",

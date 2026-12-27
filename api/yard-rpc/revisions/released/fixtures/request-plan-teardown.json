@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-teardown",
+  "operationId": "operation-teardown",
+  "method": "operation.plan",
+  "params": {
+    "command": "teardown",
+    "arguments": [],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

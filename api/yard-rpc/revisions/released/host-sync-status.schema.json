@@ -100,6 +100,38 @@
         },
         "available": {
           "type": "boolean"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "maxLength": 1024
+              },
+              "state": {
+                "type": "string",
+                "maxLength": 128,
+                "examples": [
+                  "conflicted",
+                  "staged",
+                  "unstaged",
+                  "untracked"
+                ]
+              }
+            },
+            "required": [
+              "path",
+              "state"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 64
+        },
+        "pathsOmitted": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [

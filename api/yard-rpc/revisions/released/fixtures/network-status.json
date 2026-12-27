@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "network-status",
+  "result": {
+    "schemaVersion": 1,
+    "isolation": {
+      "desired": true,
+      "applied": true
+    },
+    "convergence": "unknown",
+    "links": [
+      {
+        "a": "alpha",
+        "b": "default"
+      }
+    ],
+    "ports": [
+      {
+        "from": "alpha",
+        "to": "pool",
+        "protocol": "tcp",
+        "port": 22,
+        "profile": "demo"
+      },
+      {
+        "from": "default",
+        "to": "alpha",
+        "protocol": "udp",
+        "port": 53
+      }
+    ],
+    "services": [
+      {
+        "from": "alpha",
+        "protocol": "tcp",
+        "port": 5432,
+        "destination": "gateway",
+        "profile": "demo"
+      },
+      {
+        "from": "alpha",
+        "protocol": "tcp",
+        "port": 443,
+        "destination": "lan",
+        "profile": "demo"
+      }
+    ],
+    "unread": [
+      {
+        "yard": "beta",
+        "reason": "both yards/beta/config.env and yards/beta.env exist. Merge their settings into one file and remove the other (next: merge the named files into one, then run config validate)"
+      }
+    ]
+  }
+}
