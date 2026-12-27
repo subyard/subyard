@@ -17,6 +17,7 @@ incus-seed-remote.sh
 init-extras-convergence.sh
 init-network-convergence.sh
 install-incus-data-home.sh
+agent-skills-probe.sh
 opencode-agent-defaults.sh
 power-reconciler-systemd-255-launch.sh
 power-reconciler-systemd.sh

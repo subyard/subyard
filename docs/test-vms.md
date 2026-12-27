@@ -509,8 +509,8 @@ and provider disable while preserving
 the pool process and an unrelated user skill. It installs native Codex, Claude Code and
 OpenCode clients after skill delivery and queries their loaders from a separate disposable
 Git project inside the yard. The skill content comes from the installed runtime; no Subyard
-checkout is mounted there. Codex uses `skills/list`; OpenCode requires its native `debug skill`
-command; Claude's startup stream and outgoing skill metadata use a loopback mock API with a
+checkout is mounted there. Codex uses `skills/list`; OpenCode 2.x lists skills through its
+`skill.list` API operation; Claude's startup stream and outgoing skill metadata use a loopback mock API with a
 synthetic key. These checks establish native metadata discovery, without provider credentials
 or model inference. Description-based model selection and comprehension remain separate
 checks. This lane allocates no emulator and does not replace the ordinary SDK/build gate.
