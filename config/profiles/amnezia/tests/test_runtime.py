@@ -116,7 +116,7 @@ acquire_lease() {
                         self.assertEqual(receiver.recv(32), b'READY=1')
                         self.assertEqual(control.Handler.timeout, 10)
                         with mock.patch.object(control.Handler, 'timeout', 0.05), \
-                                socket.create_connection(('127.0.0.1', server.server_port), timeout=10) as idle:
+                                socket.create_connection(('127.0.0.1', server.server_port), timeout=5) as idle:
                             self.assertEqual(idle.recv(1), b'')
                         control.probe('127.0.0.1', server.server_port)
                         connection = mock.MagicMock()

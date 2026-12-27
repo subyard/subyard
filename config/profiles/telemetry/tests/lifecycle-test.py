@@ -1183,7 +1183,7 @@ for path, value in (
             self.assertFalse(guest.Runtime.running_no_new_privs(runtime,fields))
             self.assertFalse(guest.Runtime.running_no_new_privs(runtime,dict(ActiveState='active',MainPID='0')))
         finally:
-            process.communicate(timeout=10)
+            process.communicate(timeout=3)
 
     def test_type_wide_incuseffective_envelope_admits_only_fixed_startup(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as name:

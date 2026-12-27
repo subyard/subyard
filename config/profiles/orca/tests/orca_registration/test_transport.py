@@ -105,7 +105,7 @@ class TransportTests(unittest.TestCase):
         def stall(request, _):
             requests.append(request["method"])
             received.set()
-            release.wait(10)
+            release.wait(3)  # A client still waiting then has ignored its limit.
 
         self.server(stall)
         self.addCleanup(release.set)
@@ -538,7 +538,7 @@ class LostAddResendTests(unittest.TestCase):
         self.addCleanup(worker.join, 10)
 
         def run():
-            rpc = RuntimeRPC(meta, timeout=10, deadline=time.monotonic() + 30)
+            rpc = RuntimeRPC(meta, timeout=3, deadline=time.monotonic() + 30)
             reconcile(discover(str(workspaces), recursive=False), rpc, str(state), deadline=time.monotonic() + 30)
 
         publish("X")

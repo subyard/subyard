@@ -164,7 +164,7 @@ func TestResourceReadinessSkipsStoppedYardAndUnansweredIsUp(t *testing.T) {
 		t.Fatalf("stopped yard was probed: %v", got)
 	}
 	// The probe runs out of time only after it recorded its call.
-	ctx := testkit.ContextExpiringWhen(t, func() bool { return readCalls(t, calls) != nil })
+	ctx := testkit.ContextExpiringWhen(t, func() bool { return len(readCalls(t, calls)) > 0 })
 	if got := runtime.resourceStatus(ctx, true); len(got) != 1 || got[0].State != "?" || got[0].Hint != "" {
 		t.Fatalf("unanswered is-up: %+v", got)
 	}

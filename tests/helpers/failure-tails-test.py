@@ -23,7 +23,7 @@ class FailureTailsTest(unittest.TestCase):
 
             def invoke(state=root, marker='fixture-owned'):
                 return subprocess.run([sys.executable, '-B', str(helper), str(state), marker],
-                                      capture_output=True, timeout=10)
+                                      capture_output=True, timeout=3)
             result = invoke()
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b'complete diagnostic', result.stderr)

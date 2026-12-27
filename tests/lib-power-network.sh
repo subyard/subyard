@@ -619,7 +619,7 @@ if MOCK_INCUS_EXEC_HANG=1 SUBYARD_INCUS_AGENT_WAIT_TIMEOUT=1 \
   incus_wait_instance_agent test-project test-yard; then
   fail "hung instance agent probe returned success"
 fi
-[ "$((SECONDS - started))" -le 10 ] || fail "hung instance agent probe exceeded its deadline"
+[ "$((SECONDS - started))" -le 4 ] || fail "hung instance agent probe exceeded its deadline"
 
 # --- NetworkManager guard: shared rule vectors (also run by the Go hostruntime tests) ---
 eval "$original_guard_state"

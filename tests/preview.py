@@ -344,7 +344,7 @@ class PreviewTest(unittest.TestCase):
         return process
 
     def request(self, path="/", method="GET"):
-        connection = http.client.HTTPConnection(*ADDRESS, timeout=10)
+        connection = http.client.HTTPConnection(*ADDRESS, timeout=3)
         try:
             connection.request(method, path)
             response = connection.getresponse()

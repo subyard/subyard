@@ -469,7 +469,7 @@ func TestServeDrainsSealedSpoolAndStopsWithDirectoryLocked(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(4 * time.Second): // Below the five seconds the server may take to shut down.
 		t.Fatal("stalled producer blocked collector shutdown")
 	}
 	if _, err := os.Stat(filepath.Join(spool, fixtureSpoolStream("busy")+".open")); err != nil {

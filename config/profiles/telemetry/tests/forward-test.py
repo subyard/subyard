@@ -24,7 +24,7 @@ class ForwardTest(unittest.TestCase):
                 while server.slots._value and time.monotonic() < deadline:
                     time.sleep(0.01)
                 self.assertEqual(server.slots._value, 0)
-                with socket.create_connection(server.server_address, timeout=10) as excess:
+                with socket.create_connection(server.server_address, timeout=3) as excess:
                     self.assertEqual(excess.recv(1), b'')
                 self.assertEqual(server.slots._value, 0)
             finally:
