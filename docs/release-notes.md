@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.43.0
 
 ### The `openclaw` profile is removed
 
