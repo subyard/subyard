@@ -163,7 +163,8 @@ for adapter in .agents/skills .claude/skills .config/opencode/skills .pi/agent/s
 done
 # Native loader probe with no accounts: clients are installed after skill delivery.
 for client in codex opencode claude; do
-  guest timeout --kill-after=5 300 bash -s < "$runtime/config/agents/$client/provision.sh"
+  guest timeout --kill-after=5 300 bash -s \
+    < <(cat "$runtime/scripts/lib/download.sh" "$runtime/config/agents/$client/provision.sh")
 done
 metadata="$(python3 - "$runtime/config/skills/core/subyard-environment/SKILL.md" <<'PY'
 from pathlib import Path

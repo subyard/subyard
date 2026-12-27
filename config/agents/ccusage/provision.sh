@@ -97,7 +97,7 @@ archive="$tmp/${package}-${VERSION}.tgz"
 # Subyard streams this script behind the download helper; a direct run loads it.
 # shellcheck source=scripts/lib/download.sh
 declare -F subyard_download_https_atomic >/dev/null \
-  || . "$(dirname "${BASH_SOURCE[0]}")/../../../scripts/lib/download.sh"
+  || . "$(dirname "${BASH_SOURCE[0]:?a streamed script needs scripts/lib/download.sh in front of it}")/../../../scripts/lib/download.sh"
 status=0
 subyard_download_https_atomic --checksum "$EXPECTED_SHA256" "$url" "$archive" || status=$?
 [ "$status" != 3 ] || die "checksum mismatch for $package@$VERSION"

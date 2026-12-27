@@ -615,7 +615,7 @@ trap cleanup EXIT
 # Subyard streams this script behind the download helper; a direct run loads it.
 # shellcheck source=scripts/lib/download.sh
 declare -F subyard_download_https_atomic >/dev/null \
-  || . "$(dirname "${BASH_SOURCE[0]}")/../../../scripts/lib/download.sh"
+  || . "$(dirname "${BASH_SOURCE[0]:?a streamed script needs scripts/lib/download.sh in front of it}")/../../../scripts/lib/download.sh"
 
 # The official installer verifies the binary against the release manifest's SHA-256 and runs
 # `claude install`, which publishes the layout Claude's own updater maintains.

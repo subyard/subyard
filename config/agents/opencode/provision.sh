@@ -132,7 +132,7 @@ fi
 # Subyard streams this script behind the download helper; a direct run loads it.
 # shellcheck source=scripts/lib/download.sh
 declare -F subyard_download_https_atomic >/dev/null \
-  || . "$(dirname "${BASH_SOURCE[0]}")/../../../scripts/lib/download.sh"
+  || . "$(dirname "${BASH_SOURCE[0]:?a streamed script needs scripts/lib/download.sh in front of it}")/../../../scripts/lib/download.sh"
 if [ ! -x "$INSTALL_BIN" ]; then
   printf 'Installing OpenCode for %s with the official installer\n' "$DEV_USER"
   # Download completely before running anything.

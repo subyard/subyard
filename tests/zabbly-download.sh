@@ -69,6 +69,16 @@ case "$ZABBLY_TEST_SCENARIO" in
       *) printf 'key\n' >> "$output"; printf '206' ;;
     esac
     ;;
+  changed) # The file changed between two parts, so only a whole one is right.
+    case "$count" in
+      1) printf 'old-' >> "$output"; printf '200'; exit 18 ;;
+      *) printf 'key\n' >> "$output"; printf '206' ;;
+    esac
+    ;;
+  refused-*)
+    printf '302'
+    exit "${ZABBLY_TEST_SCENARIO#*-}"
+    ;;
   hang)
     printf 'partial' > "$output"
     : > "$ZABBLY_TEST_COUNT.started"
@@ -137,11 +147,25 @@ run_scenario resume "$key" --checksum "$sha" --max-bytes 100 || fail "a stalled 
 grep -Fq -- '--connect-timeout 20 --speed-limit 1024 --speed-time 120 --continue-at - --max-filesize 100 --output' \
   "$ZABBLY_TEST_CURL_LOG" || fail 'a verified download lost its stall or size limit'
 run_scenario success "$key" --checksum "$(printf 'new-key\n' | sha1sum | cut -d' ' -f1)" || fail 'a SHA-1 checksum was refused'
+run_scenario changed "$key" --checksum "$(printf 'key\n' | sha256sum | cut -d' ' -f1)" \
+  || fail "a file that changed between two parts was not fetched whole: $(cat "$TMP/err")"
+[ "$(cat "$key")" = key ] && [ "$(cat "$ZABBLY_TEST_COUNT")" = 3 ] || fail 'a changed file was not fetched whole once'
 printf 'known-good\n' > "$key"
+status=0
+run_scenario changed "$key" --checksum "$(printf '%064d' 0)" || status=$?
+[ "$status" = 3 ] && [ "$(cat "$key")" = known-good ] && [ "$(cat "$ZABBLY_TEST_COUNT")" = 3 ] \
+  || fail 'a wrong whole file after a restart was accepted or retried'
 status=0
 run_scenario success "$key" --checksum "$(printf '%064d' 0)" || status=$?
 [ "$status" = 3 ] && [ "$(cat "$key")" = known-good ] && [ "$(cat "$ZABBLY_TEST_COUNT")" = 1 ] \
   || fail 'a wrong checksum was accepted or retried'
+
+for expected in '1 redirected to an address that is not https' '63 the file is larger than allowed'; do
+  status=0
+  run_scenario "refused-${expected%% *}" "$key" || status=$?
+  [ "$status" = 1 ] && [ "$(cat "$ZABBLY_TEST_COUNT")" = 1 ] && grep -Fq "${expected#* }" "$TMP/err" \
+    || fail "curl exit ${expected%% *} has the wrong hint: $(cat "$TMP/err")"
+done
 
 # Requests that are refused before any connection.
 refused() { # MESSAGE ARGUMENTS
@@ -149,12 +173,15 @@ refused() { # MESSAGE ARGUMENTS
   shift
   rm -f "$ZABBLY_TEST_CURL_LOG"
   subyard_download_https_atomic "$@" 2>"$TMP/err" || status=$?
-  [ "$status" = 2 ] && [ ! -e "$ZABBLY_TEST_CURL_LOG" ] && grep -Fq "$message" "$TMP/err" \
+  [ "$status" = 2 ] && [ ! -e "$ZABBLY_TEST_CURL_LOG" ] && grep -Fq -- "$message" "$TMP/err" \
     || fail "not refused ($message): $(cat "$TMP/err")"
 }
 refused 'http://pkgs.zabbly.com/key.asc is not an https:// URL' http://pkgs.zabbly.com/key.asc "$key"
-refused 'the URL contains credentials' https://user:canary@pkgs.zabbly.com/key.asc "$key"
-! grep -Fq canary "$TMP/err" || fail 'a refusal shows credentials'
+for scheme in https:// http:// HTTPS:// https:/ ''; do
+  refused 'the URL contains credentials' "${scheme}user:canary@pkgs.zabbly.com/key.asc" "$key"
+  ! grep -Fq canary "$TMP/err" || fail "a refusal shows the credentials of a $scheme URL"
+done
+(set +e; refused '--max-bytes has no value' --max-bytes) || exit 1
 refused 'the checksum is not valid' --checksum '' https://pkgs.zabbly.com/key.asc "$key"
 (command() { return 1; }; refused 'curl is missing; install it' https://pkgs.zabbly.com/key.asc "$key") || exit 1
 
@@ -171,5 +198,21 @@ for signal in TERM HUP; do
   for _ in $(seq 100); do [ -n "$(partial)" ] || break; command sleep 0.1; done
   [ -z "$(partial)" ] && [ "$(cat "$key")" = known-good ] || fail "$signal left a partial file"
 done
+
+# A script that is streamed without the helper names it.
+for script in config/agents/{ccusage,claude,codex,opencode}/provision.sh config/profiles/herdr/resources/herdr/install-core.sh; do
+  loader="$(grep -A1 '^declare -F subyard_download_https_atomic' "$ROOT/$script")" || fail "$script has no loader"
+  if printf '%s\n' "$loader" | bash -euo pipefail -s 2>"$TMP/err"; then fail "$script accepted a missing helper"; fi
+  grep -Fq 'needs scripts/lib/download.sh in front of it' "$TMP/err" || fail "$script: $(cat "$TMP/err")"
+done
+
+# The lint finds a direct call in an argument list, but no package list.
+git init -q "$TMP/tree"
+mkdir -p "$TMP/tree/internal" "$TMP/tree/scripts"
+printf '%s\n' 'exec.Command("curl", url)' 'exec.Command("curl", "-f")' 'packages := []string{"curl", "jq"}' > "$TMP/tree/internal/a.go"
+printf '%s\n' 'run(["curl", url])' 'run(["wget", *arguments])' 'packages = ["curl", "jq"]' > "$TMP/tree/scripts/a.py"
+if (cd "$TMP/tree" && python3 "$ROOT/dev/lint-downloads.py") 2>"$TMP/err"; then fail 'the lint accepted direct downloads'; fi
+[ "$(cut -d: -f1,2 "$TMP/err" | paste -sd' ')" = 'internal/a.go:1 internal/a.go:2 scripts/a.py:1 scripts/a.py:2' ] \
+  || fail "the lint found other lines: $(cat "$TMP/err")"
 
 printf 'PASS: bounded atomic HTTPS downloads\n'
