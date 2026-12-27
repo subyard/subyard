@@ -231,11 +231,9 @@ or its assets; the pinned candidate determines available tooling and validation 
 ## External checks
 
 The frozen profile-owned `tests/e2e/external-obligations.json` manifests determine external gates.
-Boolean `required` defaults to `true` when absent. The shipped GitHub App live API, Hermes provider,
-OpenClaw staging gateway and QA broker checks declare `required: false`: they stay `not-run`, need no
-deferral, and acceptance and publication report them as `external_optional_not_run`. Synthetic
-checks do not prove live API/provider behavior or deployed Convex allocation, concurrency and
-exhaustion. A required external check that has not run needs an explicitly authorized deferral,
+Boolean `required` defaults to `true` when absent. The shipped GitHub App live API and Hermes
+provider checks declare `required: false`: they stay `not-run`, need no deferral, and acceptance and publication report them as `external_optional_not_run`. Synthetic
+checks do not prove live API or provider behavior. A required external check that has not run needs an explicitly authorized deferral,
 passed as `publish --defer PROFILE:ID` with a reason and authorization reference (see
 [exceptions](#explicit-publication-exceptions)); failed, unknown or malformed external results block
 publication. A deferral cannot waive CI or VM gates.

@@ -165,6 +165,8 @@ func (m *RetiredLeftovers) plan(ctx context.Context) ([]retiredYardPlan, []strin
 	var warnings []string
 	var refusals []error
 	for _, target := range targets {
+		// Also without a release change: an update prints only its final inspection.
+		warnings = append(warnings, target.Loaded.RemovedProfileNotices()...)
 		yard := target.Loaded.Context
 		instance, err := target.Runtime.Incus.Instance(ctx, yard.IncusProject, yard.YardInstanceName)
 		if errors.Is(err, ports.ErrInstanceNotFound) {

@@ -25,6 +25,13 @@ type RetiredComponent struct {
 	// GuestCleanup names a guest Python program under config/ that removes what
 	// the removed component left in its namespace: "assess" exits 10 while work remains.
 	GuestCleanup string `json:"guest_cleanup,omitempty"`
+	// Notice tells the operator of a yard that still selects the removed profile
+	// what stays in the yard, with the commands. A release transition takes at
+	// most 512 characters with the line that names the yard and the profile.
+	Notice string `json:"notice,omitempty"`
+	// Consumers keep stored credentials of the removed component manageable:
+	// their files are never written again and go with the credential.
+	Consumers []Consumer `json:"consumers,omitempty"`
 }
 
 type RetiredComponentRoute struct {
@@ -89,6 +96,12 @@ func LoadRetired(root string) ([]RetiredComponent, error) {
 		}
 		if component.GuestCleanup != "" && !retiredGuestCleanup.MatchString(component.GuestCleanup) {
 			return nil, errors.New("invalid retired guest cleanup")
+		}
+		if component.Notice != "" && (component.Kind != "profile" || !textSafe(component.Notice)) {
+			return nil, errors.New("invalid retired profile notice")
+		}
+		if _, err := (Definition{SchemaVersion: 1, Name: component.ID, Consumers: component.Consumers}).Metadata(); err != nil {
+			return nil, fmt.Errorf("invalid retired credential consumer: %w", err)
 		}
 		for _, key := range component.AdoptionKeys {
 			if !strings.HasPrefix(key, "user.subyard.") || !textSafe(key) || strings.ContainsAny(key, " \t\r\n") {

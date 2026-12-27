@@ -26,6 +26,8 @@ func TestRetiredDeclarationHasNoExecutableAuthority(t *testing.T) {
 		`{"schema_version":1,"components":[{"kind":"profile","id":"old","route":{"marker_key":"user.subyard.old","device_name":"old-dashboard","guest_port":3000,"remove":true,"defer":true}}]}`,
 		`{"schema_version":1,"components":[{"kind":"profile","id":"old","guest_cleanup":"../scripts/cleanup.sh"}]}`,
 		`{"schema_version":1,"components":[{"kind":"route","id":"old","route":{"marker_key":"user.subyard.old","device_name":"old-dashboard","guest_port":3000,"remove":true}}]}`,
+		`{"schema_version":1,"components":[{"kind":"profile","id":"old","notice":"two\nlines"}]}`,
+		`{"schema_version":1,"components":[{"kind":"profile","id":"old","consumers":[{"id":"old-env","zone":"*","path":"../old/{zone}.env","format":"file"}]}]}`,
 	} {
 		testkit.WriteFile(t, path, []byte(content), 0644)
 		if _, err := LoadRetired(root); err == nil {

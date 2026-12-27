@@ -256,6 +256,20 @@ func (settings Catalog) RetiredProfile(name string) bool {
 	})
 }
 
+// RemovedProfileNotices tell the operator of a yard that still selects a
+// removed profile how to remove the selection and what the profile left.
+func (loaded Loaded) RemovedProfileNotices() []string {
+	yard := loaded.Context.YardName
+	var notices []string
+	for _, component := range loaded.Catalog.retired {
+		if component.Notice == "" || !slices.Contains(loaded.EnvironmentProfiles.Requested, component.ID) {
+			continue
+		}
+		notices = append(notices, fmt.Sprintf("yard %s: the %s profile no longer exists; run yard -Y %s profile disable %s. %s", yard, component.ID, yard, component.ID, component.Notice))
+	}
+	return notices
+}
+
 // RetiredSetting reports whether the catalog discards a removed setting.
 func (settings Catalog) RetiredSetting(name string) bool {
 	if isRetiredSetting(name) {

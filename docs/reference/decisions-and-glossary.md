@@ -20,8 +20,7 @@ acceptance. Superseded alternatives and execution reports belong in Git history.
 Subyard provides reusable development isolation, protecting personal data and the host from
 mistakes by autonomous coding tools. It is not inherently a production application platform.
 Coding tools and environment profiles are independent: Codex, Claude, OpenCode, and pi are
-tools; Android and OpenClaw describe codebases and environment requirements. OpenClaw
-development does not imply running a live OpenClaw service or calling providers in tests.
+tools; Android describes a codebase and its environment requirements.
 
 The trust boundary is the host. Agents are trusted peers of one operator and may intentionally
 use that operator's subscription. Subyard does not promise to hide supplied credentials from all
@@ -913,14 +912,6 @@ Gateway lock (one config process), active-runner (one shared-state writer), and 
 cannot fence stale runtime, so the owning lifecycle must stop the holder before next grant.
 Subscription model auth needs manual private writable single-writer storage, not a read-only
 OAuth copy. Native credential distribution does not hide tokens from receiving workers.
-
-For integrations using the upstream self-hostable Convex QA broker, the native harness's
-pool/lease API remains application-owned. Workers share a broker origin independent of checkout
-copies; driver and SUT/group resources differ. Acquire distributes full payload, so moving the
-database does not make a token hider. L1 root can access yard-owned runtime data, while L2
-without yard socket has only its client API. Protected durable static inputs and their
-materialized consumers are distinct. Broker availability and application-specific live behavior
-remain owning-profile/external acceptance, not core guarantees.
 
 <a id="profile-boundaries"></a>
 

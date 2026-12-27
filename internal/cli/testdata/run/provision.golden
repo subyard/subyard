@@ -19,7 +19,6 @@ Provisionable profiles:
   android
   github
   hermes
-  openclaw
   subyard-dev
   test-vms-client
 --- stderr

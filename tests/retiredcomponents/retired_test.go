@@ -25,7 +25,7 @@ func TestRetiredComponentDataPreservesSupportedInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := []string{"aiobserver", "paseo", "openlit"}
+	expected := []string{"aiobserver", "paseo", "openlit", "openclaw"}
 	var ids []string
 	for _, component := range components {
 		ids = append(ids, component.ID)
@@ -46,6 +46,13 @@ func TestRetiredComponentDataPreservesSupportedInputs(t *testing.T) {
 	}
 	if !slices.Equal(components[0].Settings, []string{"AI_OBSERVER_HOST_PORT"}) || len(components[2].Settings) != 0 {
 		t.Fatal("removed settings inventory changed")
+	}
+	var consumers []string
+	for _, consumer := range components[3].Consumers {
+		consumers = append(consumers, consumer.ID+" "+consumer.Path)
+	}
+	if components[3].Route != nil || components[3].Notice == "" || !slices.Equal(consumers, []string{"staging-env staging/{zone}.env", "qa-secrets qa-pool/secrets.env", "qa-pool qa-pool/pool.jsonl"}) {
+		t.Fatalf("stored OpenClaw credentials lost their files: %v", consumers)
 	}
 	for _, suffix := range []string{"CHECK", "CLEANUP", "COMMAND", "CONFIG", "CONFIG_DEST", "DEPENDS", "HEALTH", "PERSIST", "PROJECTS_CHANGED", "PROVISION", "RULES", "RULES_DEST"} {
 		if !slices.Contains(components[1].Settings, "AGENT_paseo_"+suffix) {
@@ -96,7 +103,7 @@ func TestShippedRetiredSettingsAndAliasesRemainReadable(t *testing.T) {
 				if aliases {
 					names = []string{"AGENTS", "YARD_PROFILES"}
 				}
-				content := names[0] + "='aiobserver paseo'\n" + names[1] + "=openlit\nOPENLIT_HOST_PORT=24318\nAI_OBSERVER_HOST_PORT=8080\nAGENT_paseo_COMMAND=retained\n"
+				content := names[0] + "='aiobserver paseo'\n" + names[1] + "='openlit openclaw'\nOPENLIT_HOST_PORT=24318\nAI_OBSERVER_HOST_PORT=8080\nAGENT_paseo_COMMAND=retained\n"
 				path := filepath.Join(home, location)
 				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 					t.Fatal(err)
@@ -106,7 +113,7 @@ func TestShippedRetiredSettingsAndAliasesRemainReadable(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !slices.Equal(loaded.Integrations.Retired, []string{"aiobserver", "paseo"}) || len(loaded.Integrations.Effective) != 0 || !slices.Equal(loaded.EnvironmentProfiles.Requested, []string{"openlit"}) || len(loaded.EnvironmentProfiles.Effective) != 0 {
+				if !slices.Equal(loaded.Integrations.Retired, []string{"aiobserver", "paseo"}) || len(loaded.Integrations.Effective) != 0 || !slices.Equal(loaded.EnvironmentProfiles.Requested, []string{"openlit", "openclaw"}) || len(loaded.EnvironmentProfiles.Effective) != 0 {
 					t.Fatal("retired input authority changed")
 				}
 				for _, key := range []string{"AI_OBSERVER_HOST_PORT", "OPENLIT_HOST_PORT", "AGENT_paseo_COMMAND"} {

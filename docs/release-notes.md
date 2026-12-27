@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### The `openclaw` profile is removed
+
+- Subyard no longer ships the `openclaw` profile, `yard staging` and `yard qa-pool`. A yard that still
+  selects the profile updates, starts and is removed as before; the selection is ignored.
+- If you use its staging gateway or QA broker, remove their containers before the update with
+  `yard staging destroy ZONE` and `yard qa-pool destroy`; without `--purge` both keep the data.
+- To remove the selection, run `yard -Y NAME profile disable openclaw`. If the profile is selected in
+  the shared settings, add `--scope shared --git`. Until then `yard update`, `yard status` and `yard init`
+  repeat this advice.
+- Containers that you did not remove restart with the yard, and no Subyard command manages them. In
+  `yard -Y NAME shell --root`, list them with `docker ps -a --filter label=subyard.staging=1` and
+  `docker ps -a --filter label=subyard.qa-broker=1`, then remove each with `docker rm -f CONTAINER`.
+- `/srv/env-secrets/staging-ZONE/staging.env`, and `secrets.env` and `pool.jsonl` in
+  `/srv/env-secrets/qa-pool`, hold secrets in plaintext and stay after `docker rm -f`. Delete them in the
+  same shell when you no longer need them; other files in `/srv/env-secrets` belong to your projects.
+- Data in `/srv/staging` and `/srv/qa-pool`, the installed Node, pnpm and Python tools, caches, images
+  and an optional rootless Docker service stay in the yard. Stop that service with
+  `yard -Y NAME shell -- dockerd-rootless-setuptool.sh uninstall`.
+- Credentials for `staging-env`, `qa-secrets` and `qa-pool` stay encrypted in the ledger and keep
+  syncing, but their files are no longer written. `yard keys delete ID` deletes a credential with its
+  file. `yard keys move` refuses an exclusive one: add the value again with `--consumer none`, then
+  delete the old one. Your own files in `~/.config/subyard/overrides/host/staging` and `qa-pool` are not
+  used any more.
+- A project added with `--target openclaw` keeps its files. `yard down` and `yard remove` work; `yard up`
+  is refused.
+- After a rollback to 0.42.1 the profile and its commands work again.
+
 ### Orca 1.4.323
 
 - Orca is updated from 1.4.291 to [1.4.323](https://github.com/stablyai/orca/releases/tag/v1.4.323).
@@ -40,8 +67,8 @@
 
 ### Agent downloads
 
-- Installing OpenCode, ccusage or the Node of the `openclaw` profile no longer fails when the download
-  server has a short outage: the download is retried for up to two minutes.
+- Installing OpenCode or ccusage no longer fails when the download server has a short outage: the
+  download is retried for up to two minutes.
 
 ### The yard option after the command
 

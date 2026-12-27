@@ -137,13 +137,11 @@ rpc_negotiate() { # <engine> <engine-version> <protocol-version> <compatible|inc
   esac
 }
 
-staging_canary="$(mktemp --suffix=.env "$ROOT/config/staging/.package-canary.XXXXXX")"
-qa_canary="$(mktemp "$ROOT/config/qa-pool/.package-canary.XXXXXX")"
-untracked_canary="$(mktemp --suffix=.txt "$ROOT/config/staging/.package-untracked-canary.XXXXXX")"
-printf 'ignored staging secret\n' > "$staging_canary"
-printf 'ignored qa secret\n' > "$qa_canary"
+ignored_canary="$(mktemp --suffix=.env "$ROOT/config/profiles/.package-canary.XXXXXX")"
+untracked_canary="$(mktemp --suffix=.txt "$ROOT/config/.package-untracked-canary.XXXXXX")"
+printf 'ignored profile secret\n' > "$ignored_canary"
 printf 'untracked public input\n' > "$untracked_canary"
-chmod 0600 "$staging_canary" "$qa_canary" "$untracked_canary"
+chmod 0600 "$ignored_canary" "$untracked_canary"
 # A newly added profile must package without requiring a staged Git entry.
 fixture_profile="$ROOT/config/profiles/package-fixture"
 mkdir -p "$fixture_profile/cmd/worker" "$fixture_profile/tests"
@@ -235,14 +233,14 @@ grep -Fxq './bin/yard' "$bundle_list" \
 # Every profile owns its asset inventory; packaging must preserve all runtime
 # inputs, including hooks, regardless of the user's selected profiles.
 while IFS= read -r -d '' profile_asset; do
+  [ "$ROOT/$profile_asset" != "$ignored_canary" ] || continue
   case "$profile_asset" in */tests/*|*.go|*.rs|*/Cargo.toml|*/Cargo.lock|*/go.mod|*/go.sum) continue ;; esac
   grep -Fxq "./$profile_asset" "$bundle_list" \
     || fail "runtime bundle omitted profile asset: $profile_asset"
 done < <(find config/profiles -type f -print0)
 grep -Fxq './runtime-files.sha256' "$bundle_list" \
   || fail 'runtime bundle exact file manifest is missing'
-! grep -Fq "$(basename "$staging_canary")" "$bundle_list" \
-  && ! grep -Fq "$(basename "$qa_canary")" "$bundle_list" \
+! grep -Fq "$(basename "$ignored_canary")" "$bundle_list" \
   || fail 'runtime bundle contains an ignored host-local canary'
 grep -Fq "$(basename "$untracked_canary")" "$bundle_list" \
   || fail 'runtime bundle omitted an untracked public input'

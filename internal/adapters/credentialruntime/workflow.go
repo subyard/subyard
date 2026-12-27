@@ -311,7 +311,7 @@ func (runtime *Runtime) prepareAdd(ctx context.Context, arguments []string) (Pre
 	if err != nil {
 		return Prepared{}, domain.UsageError{Cause: err}
 	}
-	if _, _, err := runtime.consumerPath(options.consumer, options.zone); err != nil {
+	if err := runtime.checkNewConsumer(options.consumer, options.zone); err != nil {
 		return Prepared{}, err
 	}
 	if err := runtime.requireInitialized(); err != nil {
@@ -492,7 +492,7 @@ func (runtime *Runtime) prepareImport(ctx context.Context, arguments []string) (
 	if err := validateClassification(options.label, options.kind, options.zone, options.consumer); err != nil {
 		return Prepared{}, err
 	}
-	if _, _, err := runtime.consumerPath(options.consumer, options.zone); err != nil {
+	if err := runtime.checkNewConsumer(options.consumer, options.zone); err != nil {
 		return Prepared{}, err
 	}
 	info, err := os.Stat(real)
@@ -989,14 +989,14 @@ func (runtime *Runtime) materializationChanged(ctx context.Context, zone string)
 			if zone != "" && head.Zone != zone {
 				continue
 			}
-			destination, mapped, err := runtime.consumerPath(head.Consumer, head.Zone)
+			destination, mapped, err := runtime.materializedPath(head)
 			if err != nil {
 				return false, err
 			}
 			if !mapped {
 				continue
 			}
-			if head.State != "active" {
+			if runtime.removesConsumerFile(head) {
 				if _, err := os.Lstat(destination); err == nil {
 					changed = true
 				} else if !errors.Is(err, os.ErrNotExist) {
@@ -2640,11 +2640,11 @@ func (runtime *Runtime) materializeCredential(ctx context.Context, scope ledgerS
 		return fmt.Errorf("%s has %d heads; resolve before materializing", credentialID, len(heads))
 	}
 	head := heads[0]
-	destination, mapped, err := runtime.consumerPath(head.Consumer, head.Zone)
+	destination, mapped, err := runtime.materializedPath(head)
 	if err != nil || !mapped {
 		return err
 	}
-	if head.State != "active" {
+	if runtime.removesConsumerFile(head) {
 		if err := os.Remove(destination); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -2712,6 +2712,36 @@ func (runtime *Runtime) materializeCredential(ctx context.Context, scope ledgerS
 	return nil
 }
 
+// materializedPath is where the head's consumer file is written or removed. An
+// active credential of a removed profile maps to none, so it stays encrypted,
+// unless it is assigned to another yard: then its file here still has to go.
+func (runtime *Runtime) materializedPath(head domain.CredentialMetadata) (string, bool, error) {
+	path, mapped, err := runtime.consumerPath(head.Consumer, head.Zone)
+	if err != nil || !mapped || head.State != "active" || !runtime.retiredConsumer(head.Consumer) {
+		return path, mapped, err
+	}
+	if _, err := runtime.Identity(); err != nil {
+		return "", false, err
+	}
+	return path, head.Exclusive && !runtime.ownAssignment(head.AssignedYard), nil
+}
+
+// removesConsumerFile reports whether the head's mapped file is only removed.
+func (runtime *Runtime) removesConsumerFile(head domain.CredentialMetadata) bool {
+	return head.State != "active" || runtime.retiredConsumer(head.Consumer)
+}
+
+func (runtime *Runtime) retiredConsumer(name string) bool { return runtime.retiredOwners[name] != "" }
+
+// checkNewConsumer refuses a consumer that a new credential cannot use.
+func (runtime *Runtime) checkNewConsumer(consumer, zone string) error {
+	if runtime.retiredConsumer(consumer) {
+		return fmt.Errorf("credential consumer %q belonged to a profile that was removed from Subyard; use --consumer none to keep the value encrypted", consumer)
+	}
+	_, _, err := runtime.consumerPath(consumer, zone)
+	return err
+}
+
 func (runtime *Runtime) consumerPath(consumerName, zone string) (string, bool, error) {
 	if !validZone(zone) {
 		return "", false, errors.New("invalid credential zone")
@@ -2719,7 +2749,7 @@ func (runtime *Runtime) consumerPath(consumerName, zone string) (string, bool, e
 	if consumerName == "none" || consumerName == "" {
 		return "", false, nil
 	}
-	for _, consumer := range runtime.consumers {
+	for _, consumer := range slices.Concat(runtime.consumers, runtime.retiredConsumers) {
 		if consumer.ID != consumerName {
 			continue
 		}
@@ -3111,6 +3141,7 @@ type materializationFact struct {
 	Scope       ledgerScope
 	Head        domain.CredentialMetadata
 	Destination string
+	Remove      bool
 }
 
 func (runtime *Runtime) materializationSnapshot(ctx context.Context, zone string) ([]materializationFact, error) {
@@ -3125,14 +3156,14 @@ func (runtime *Runtime) materializationSnapshot(ctx context.Context, zone string
 				if zone != "" && head.Zone != zone {
 					continue
 				}
-				path, mapped, err := runtime.consumerPath(head.Consumer, head.Zone)
+				path, mapped, err := runtime.materializedPath(head)
 				if err != nil {
 					return nil, err
 				}
 				if !mapped {
 					continue
 				}
-				facts = append(facts, materializationFact{scope, head, path})
+				facts = append(facts, materializationFact{scope, head, path, runtime.removesConsumerFile(head)})
 			}
 		}
 	}
@@ -3154,9 +3185,9 @@ func (prepared Prepared) withMaterializationPlan(facts []materializationFact) Pr
 		decision = domain.StepSkip
 	}
 	for i, fact := range facts {
-		desired := "mapped consumer absent"
-		if fact.Head.State == "active" {
-			desired = "authorized active revision materialized with mode 0600"
+		desired := "authorized active revision materialized with mode 0600"
+		if fact.Remove {
+			desired = "mapped consumer absent"
 		}
 		prepared.Steps = append(prepared.Steps, domain.OperationStep{ID: fmt.Sprintf("consumer-%d", i), Target: "credential/" + fact.Head.CredentialID + "/consumer/" + fact.Head.Consumer + "/zone/" + fact.Head.Zone, Observed: "revision " + fact.Head.RevisionID + " state " + fact.Head.State, Desired: desired, Decision: decision, Preconditions: []string{"captured ledger and owner consumer mapping remain unchanged"}, Verify: "native consumer ownership, permissions and materialization checks succeed", Consequence: "materialize the approved credential consumer " + fact.Head.Consumer + " in zone " + fact.Head.Zone})
 	}
