@@ -168,7 +168,7 @@ read_yard_power() {
   local body
   ORCA_YARD_POWER=''
   command -v incus >/dev/null 2>&1 || return 0
-  incus_preflight
+  incus_preflight >&2
   body="$(incus query '/1.0/instances?recursion=1&all-projects=true')" && ORCA_YARD_POWER="$(jq -nr --arg project "$INCUS_PROJECT" --arg name "$YARD_INSTANCE_NAME" \
     'input | map(select(.project == $project and .name == $name))[0].status // "" | ascii_upcase' <<<"$body")" ||
     die "could not read yard '$YARD_INSTANCE_NAME' from Incus"

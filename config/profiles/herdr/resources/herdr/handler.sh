@@ -52,13 +52,13 @@ guest_ssh() { cat "$root/scripts/lib/sshd.sh" "$profile/guest-ssh.sh" | yexec sh
 . "$here/pair.sh"
 yard_unread='Herdr could not read the yard state from Incus'
 # The power state, empty for a yard that does not exist: before init its project, or Incus itself,
-# is missing too. A failed read fails.
+# is missing too. A failed read fails, and so does a project list without the default project.
 yard_power() {
   local projects
   command -v incus >/dev/null || return 0
   power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME" && return
   projects=$(incus query /1.0/projects) &&
-    jq -en --arg project "/1.0/projects/$INCUS_PROJECT" 'input | index($project) == null' <<< "$projects" >/dev/null
+    jq -en --arg project "/1.0/projects/$INCUS_PROJECT" 'input | index("/1.0/projects/default") != null and index($project) == null' <<< "$projects" >/dev/null
 }
 yard_running() {
   local power
