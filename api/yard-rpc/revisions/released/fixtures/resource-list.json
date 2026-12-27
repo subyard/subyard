@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "resource-list",
+  "result": {
+    "schemaVersion": 1,
+    "yardName": "default",
+    "running": true,
+    "resources": [
+      {
+        "profile": "demo",
+        "name": "demo",
+        "command": "demo",
+        "title": "Demo machine",
+        "selected": true,
+        "state": "up",
+        "bringUp": "up",
+        "shutdown": "down",
+        "plannable": [
+          "up",
+          "sync",
+          "down"
+        ],
+        "client": {
+          "kind": "ssh-machine",
+          "name": "owner-host-default"
+        }
+      },
+      {
+        "profile": "link",
+        "name": "link",
+        "command": "link",
+        "title": "Demo server",
+        "selected": true,
+        "state": "absent",
+        "bringUp": "up",
+        "shutdown": "down",
+        "plannable": [
+          "up",
+          "down"
+        ],
+        "client": {
+          "kind": "pairing-link",
+          "endpoint": {
+            "host": "100.64.0.10",
+            "port": 6768,
+            "route": "tailscale"
+          }
+        }
+      },
+      {
+        "profile": "network",
+        "name": "network",
+        "command": "network",
+        "title": "Demo network",
+        "selected": false,
+        "unsupported": [
+          {
+            "code": "dedicated-role-required",
+            "text": "This profile needs a yard of its own role."
+          }
+        ],
+        "bringUp": "up",
+        "shutdown": "down",
+        "plannable": []
+      }
+    ]
+  }
+}

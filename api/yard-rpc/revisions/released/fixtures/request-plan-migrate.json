@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-migrate",
+  "operationId": "operation-migrate",
+  "method": "operation.plan",
+  "params": {
+    "command": "migrate",
+    "arguments": [],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

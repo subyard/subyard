@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-access-add",
+  "operationId": "operation-access-add",
+  "method": "operation.plan",
+  "params": {
+    "command": "access",
+    "arguments": [
+      "add",
+      "--key",
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+      "--label",
+      "work-laptop"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}
