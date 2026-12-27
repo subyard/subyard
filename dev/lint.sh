@@ -4,6 +4,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 status=0
 python3 dev/lint-shell-pipelines.py || status=$?
+python3 dev/lint-downloads.py || status=$?
 python3 -B dev/generate-testing-docs.py --check || {
   code=$?
   if [ "$status" -eq 0 ]; then

@@ -129,12 +129,15 @@ if [ -n "$existing" ] && [ -x "$existing" ]; then
   exit 0
 fi
 
+# Subyard streams this script behind the download helper; a direct run loads it.
+# shellcheck source=scripts/lib/download.sh
+declare -F subyard_download_https_atomic >/dev/null \
+  || . "$(dirname "${BASH_SOURCE[0]:?a streamed script needs scripts/lib/download.sh in front of it}")/../../../scripts/lib/download.sh"
 if [ ! -x "$INSTALL_BIN" ]; then
   printf 'Installing OpenCode for %s with the official installer\n' "$DEV_USER"
-  # Download completely before running anything; curl retries transient failures within two minutes.
+  # Download completely before running anything.
   installer="$(mktemp)"
-  curl -fsSL --retry 5 --retry-all-errors --retry-max-time 120 --connect-timeout 20 --max-time 60 \
-    --output "$installer" "$INSTALL_URL" || die "installer download from $INSTALL_URL failed"
+  subyard_download_https_atomic "$INSTALL_URL" "$installer" 0600 || die "installer download from $INSTALL_URL failed"
   run_as_dev bash -s -- --no-modify-path < "$installer"
 fi
 [ -x "$INSTALL_BIN" ] || die "installer did not create $INSTALL_BIN"

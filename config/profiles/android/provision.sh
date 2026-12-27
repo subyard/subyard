@@ -15,6 +15,10 @@ esac
 PROFILE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=config/profiles/android/provision-helpers.sh
 . "$PROFILE_DIR/provision-helpers.sh"
+download_helper="$PROFILE_DIR/download.sh"
+[ -f "$download_helper" ] || download_helper="$PROFILE_DIR/../../../scripts/lib/download.sh"
+# shellcheck source=scripts/lib/download.sh
+. "$download_helper"
 TOOLCHAIN_MANIFEST="$PROFILE_DIR/toolchain.json"
 # Selected defaults come from profile configuration, including direct hook invocations.
 selection="$(python3 "$PROFILE_DIR/toolchain.py" defaults "$TOOLCHAIN_MANIFEST")"
@@ -157,12 +161,12 @@ export ANDROID_HOME="$ANDROID_SDK_ROOT" ANDROID_SDK_ROOT
 started=$SECONDS
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
-while IFS=$'\t' read -r component url; do
+while IFS=$'\t' read -r component url digest; do
   if python3 "$PROFILE_DIR/toolchain.py" component-check "$TOOLCHAIN_MANIFEST" "$component"; then
     printf 'android provision: component=%s state=reused\n' "$component" >&2
     continue
   fi
-  android_download "$url" "$tmp/archive" "$component"
+  android_download "$url" "$tmp/archive" "$component" "$digest"
   python3 "$PROFILE_DIR/toolchain.py" install "$TOOLCHAIN_MANIFEST" "$component" "$tmp/archive"
   rm -f -- "$tmp/archive"
 done <<< "$toolchain_plan"
@@ -170,9 +174,7 @@ done <<< "$toolchain_plan"
 IFS=$'\t' read -r viewer_url viewer_digest <<< "$(python3 "$PROFILE_DIR/toolchain.py" viewer-server "$TOOLCHAIN_MANIFEST")"
 viewer_server=/usr/local/lib/subyard-android/scrcpy-server
 if [ "$(sha256sum < "$viewer_server" 2>/dev/null | cut -d' ' -f1)" != "$viewer_digest" ] || [ -L "$viewer_server" ]; then
-  android_download "$viewer_url" "$tmp/scrcpy-server" viewer-server
-  [ "$(sha256sum < "$tmp/scrcpy-server" | cut -d' ' -f1)" = "$viewer_digest" ] \
-    || { printf 'android provision: viewer server digest mismatch\n' >&2; exit 1; }
+  android_download "$viewer_url" "$tmp/scrcpy-server" viewer-server "$viewer_digest"
   install -D -m 0644 -o root -g root "$tmp/scrcpy-server" "$viewer_server"
 fi
 # AGP sees archive-installed components on a read-only SDK only through package.xml; write the

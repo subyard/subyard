@@ -222,7 +222,7 @@ func TestPhysicalShellConsumesOnlyPreparedControlPlaneState(t *testing.T) {
 		"runtime.sh": true, "engine-context.sh": true, "ui.sh": true,
 		"instance-create.sh": true, "project-config.sh": true,
 		"native-install-custody.sh": true, "native-installed-stage.sh": true,
-		"lib-power.sh": true, "host.sh": true, "ssh-config.sh": true,
+		"lib-power.sh": true, "host.sh": true, "ssh-config.sh": true, "download.sh": true,
 		"ssh-listener.sh":          true,
 		"teardown-session.sh":      true,
 		"teardown-services.sh":     true,

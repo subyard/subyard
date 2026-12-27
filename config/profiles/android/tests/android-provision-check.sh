@@ -277,18 +277,20 @@ expect_check 10
 
 # Exercise the owning download boundary with native curl against a local server.
 # No provision/install commands or remote downloads run on the host.
-env "${common_env[@]}" PATH=/usr/bin:/bin python3 - "$ROOT/config/profiles/android/provision-helpers.sh" <<'PYDOWNLOAD'
+env "${common_env[@]}" PATH=/usr/bin:/bin python3 - "$ROOT" <<'PYDOWNLOAD'
+import hashlib
 import http.server
 import os
 import pathlib
 import socket
+import ssl
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
 
-helper = pathlib.Path(sys.argv[1])
+checkout = pathlib.Path(sys.argv[1])
 canary = 'android-download-private-canary'
 payload = b'complete toolchain input with enough bytes for four partial responses\n'
 
@@ -317,10 +319,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
 with tempfile.TemporaryDirectory(prefix='subyard-android-download-', dir='/tmp') as directory:
     root = pathlib.Path(directory)
     destination = root / 'download'
-    def download(url, stage, env=None):
-        env = dict(os.environ if env is None else env, NO_PROXY='127.0.0.1', no_proxy='127.0.0.1')
-        return subprocess.run(['bash', '-eu', '-c', '. "$4"; android_download "$1" "$2" "$3"',
-                               'android-download-test', url, str(destination), stage, str(helper)],
+    key, certificate = root / 'key.pem', root / 'ca.pem'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=127.0.0.1',
+                    '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', key, '-out', certificate],
+                   check=True, stderr=subprocess.DEVNULL)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate, key)
+    # The pauses between attempts prove nothing here.
+    sleep = root / 'sleep'
+    sleep.write_text('#!/bin/sh\nexit 0\n')
+    sleep.chmod(0o700)
+    def download(url, stage):
+        env = dict(os.environ, NO_PROXY='127.0.0.1', no_proxy='127.0.0.1', CURL_CA_BUNDLE=str(certificate),
+                   PATH=f'{root}:{os.environ["PATH"]}')
+        return subprocess.run(['bash', '-eu', '-c', '. "$5/scripts/lib/download.sh"; '
+                               '. "$5/config/profiles/android/provision-helpers.sh"; android_download "$1" "$2" "$3" "$4"',
+                               'android-download-test', url, str(destination), stage,
+                               hashlib.sha1(payload).hexdigest(), str(checkout)],
                               env=env, capture_output=True, timeout=15)
 
     for scenario in ('transient', 'exhausted'):
@@ -330,10 +345,11 @@ with tempfile.TemporaryDirectory(prefix='subyard-android-download-', dir='/tmp')
         with http.server.HTTPServer(('127.0.0.1', 0), Handler) as server:
             server.scenario, server.calls = scenario, 0
             server.offsets = []
+            server.socket = context.wrap_socket(server.socket, server_side=True)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                result = download(f'http://127.0.0.1:{server.server_port}/{canary}', stage)
+                result = download(f'https://127.0.0.1:{server.server_port}/archive?{canary}', stage)
             finally:
                 server.shutdown()
                 thread.join()
@@ -344,46 +360,8 @@ with tempfile.TemporaryDirectory(prefix='subyard-android-download-', dir='/tmp')
                 assert result.returncode == 0 and server.calls == 3
                 assert destination.read_bytes() == payload  # Resumed ranges reconstruct the original payload.
             else:
-                assert result.returncode != 0 and server.calls == 4
+                assert result.returncode != 0 and server.calls == 5
                 assert not destination.exists()
-
-    # A low-speed timeout is retried a bounded number of times without a total cap.
-    fake_bin = root / 'bin'
-    fake_bin.mkdir(mode=0o700)
-    calls = root / 'calls'
-    scripts = {
-        'sleep': '#!/bin/bash\nexit 0\n',
-        'curl': f"""#!/bin/bash
-set -eu
-speed= seconds= resume= connect=
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --max-time|--retry-max-time) exit 91 ;;
-    --speed-limit) speed="$2"; shift 2 ;;
-    --speed-time) seconds="$2"; shift 2 ;;
-    --continue-at) resume="$2"; shift 2 ;;
-    --connect-timeout) connect="$2"; shift 2 ;;
-    *) shift ;;
-  esac
-done
-[ "$speed:$seconds:$resume:$connect" = '1024:120:-:15' ] || exit 92
-printf '%s\\n' call >> '{calls}'
-exit 28
-""",
-    }
-    for name, text in scripts.items():
-        path = fake_bin / name
-        path.write_text(text)
-        path.chmod(0o700)
-    for existing_output in (True, False):
-        calls.write_text('')
-        if existing_output:
-            destination.write_text(canary)
-        result = download('http://127.0.0.1/unused', 'jdk',
-                          dict(os.environ, PATH=f'{fake_bin}:{os.environ["PATH"]}'))
-        assert result.returncode == 28 and not destination.exists()
-        assert calls.read_text().splitlines() == ['call'] * 4
-        assert canary.encode() not in result.stdout + result.stderr and not result.stdout
 print('ok: bounded Android downloads recover or fail without publishing partial inputs')
 PYDOWNLOAD
 

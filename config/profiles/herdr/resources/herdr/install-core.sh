@@ -44,11 +44,16 @@ if [ "$mode" = installed ]; then
 fi
 
 target="$minimum"
-curl_https() {
-  curl -fsS --proto '=https' --connect-timeout 10 --max-time 120 "$@"
-}
+# The handler streams this script behind the download helper; a direct run loads it.
+# shellcheck source=scripts/lib/download.sh
+declare -F subyard_download_https_atomic >/dev/null \
+  || . "$(dirname "${BASH_SOURCE[0]:?a streamed script needs scripts/lib/download.sh in front of it}")/../../../../../scripts/lib/download.sh"
+mkdir -p "$bin"
+stage=$(mktemp -d "$bin/.herdr-release.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
 if [ "$mode" = latest ]; then
-  manifest=$(curl_https --max-filesize 65536 "$release/latest.json")
+  subyard_download_https_atomic --max-bytes 65536 "$release/latest.json" "$stage/latest.json"
+  manifest=$(cat "$stage/latest.json")
   target=$(jq -er --argjson generation "$generation" '
     select(.generation == $generation) | .version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' <<< "$manifest") || {
       printf 'Herdr: latest release has an unsupported version or protocol generation\n' >&2
@@ -64,11 +69,8 @@ fi
 changed=false
 if [ -z "$installed" ] || dpkg --compare-versions "$installed" lt "$target" || \
    { [ "$mode" = force ] && dpkg --compare-versions "$installed" gt "$target"; }; then
-  mkdir -p "$bin"
-  stage=$(mktemp -d "$bin/.herdr-release.XXXXXX")
-  trap 'rm -rf -- "$stage"' EXIT
-  curl_https --max-filesize 67108864 "$release/$target/herdr-core-linux-$machine.tar.gz" -o "$stage/release.tar.gz"
-  printf '%s  %s\n' "$digest" "$stage/release.tar.gz" | sha256sum -c --status
+  subyard_download_https_atomic --checksum "$digest" --max-bytes 67108864 \
+    "$release/$target/herdr-core-linux-$machine.tar.gz" "$stage/release.tar.gz"
   tar -xOzf "$stage/release.tar.gz" -- herdr-core > "$stage/herdr-core"
   chmod 0755 "$stage/herdr-core"
   [ "$(version "$stage/herdr-core")" = "$target" ]

@@ -9,13 +9,15 @@ export HERDR_FIXTURE_CALLS="$test_root/calls"
 cat > "$test_root/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 set -eu
+while [ "$1" != --output ]; do shift; done
+output="$2"
 if [[ "${*: -1}" == */latest.json ]]; then
   printf 'manifest\n' >> "$HERDR_FIXTURE_CALLS"
   jq -cn --arg arch "linux-$(uname -m)" --arg digest "$HERDR_FIXTURE_DIGEST" \
-    '{generation:1,version:"0.1.21",targets:{($arch):{sha256:$digest}}}'
+    '{generation:1,version:"0.1.21",targets:{($arch):{sha256:$digest}}}' > "$output"
 else
   printf 'download\n' >> "$HERDR_FIXTURE_CALLS"
-  cp "$HERDR_FIXTURE_ARCHIVE" "${@: -1}"
+  cp "$HERDR_FIXTURE_ARCHIVE" "$output"
 fi
 EOF
 cat > "$test_root/archive/herdr-core" <<'EOF'

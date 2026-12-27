@@ -144,37 +144,20 @@ PYIDLE
   return 78
 }
 
-# Downloads resume within a bounded retry count; toolchain.py verifies the pinned
-# checksum before consuming an archive, including a resumed partial file.
-android_download() {
-  local status=0 stage="$3" started=$SECONDS output_bytes=unknown attempt
+# provision.sh loads the shared download helper; these lines name the stage and its time.
+android_download() { # <url> <destination> <stage> <checksum>
+  local status=0 stage="$3" started=$SECONDS
   printf 'android provision: download stage=%s state=start\n' "$stage" >&2
-  for attempt in 1 2 3 4; do
-    # SDK/JDK archives need time on slow links; below 1 KiB/s for 120s is a stall.
-    if curl --fail --silent --location --connect-timeout 15 \
-      --speed-limit 1024 --speed-time 120 --continue-at - --output "$2" "$1"; then
-      status=0
-      break
-    else
-      status=$?
-    fi
-    [ "$attempt" = 4 ] || sleep 1
-  done
-  if [ -f "$2" ] && [ ! -L "$2" ]; then
-    output_bytes="$(stat -c %s -- "$2" 2>/dev/null)" || output_bytes=unknown
-    case "$output_bytes" in ''|*[!0-9]*) output_bytes=unknown ;; esac
-  fi
+  subyard_download_https_atomic --checksum "$4" "$1" "$2" || status=$?
   if [ "$status" -eq 0 ]; then
     printf 'android provision: download stage=%s state=complete elapsed_seconds=%s archive_bytes=%s\n' \
-      "$stage" "$((SECONDS - started))" "$output_bytes" >&2
-    return 0
+      "$stage" "$((SECONDS - started))" "$(stat -c %s -- "$2")" >&2
+  else
+    printf 'android provision: download stage=%s state=failed exit=%s elapsed_seconds=%s\n' \
+      "$stage" "$status" "$((SECONDS - started))" >&2
   fi
-  printf 'android provision: download stage=%s state=failed exit=%s elapsed_seconds=%s last_output_bytes=%s\n' \
-    "$stage" "$status" "$((SECONDS - started))" "$output_bytes" >&2
-  rm -f -- "$2"
   return "$status"
 }
-
 
 android_refresh_legacy_helpers() {
   local legacy_root="$1" profile_root="$2"

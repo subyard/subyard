@@ -107,6 +107,14 @@ Its read-only response must distinguish transient startup from stable repairable
 keep its implementation and tests in the owning profile. See the
 [profile startup contract](control-plane.md#profile-startup-readiness).
 
+## Downloads in product scripts
+
+Host and guest scripts download only through `subyard_download_https_atomic` in
+`scripts/lib/download.sh`; its header describes the options and exit codes. Pass the checksum when it is
+known: only then can a large file continue after a stall. A profile hook gets the helper as `download.sh`
+beside it, and an agent hook gets it in front of its own text. `dev/lint-downloads.py`, part of
+`make lint`, refuses another `curl` or `wget` call and lists the exceptions with their reasons.
+
 ## Pull requests
 
 PR conventions live in the [development workflow](../.agents/skills/subyard-dev-flow/SKILL.md#pull-requests).

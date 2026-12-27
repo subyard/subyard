@@ -36,18 +36,16 @@ INSTALLER
 cat > "$tmp/bin/curl" <<'CURL'
 #!/usr/bin/env bash
 set -euo pipefail
-out='' url='' arguments="$*"
+out='' url=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --output) out="$2"; shift 2 ;;
-    --proto|--proto-redir|--retry|--retry-max-time|--connect-timeout|--max-time) shift 2 ;;
+    --proto|--proto-redir|--max-redirs|--connect-timeout|--max-time|--write-out) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
 done
 printf '%s\n' "$url" >> "$CLAUDE_TEST_ROOT/fetch.log"
-# curl's own bounded retries cover transient failures and Retry-After.
-case "$arguments" in *'--retry 5 --retry-all-errors --retry-max-time 120'*) ;; *) exit 90 ;; esac
 [ "${CLAUDE_TEST_DOWNLOAD_FAIL:-0}" = 0 ] || exit 22
 [ "$url" = https://claude.ai/install.sh ] || exit 90
 cp -- "$CLAUDE_TEST_ROOT/install.sh" "$out"
@@ -77,7 +75,7 @@ run_hook() { # installation root; the developer home is <root>/home/dev
     CLAUDE_BIN_LINK="$root/usr/local/bin/claude" \
     CLAUDE_POLICY_DIR="$root/etc/claude-code/managed-settings.d" \
     CLAUDE_POLICY_CHECK_PATH="$root/usr/local/bin/claude-policy-check" \
-    bash -euo pipefail -s < "$hook"
+    bash -euo pipefail -s < <(cat "$ROOT/scripts/lib/download.sh" "$hook")
 }
 root="$tmp/install"
 dev_home="$root/home/dev"
@@ -272,7 +270,7 @@ Claude policy: existing file belongs to another policy: $tmp/many/etc/claude-cod
 MANY
 diff "$tmp/many.expected" "$tmp/many.err" >&2 || fail 'the preflight did not report every refusal in order'
 [ ! -e "$tmp/many/usr/local/bin/claude-policy-check" ] || fail 'the preflight wrote before refusing'
-# The download uses curl's own bounded retries; the installer, whose downloads have none, runs up to three times.
+# The installer, whose own downloads have no retry, runs up to three times.
 if CLAUDE_TEST_DOWNLOAD_FAIL=1 run_hook "$tmp/unavailable" >/dev/null 2>"$tmp/unavailable.err"; then
   fail 'fresh install accepted an unavailable installer'
 fi

@@ -23,7 +23,7 @@ class LintTools(unittest.TestCase):
         self.root = Path(temporary.name)
         self.root.chmod(0o700)
         (self.root / "dev").mkdir(mode=0o700)
-        for name in ("lint.sh", "lint-shell-pipelines.py", "audit-go.sh", "check-govulncheck.py"):
+        for name in ("lint.sh", "lint-shell-pipelines.py", "lint-downloads.py", "audit-go.sh", "check-govulncheck.py"):
             shutil.copy2(source / "dev" / name, self.root / "dev" / name)
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
 

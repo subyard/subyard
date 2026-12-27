@@ -29,6 +29,10 @@ GOMODCACHE="${GOMODCACHE:-/srv/cache/go-mod}"
 SUBYARD_NPM_PUBLIC_CACHE="${SUBYARD_NPM_PUBLIC_CACHE:-/srv/cache/npm-public}"
 SYSTEM_ROOT="${SUBYARD_DEV_SYSTEM_ROOT:-}"
 PROFILE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+download_helper="$PROFILE_DIR/download.sh"
+[ -f "$download_helper" ] || download_helper="$PROFILE_DIR/../../../scripts/lib/download.sh"
+# shellcheck source=scripts/lib/download.sh
+. "$download_helper"
 SUBYARD_GOCACHE_LIMIT="${SUBYARD_GOCACHE_LIMIT:-30G}"
 python3 "$PROFILE_DIR/trim-gocache.py" --validate "$GOCACHE" "$SUBYARD_GOCACHE_LIMIT"
 SUBYARD_CARGO_TARGET_LIMIT="${SUBYARD_CARGO_TARGET_LIMIT:-30G}"
@@ -202,18 +206,15 @@ bootstrap_rustup() (
   case "$(uname -m)" in x86_64) triple=x86_64-unknown-linux-gnu ;; aarch64) triple=aarch64-unknown-linux-gnu ;; *) exit 2 ;; esac
   tool="$(run_as_dev mktemp -d "$DEV_HOME/.cargo/.rustup-init.XXXXXX")"
   trap 'run_as_dev rm -rf -- "$tool"' EXIT
-  # The bootstrap executable can outlast 180s on slow links; bound stalls instead.
-  for attempt in 1 2 3; do
-    if run_as_dev curl --fail --location --connect-timeout 15 \
-      --speed-limit 1024 --speed-time 120 --continue-at - \
-      "https://static.rust-lang.org/rustup/dist/$triple/rustup-init" -o "$tool/rustup-init"; then break; fi
-    [ "$attempt" != 3 ] || exit 1
-    sleep 2
-  done
-  run_as_dev curl --fail --location --retry 2 --connect-timeout 15 --max-time 180 \
-    "https://static.rust-lang.org/rustup/dist/$triple/rustup-init.sha256" -o "$tool/rustup-init.sha256"
-  run_as_dev sh -c 'cd "$1" && sha256sum --check rustup-init.sha256' verifier "$tool"
-  run_as_dev chmod 0700 "$tool/rustup-init"
+  # The developer owns the directory, so the download runs as the developer too.
+  download_as_dev() {
+    run_as_dev bash -c "$(declare -f _subyard_download_retryable subyard_download_https_atomic)
+      subyard_download_https_atomic \"\$@\"" download "$@"
+  }
+  url="https://static.rust-lang.org/rustup/dist/$triple/rustup-init"
+  download_as_dev "$url.sha256" "$tool/rustup-init.sha256"
+  digest="$(run_as_dev cut -d' ' -f1 "$tool/rustup-init.sha256")"
+  download_as_dev --checksum "$digest" "$url" "$tool/rustup-init" 0700
   # The standard user installer establishes persistent Cargo PATH. Stable is
   # installed explicitly below; preserve any existing default toolchain.
   run_as_dev env CARGO_HOME="$DEV_HOME/.cargo" RUSTUP_HOME="$DEV_HOME/.rustup" \
@@ -236,16 +237,9 @@ install_node() (
   name="node-v$NODE_VERSION-linux-$machine" url="https://nodejs.org/dist/v$NODE_VERSION"
   tool="$(mktemp -d)"
   trap 'rm -rf -- "$tool"' EXIT
-  for attempt in 1 2 3; do
-    if curl --fail --silent --show-error --location --connect-timeout 15 \
-      --speed-limit 1024 --speed-time 120 --continue-at - \
-      "$url/$name.tar.gz" -o "$tool/$name.tar.gz"; then break; fi
-    [ "$attempt" != 3 ] || exit 1
-    sleep 2
-  done
-  curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 --max-time 180 \
-    "$url/SHASUMS256.txt" -o "$tool/node.sha256"
-  (cd "$tool" && grep -F "  $name.tar.gz" node.sha256 | sha256sum --check --quiet)
+  subyard_download_https_atomic "$url/SHASUMS256.txt" "$tool/node.sha256"
+  digest="$(awk -v name="$name.tar.gz" '$2 == name { print $1 }' "$tool/node.sha256")"
+  subyard_download_https_atomic --checksum "$digest" "$url/$name.tar.gz" "$tool/$name.tar.gz"
   install -d -m 0755 "$SYSTEM_ROOT/usr/local" "$(dirname "$NODE_RECORD")"
   # Unpacking keeps files that a new release dropped, which breaks npm.
   rm -rf -- "$SYSTEM_ROOT/usr/local/lib/node_modules/npm" "$SYSTEM_ROOT/usr/local/lib/node_modules/corepack"
