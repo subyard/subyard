@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "settings-applied.schema.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "yards": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "yard": {
+            "type": "string",
+            "maxLength": 8192
+          },
+          "state": {
+            "type": "string",
+            "maxLength": 128,
+            "examples": [
+              "compared",
+              "stopped",
+              "missing",
+              "unreadable"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 128,
+            "examples": [
+              "configuration-invalid",
+              "foreign-instance",
+              "incus-unavailable",
+              "read-failed",
+              "no-baseline",
+              "timed-out"
+            ]
+          },
+          "differences": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "valueAvailable": {
+                  "type": "boolean"
+                },
+                "installed": {
+                  "type": "string",
+                  "maxLength": 8192
+                },
+                "desired": {
+                  "type": "string",
+                  "maxLength": 8192
+                }
+              },
+              "required": [
+                "name",
+                "valueAvailable"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 1024
+          },
+          "unknown": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "maxItems": 1024
+          }
+        },
+        "required": [
+          "yard",
+          "state",
+          "differences",
+          "unknown"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 1024
+    },
+    "inventoryValid": {
+      "type": "boolean"
+    },
+    "tracked": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 128
+      },
+      "maxItems": 1024
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "yards",
+    "inventoryValid",
+    "tracked"
+  ],
+  "additionalProperties": false
+}

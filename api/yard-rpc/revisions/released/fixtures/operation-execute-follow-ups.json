@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "update-1",
+  "operationId": "update-1",
+  "result": {
+    "plan": {
+      "operationId": "update-1",
+      "command": "update",
+      "effect": "mutate",
+      "confirmation": "prompt-default-yes",
+      "target": "local-owner",
+      "steps": [
+        {
+          "id": "release.publish",
+          "target": "runtime release",
+          "observed": "1.0.0",
+          "desired": "1.1.0",
+          "decision": "apply",
+          "preconditions": [
+            "active release still matches reviewed release"
+          ],
+          "verify": "active release equals desired release",
+          "consequence": "switch the active release"
+        }
+      ],
+      "confirmed": true,
+      "createdAt": "2026-01-01T00:00:00Z"
+    },
+    "result": {
+      "schema": 1,
+      "operationId": "update-1",
+      "status": "ok",
+      "output": {
+        "followUps": [
+          {
+            "code": "reconnect-required",
+            "text": "another Subyard release is active; this session still runs the previous one"
+          }
+        ]
+      }
+    }
+  }
+}

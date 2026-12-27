@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "access-list",
+  "result": {
+    "schemaVersion": 1,
+    "yard": "default",
+    "source": "127.0.0.1,::1",
+    "computers": [
+      {
+        "fingerprint": "SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA",
+        "type": "ssh-ed25519",
+        "label": "work-laptop",
+        "source": "127.0.0.1,::1",
+        "status": "active"
+      },
+      {
+        "fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "type": "ssh-ed25519",
+        "label": "old-laptop",
+        "source": "192.0.2.1",
+        "status": "stale"
+      }
+    ],
+    "otherKeys": 1
+  }
+}
