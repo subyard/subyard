@@ -3418,8 +3418,9 @@ Capture results outside the public repository and never include credentials or p
 
 ## Adding a command, stage, or resource
 
-- Command: add one validated registry row and a Go use case. Add Shell only for a physical leaf, then
-  extend a contract/integration test. Do not add another dispatch list.
+- Command: add one entry to `internal/command/table.go` and a Go use case, then run `make cli-docs` to
+  regenerate the registry and the CLI reference. Add Shell only for a physical leaf, then extend a
+  contract/integration test. Do not add another dispatch list.
 - Stage: add one Go descriptor and a typed probe/apply port; add no-op, drift, failed-verify, and
   resume coverage. Add shell only for an unavoidable physical operation.
 - Profile resource: keep mechanics below its profile, add a `.res` descriptor and executable

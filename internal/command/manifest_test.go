@@ -33,6 +33,11 @@ func TestTableIsWellFormed(t *testing.T) {
 				t.Errorf("%s: registry field %d is empty", definition.Name, required+1)
 			}
 		}
+		for _, option := range slices.Concat(definition.Options, definition.Unlisted) {
+			if !strings.HasPrefix(option, "-") {
+				t.Errorf("%s: option %q has no leading dash", definition.Name, option)
+			}
+		}
 		for _, value := range definition.Values {
 			if !slices.Contains(definition.Options, value) && !slices.Contains(definition.Unlisted, value) {
 				t.Errorf("%s: value option %q is not an option", definition.Name, value)

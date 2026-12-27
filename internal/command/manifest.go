@@ -50,11 +50,13 @@ type Definition struct {
 	Options      []string
 	// Unlisted are options the parser takes that help and completion do not offer.
 	Unlisted []string
-	// Values are the Options and Unlisted that take a value.
+	// Values are the Options and Unlisted that take a value, which a yard
+	// selector after the command must skip.
 	Values []string
 	Verbs  []string
-	// Readers are the Verbs that only read; admission treats every other verb
-	// as a writer.
+	// Readers are the Verbs that only read. They decide admission for access,
+	// config, host, integration, network, profile, ssh-agent and test-vms; the
+	// grammar decides for the other commands, such as keys, codex and remote.
 	Readers []string
 }
 
