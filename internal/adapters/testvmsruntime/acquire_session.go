@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -40,6 +39,8 @@ func (owner AcquireOwner) alive() bool {
 	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	return err == nil && owner.PID > 1 && owner.Start != "" && owner.Boot == strings.TrimSpace(string(boot)) && brokerBridgeAlive(strconv.Itoa(owner.PID), owner.Start)
 }
+
+var errAcquireLeaseEnded = errors.New("the lease was released or lost during provisioning")
 
 type acquireSession struct {
 	facade    Facade
@@ -81,11 +82,11 @@ func (facade Facade) newAcquireSession(grant LeaseGrant) *acquireSession {
 			case <-ctx.Done():
 				return
 			case <-deadline.C:
-				cancel(errors.New("acquire requester heartbeat lost"))
+				cancel(errors.New("no keepalive from the requester for 15 seconds"))
 				return
 			case frame, ok := <-frames:
 				if !ok {
-					cancel(io.EOF)
+					cancel(errors.New("the requester closed its connection"))
 					return
 				}
 				if frame == "ack" {
@@ -112,7 +113,7 @@ func (facade Facade) newAcquireSession(grant LeaseGrant) *acquireSession {
 			case <-ticker.C:
 				slot, err := storeSlot(facade.Store, grant.SlotID)
 				if err != nil || slot.LeaseID != grant.LeaseID || slot.LeaseEpoch != grant.LeaseEpoch || (slot.State != SlotProvisioning && slot.State != SlotHeld) {
-					cancel(errors.New("acquire lease cancelled"))
+					cancel(errAcquireLeaseEnded)
 					return
 				}
 			}

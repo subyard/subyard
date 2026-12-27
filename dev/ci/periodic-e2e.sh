@@ -378,6 +378,7 @@ run_check() {
       lease_events 50 | jq -c '.[]' || lease_events 50 --yard test-yard | jq -c '.[]' || true
     fi
     keep_diagnostics || true
+    print_incidents || true
   fi
   return "$status"
 }
@@ -444,6 +445,23 @@ keep_diagnostics() {
     > "${output}drained-incidents.log" 2>&1 &
   readers+=("$!")
   wait "${readers[@]}" || true
+}
+
+# The uploaded broker state expires; the job log keeps the incidents of this check's own lease
+# events: readiness, QMP and console evidence of a VM that stopped, already redacted by the broker.
+print_incidents() {
+  local output="$LOGS/$DIAGNOSTICS_PREFIX" ids id route
+  # A route without this controller's history leaves an error text instead of events.
+  ids="$(for route in service yard; do
+    jq -r '.[].incident_id? // empty | select(test("^[a-z0-9-]+$"))' "${output}${route}-events.json" 2>/dev/null || true
+  done | sort -u | tail -n 2)"
+  for id in $ids; do
+    awk -v id="$id" '
+      /^-- [a-z0-9-]+\.json$/ || /^== Incus and broker journal$/ { if (shown) exit; shown = ($2 == id ".json"); if (!shown) next }
+      shown && (size += length($0) + 1) > 32768 { print "[incident cut at 32 KiB]"; exit }
+      shown { print "incident: " substr($0, 1, 512) }
+    ' "${output}broker-state.log" "${output}drained-incidents.log"
+  done
 }
 
 run_collector_selection() {

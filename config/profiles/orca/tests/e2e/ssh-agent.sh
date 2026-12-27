@@ -10,6 +10,9 @@ set -euo pipefail
   && [ "$(<"$STATE/.marker")" = subyard-orca-bootstrap-e2e-v1 ] \
   || { printf 'ssh-agent-e2e: use the marked Orca bootstrap fixture\n' >&2; exit 2; }
 
+# shellcheck source=config/profiles/orca/tests/e2e/orca-lane-output.bash
+. "$ROOT/config/profiles/orca/tests/e2e/orca-lane-output.bash"
+
 agent_terminal=''
 agent_project=$PROJECT
 agent_instance=$INSTANCE
@@ -243,17 +246,18 @@ EOF
 chmod 0600 "$SUBYARD_CONFIG_HOME/yards/secondary/config.env"
 fi
 yard -Y secondary init --yes > "$STATE/agent-secondary-init.out" 2>&1 \
-  || die 'second yard initialization failed'
+  || { show_output "$STATE/agent-secondary-init.out"; die 'second yard initialization failed'; }
 # Named yards deliberately finish their first init with desired power stopped.
 yard -Y secondary start --yes > "$STATE/agent-secondary-start.out" 2>&1 \
-  || die 'second yard did not start for the isolation check'
+  || { show_output "$STATE/agent-secondary-start.out"; die 'second yard did not start for the isolation check'; }
 agent_prepare_guest
 agent_project=$PROJECT-secondary agent_instance=$INSTANCE-secondary agent_prepare_guest
 
 agent_client repo list --json > "$STATE/agent-repos.json" 2> "$STATE/agent-repos.err"
 if ! jq -e '.result.repos | any(.displayName == "ssh-agent-e2e")' "$STATE/agent-repos.json" >/dev/null; then
   yard clone "file://$agent_seed/source.git" --name ssh-agent-e2e --yes \
-    > "$STATE/agent-clone.out" 2>&1 || die 'fixture worktree registration failed'
+    > "$STATE/agent-clone.out" 2>&1 \
+    || { show_output "$STATE/agent-clone.out"; die 'fixture worktree registration failed'; }
   agent_client repo list --json > "$STATE/agent-repos.json" 2> "$STATE/agent-repos.err"
 fi
 agent_repo_id="$(jq -er '.result.repos | map(select(.kind == "git" and

@@ -233,7 +233,9 @@ class Runtime:
                 fields=wanted.manager(unit)
             # The rename stops these units and a reboot can fail them: the active state is restored, never compared.
             if fields.get('UnitFileState','')!=recipe['manager'][unit]['UnitFileState']:
-                raise ValueError(f"telemetry identity service intent changed: {unit} is {fields.get('UnitFileState')}")
+                # The authority shows only plain words, so the unit is named without its suffix.
+                state=fields.get('UnitFileState') or 'not installed'
+                raise ValueError(f"telemetry identity service intent changed, {unit.removesuffix('.service')} is {state}")
         return wanted
 
     def identity_apply(self,recipe,phase):

@@ -2,6 +2,7 @@
 """Sanitized stock-Orca RPC client and forced-command fixture for orca-projects.sh."""
 
 import argparse
+import contextlib
 import grp
 import hashlib
 import json
@@ -271,6 +272,27 @@ def print_output_tail(path, label, limit=2048):
         pass  # Diagnostics must never mask the original failure.
 
 
+def print_stalled_session(session, root, label):
+    """Report what a silent process session waits for and which files it wrote last."""
+    try:
+        lines = subprocess.run(["ps", "-o", "pid,stat,wchan:24,etimes,time,comm", "--sid", str(session)],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               timeout=10).stdout.decode(errors="replace").splitlines()[:30]
+        written = []
+        for parent, _, names in os.walk(root):
+            for name in names:
+                path = Path(parent) / name
+                with contextlib.suppress(OSError):
+                    info = path.lstat()
+                    written.append((info.st_mtime, f"{info.st_size} bytes {path.relative_to(root)}"))
+        now = time.time()
+        lines += [f"written {now - when:.0f}s ago: {entry}" for when, entry in sorted(written)[-8:]] or ["no files written"]
+        for line in lines:
+            print(f"{label}: {line[:240]}".encode("ascii", "backslashreplace").decode(), file=sys.stderr)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass  # Diagnostics must never mask the original failure.
+
+
 def stock_probe(arguments):
     """Probe only a disposable profile: never use the caller's accounts or runtime."""
     phase = "version"
@@ -362,6 +384,8 @@ def stock_probe(arguments):
                 state = (f"exited with status {status}" if status is not None
                          else f"still running after {time.monotonic() - started:.0f}s")
                 print_output_tail(server_log, "orca-stock-probe: stock runtime output")
+                if status is None:
+                    print_stalled_session(server.pid, root, "orca-stock-probe: stock runtime state")
                 raise SafeRpcError(f"stock runtime did not become reachable ({state}; last: {last})")
 
             try:

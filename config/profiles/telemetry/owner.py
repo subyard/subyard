@@ -66,7 +66,7 @@ def run(arguments, **kwargs):
                 print(f'telemetry: local reconciliation failed ({match["kind"]} at {match["location"]})', file=sys.stderr)
                 print('subyard-profile-observation-diagnostic-v1 '+match['kind']+' '+match['location'], file=sys.stderr)
                 break
-        raise ValueError('telemetry owner transport failed')
+        raise ValueError(f'telemetry owner transport failed with status {result.returncode}')
     return result.stdout.decode().strip()
 
 
@@ -151,9 +151,11 @@ def main():
             print(json.dumps({'state': 'drift'}))
         elif operation == 'observe':
             print(json.dumps({'state': 'deferred' if status else 'absent', 'actual': '', 'desired': ''}))
+        elif operation == 'identity-observe':
+            raise ValueError('the yard is not running')
         return 0
     if status != 'RUNNING':
-        raise ValueError('yard unavailable')
+        raise ValueError('the yard is in state '+status)
     # The collector lives only in the yard; a guest init never provisioned has
     # none to remove, pause or resume.
     if os.environ.get('SUBYARD_GUEST_NEVER_PROVISIONED') == '1' and arguments in (['--remove'], ['--pause'], ['--resume']):
@@ -229,5 +231,8 @@ if __name__ == '__main__':
         if isinstance(error, Refusal):
             print(f'telemetry: refused: {error}', file=sys.stderr)
             print('subyard-profile-observation-refusal-v1 '+json.dumps({'message': str(error), 'retry': error.retry}), file=sys.stderr)
+        if sys.argv[1:3] in (['--runtime', 'identity-observe'], ['--runtime', 'identity-apply']):
+            # Core shows the first such line: the guest's own refusal, when it sent one, came before.
+            print('Telemetry identity: '+(str(error) if type(error) is ValueError else type(error).__name__), file=sys.stderr)
         print('telemetry: owner transport or native ownership unavailable', file=sys.stderr)
         raise SystemExit(2)
