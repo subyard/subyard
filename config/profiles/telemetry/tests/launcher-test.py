@@ -11,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -382,8 +383,12 @@ with lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 now = [time.monotonic()]
                 started = now[0]
-                def sleep(seconds):
-                    now[0] += seconds
+                own_thread, real_sleep = threading.get_ident(), time.sleep
+                def sleep(seconds):  # Background threads of other tests may sleep too.
+                    if threading.get_ident() == own_thread:
+                        now[0] += seconds
+                    else:
+                        real_sleep(seconds)
                 with patch.object(launcher.time, 'monotonic', lambda: now[0]), patch.object(launcher.time, 'sleep', sleep):
                     self.assertFalse(launcher.admit_manifest(root, fixture_run()))
                 self.assertLess(now[0]-started, .5)
