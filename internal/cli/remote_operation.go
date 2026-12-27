@@ -160,9 +160,6 @@ func (prepared *preparedCommand) prepareRemoteOperation(ctx context.Context) err
 	}
 	prepared.execute = func(ctx context.Context, _ *application.Orchestrator, _ io.Writer) (domain.AdapterResult, error) {
 		response, err := session.Execute(ctx, exact)
-		if family := prepared.Definition.Family; (family == command.FamilyInit || family == command.FamilyProvision) && (err != nil || response.Result.Status != "ok") {
-			cli.errorf("the owner keeps the output of a failed run; to list the runs, run: %s -Y %s logs --runs", cli.options.Program, prepared.Loaded.Context.YardName)
-		}
 		if err != nil {
 			return domain.AdapterResult{}, err
 		}

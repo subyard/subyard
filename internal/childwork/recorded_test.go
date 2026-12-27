@@ -2,6 +2,7 @@ package childwork
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -68,6 +69,26 @@ func TestRecordedScriptOutlastsItsOutput(t *testing.T) {
 				t.Fatalf("result = %v, kept %d bytes", err, kept.Len())
 			}
 		})
+	}
+}
+
+// Whoever cancels does not wait for a terminal that nobody reads.
+func TestCancelledScriptLeavesAStalledOutput(t *testing.T) {
+	resume := make(chan struct{})
+	defer close(resume)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stalled := writerFunc(func(value []byte) (int, error) { cancel(); <-resume; return len(value), nil })
+	command, _ := recordedScript(t.TempDir(), `echo first; while :; do sleep 0.05; done`, stalled)
+	ended := make(chan error, 1)
+	go func() { ended <- RunScript(ctx, command) }()
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the cancelled script still waits for its output")
 	}
 }
 

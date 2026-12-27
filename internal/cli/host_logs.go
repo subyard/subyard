@@ -27,11 +27,7 @@ func (cli *CLI) runHostLogs(arguments []string) int {
 		return 2
 	}
 	if options.help {
-		mode := options.mode
-		if mode == "--runs" {
-			mode = "--runs [RUN]"
-		}
-		fmt.Fprintf(cli.options.Stdout, "Usage: %s logs %s [-n LINES]\n", cli.options.Program, mode)
+		fmt.Fprintf(cli.options.Stdout, "Usage: %s logs %s [-n LINES]\n", cli.options.Program, options.mode)
 		return 0
 	}
 	home := cli.hostDataHome()
@@ -123,10 +119,6 @@ func (cli *CLI) printRunOutput(home, run string) int {
 		return 1
 	}
 	record := records[index]
-	if record.Output == "" {
-		cli.errorf("logs: run %s has the status %s and no kept output", run, record.Status)
-		return 1
-	}
 	if record.Truncated {
 		fmt.Fprintln(cli.options.Stdout, "(the beginning of the output was not kept)")
 	}
@@ -159,11 +151,8 @@ func parseHostLogOptions(arguments []string) (hostLogOptions, error) {
 		case "-f":
 			return hostLogOptions{}, errors.New("-f is supported only for yard runtime logs")
 		default:
-			if strings.HasPrefix(argument, "-") {
+			if strings.HasPrefix(argument, "-") || result.run != "" {
 				return hostLogOptions{}, fmt.Errorf("unknown option %q", argument)
-			}
-			if result.run != "" {
-				return hostLogOptions{}, errors.New("choose at most one run")
 			}
 			result.run = argument
 		}
@@ -173,9 +162,6 @@ func parseHostLogOptions(arguments []string) (hostLogOptions, error) {
 	}
 	if result.run != "" && result.mode != "--runs" {
 		return hostLogOptions{}, errors.New("host logs do not accept a systemd unit")
-	}
-	if result.run != "" && slices.Contains(arguments, "-n") {
-		return hostLogOptions{}, errors.New("-n does not apply to one run")
 	}
 	return result, nil
 }

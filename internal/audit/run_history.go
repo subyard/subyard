@@ -19,9 +19,9 @@ const (
 	maxRunRecordBytes = 6*MaxRunOutput + 4<<10
 )
 
-// RunRecord is one executed `yard init` or `yard provision` on this owner. Unlike the
-// other histories it holds what the run printed, third-party installers included, so
-// it may hold a secret and never leaves this owner. A successful run keeps no output.
+// RunRecord is one `yard init` or `yard provision` on this owner that failed or was
+// interrupted. Unlike the other histories it holds what the run printed, third-party
+// installers included, so it may hold a secret and never leaves this owner.
 type RunRecord struct {
 	SchemaVersion string    `json:"schema"`
 	RunID         string    `json:"runId"`
@@ -29,39 +29,28 @@ type RunRecord struct {
 	Command       string    `json:"command"`
 	Status        string    `json:"status"`
 	StartedAt     time.Time `json:"startedAt"`
-	FinishedAt    time.Time `json:"finishedAt,omitzero"`
 	// Truncated means that the beginning of the output was dropped.
 	Truncated bool   `json:"truncated,omitempty"`
-	Output    string `json:"output,omitempty"`
+	Output    string `json:"output"`
 }
 
 // RunHistory keeps the newest runs under logs/runs of the Subyard data home.
 type RunHistory SetupHistory
 
-// Begin records an unfinished run, which a killed process leaves behind.
-func (history RunHistory) Begin(yard, command string) (RunRecord, error) {
+// Write records a run with the end of its output and returns its ID.
+func (history RunHistory) Write(record RunRecord, output []byte) (string, error) {
 	id, err := newUpdateAttemptID()
 	if err != nil {
-		return RunRecord{}, err
+		return "", err
 	}
-	record := RunRecord{SchemaVersion: RunHistorySchema, RunID: "run-" + id[len("attempt-"):],
-		Yard: yard, Command: command, Status: "unfinished", StartedAt: SetupHistory(history).now()}
+	if _, whole, found := bytes.Cut(output, []byte("\n")); record.Truncated && found {
+		output = whole // The rest of a line may be the rest of a credential.
+	}
+	record.SchemaVersion, record.RunID, record.Output = RunHistorySchema, "run-"+id[len("attempt-"):], printedText(output)
 	if !validRunRecord(record) {
-		return RunRecord{}, errors.New("run history record is invalid")
+		return "", errors.New("run history record is invalid")
 	}
-	return record, history.store().write(record)
-}
-
-// Finish records the outcome and, unless the run succeeded, the end of its output.
-func (history RunHistory) Finish(record RunRecord, status string, output []byte, truncated bool) error {
-	record.Status, record.FinishedAt = status, SetupHistory(history).now()
-	if status != "success" {
-		if _, whole, found := bytes.Cut(output, []byte("\n")); truncated && found {
-			output = whole // The rest of a line may be the rest of a credential.
-		}
-		record.Output, record.Truncated = printedText(output), truncated
-	}
-	return history.store().write(record)
+	return record.RunID, history.store().write(record)
 }
 
 // Read returns the newest runs first, at most limit of them.
@@ -76,20 +65,14 @@ func (history RunHistory) store() attemptStore[RunRecord] {
 		retention: RunHistoryRetention, maxBytes: maxRunRecordBytes,
 		identity: func(record RunRecord) (string, time.Time) { return record.RunID, record.StartedAt },
 		valid:    validRunRecord,
-		// Only a failure of the same yard evicts a failure.
-		group: func(record RunRecord) string {
-			if record.Output == "" {
-				return record.Yard + " without output"
-			}
-			return record.Yard
-		},
+		group:    func(record RunRecord) string { return record.Yard },
 	}
 }
 
 func validRunRecord(record RunRecord) bool {
 	return record.SchemaVersion == RunHistorySchema && safeHistoryID(record.RunID) &&
 		safeSetupYard(record.Yard) && safeHistoryToken(record.Command) && !record.StartedAt.IsZero() &&
-		slices.Contains([]string{"unfinished", "success", "failure", "interrupted"}, record.Status)
+		slices.Contains([]string{"failure", "interrupted"}, record.Status)
 }
 
 var terminalSequence = regexp.MustCompile(`\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]*(\x07|\x1b\\)?|[ -/]*[0-~])`)

@@ -69,8 +69,7 @@ func TestOutputOfAFailedInitIsReadLater(t *testing.T) {
 	kept := runs[0]
 	platform.script = "echo fine"
 	passed := platform.run(t.Context(), fixture, Options{Prompt: &testkit.Prompt{Answers: []bool{true}}})
-	if runs = keptRuns(t, fixture); passed.Code != 0 || strings.Contains(passed.Stderr, "logs --runs") || len(runs) != 2 ||
-		runs[0].Status != "success" || runs[0].Output != "" {
+	if runs = keptRuns(t, fixture); passed.Code != 0 || strings.Contains(passed.Stderr, "logs --runs") || len(runs) != 1 {
 		t.Fatalf("passed: %+v, runs %#v", passed, runs)
 	}
 

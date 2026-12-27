@@ -203,7 +203,16 @@ func (script *Script) hurry() {
 // Wait returns the script's result, or the context's error if it was stopped.
 func (script *Script) Wait() error {
 	err := script.command.Wait()
-	script.record()
+	recorded := make(chan struct{})
+	go func() { script.record(); close(recorded) }()
+	select {
+	case <-recorded:
+	case <-script.ctx.Done(): // A stalled output must not hold up a stopped script.
+		select {
+		case <-recorded:
+		case <-time.After(2 * time.Second):
+		}
+	}
 	script.detach()
 	script.unhurry()
 	script.mu.Lock()

@@ -123,7 +123,7 @@ func TestExactRPCRequiresCapabilityAndDiscardsOnDisconnect(t *testing.T) {
 }
 
 func TestRemoteIntegrationUsesOneOwnerRPCSession(t *testing.T) {
-	for _, kind := range []string{"provision", "provision-disconnect", "accept", "ssh-trust-denied", "owner-clock-ahead", "owner-clock-behind", "no-op", "preconfirmed-prompt", "decline", "old-owner", "exact-envelope-only", "disconnect", "status", "rpc-status", "rpc-status-unmanaged", "rpc-status-unknown-state", "rpc-status-wrong-yard", "rpc-status-invalid-health"} {
+	for _, kind := range []string{"provision", "accept", "ssh-trust-denied", "owner-clock-ahead", "owner-clock-behind", "no-op", "preconfirmed-prompt", "decline", "old-owner", "exact-envelope-only", "disconnect", "status", "rpc-status", "rpc-status-unmanaged", "rpc-status-unknown-state", "rpc-status-wrong-yard", "rpc-status-invalid-health"} {
 		t.Run(kind, func(t *testing.T) {
 			selection := "CODING_TOOL_INTEGRATIONS=\n"
 			if kind == "no-op" {
@@ -140,7 +140,7 @@ func TestRemoteIntegrationUsesOneOwnerRPCSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.HasPrefix(kind, "provision") {
+			if kind == "provision" {
 				writeProvisionProfile(t, cli.options.RepositoryRoot, "sample")
 				cli, err = New(cli.options)
 				if err != nil {
@@ -197,10 +197,10 @@ while True:
  if method=='rpc.negotiate':send(req,{'capabilities':[] if kind=='old-owner' else ['operation-exact-plan-v1'] if kind=='exact-envelope-only' else ['operation-exact-plan-v1','operation-steps-v1']})
  elif method=='operation.plan':
   with open(root+'/plan.json') as source:plan=json.load(source)
-  expected={'command':'provision','arguments':['sample'],'exact':True,'stepSchema':1} if kind.startswith('provision') else {'command':'integration','arguments':['enable','codex'],'exact':True,'stepSchema':1}
+  expected={'command':'provision','arguments':['sample'],'exact':True,'stepSchema':1} if kind=='provision' else {'command':'integration','arguments':['enable','codex'],'exact':True,'stepSchema':1}
   if req['params']!=expected:sys.exit(4)
   send(req,plan)
-  if kind.endswith('disconnect'):sys.exit(0)
+  if kind=='disconnect':sys.exit(0)
  elif method=='operation.execute':
   if req['params']!={'confirmed':True,'digest':plan['digest']}:sys.exit(5)
   send(req,{'plan':plan['plan'],'result':{'schema':1,'operationId':req['operationId'],'status':'ok'}})
@@ -299,12 +299,8 @@ while True:
 			defer prepared.Close()
 			code := cli.runPreparedCommand(context.Background(), prepared, false)
 			want := 0
-			if kind == "decline" || strings.HasSuffix(kind, "disconnect") {
+			if kind == "decline" || kind == "disconnect" {
 				want = 1
-			}
-			// The owner's runs are read through the controller's name of the yard.
-			if hint := "run: " + cli.options.Program + " -Y " + loaded.Context.YardName + " logs --runs\n"; strings.Contains(output.String(), hint) != (kind == "provision-disconnect") {
-				t.Fatalf("hint %q in output=%s", hint, output.String())
 			}
 			if code != want {
 				t.Fatalf("exit=%d want=%d output=%s", code, want, output.String())

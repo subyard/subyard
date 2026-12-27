@@ -99,7 +99,7 @@ func (handler *rpcHandler) planOperation(ctx context.Context, call rpc.Call) (an
 	}
 	var err error
 	operationCLI := handler.cli.rpcOperation(call.OperationID)
-	operationCLI.recordOutput(definition.Family, false, false)
+	operationCLI.recordOutput(definition.Family, false)
 	operationLoaded := handler.loaded
 	var bootstrap *setup.Draft
 	if definition.Family == command.FamilyTestVMs || operationCLI.declaredServiceCommand(definition) {

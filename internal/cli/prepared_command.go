@@ -700,7 +700,9 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 	if admission != nil && admission.kind == admissionRead && releasegate.PlanHasEffect(prepared.Plan) {
 		return domain.AdapterResult{}, errors.New("this invocation was admitted as read-only and cannot run its effects; rerun it without read-only options")
 	}
-	prepared.beginRun()
+	if output := prepared.CLI.runOutput; output != nil {
+		output.started = time.Now()
+	}
 	return prepared.commitResult(ctx, func() (domain.AdapterResult, error) { return prepared.execute(ctx, orchestrator, diagnostics) })
 }
 
