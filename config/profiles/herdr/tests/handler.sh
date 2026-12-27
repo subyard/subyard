@@ -17,7 +17,8 @@ cat > "$test_root/bin/incus" <<'INCUS'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1" in
-  list) if [ "${HERDR_TEST_RUNNING:-no}" = yes ]; then printf 'fixture,RUNNING\n'; fi ;;
+  list) [ "${HERDR_TEST_RUNNING:-no}" != unread ] || exit 1
+    if [ "${HERDR_TEST_RUNNING:-no}" = yes ]; then printf 'fixture,RUNNING\n'; fi ;;
   info) [ "${HERDR_TEST_RUNNING:-no}" = yes ] ;;
   query)
     if [ "${HERDR_TEST_DETACH:-ok}" = ok ] && grep -q '^config device remove ' "$HERDR_TEST_CALLS" 2>/dev/null; then
@@ -533,6 +534,9 @@ printf 'config device remove fixture herdr-ssh --project fixture\nstop Core\n' |
 old=$(printf '%064d' 0)
 : > "$HERDR_TEST_CALLS"
 "$handler" _runtime observe | jq -e '.state == "current"' >/dev/null
+HERDR_TEST_RUNNING=no "$handler" _runtime observe | jq -e '.state == "deferred"' >/dev/null
+# An unreadable yard state is refused, never taken for a stopped yard.
+if HERDR_TEST_RUNNING=unread "$handler" _runtime observe >/dev/null 2>&1; then exit 1; fi
 [ ! -s "$HERDR_TEST_CALLS" ]
 HERDR_TEST_ACTUAL="$old" "$handler" _runtime apply fixture "$old" "$HERDR_TEST_DIGEST" > "$test_root/runtime" 2> "$test_root/runtime.log"
 jq -se --arg desired "$HERDR_TEST_DIGEST" 'length == 1 and .[0].state == "current" and .[0].actual == $desired' "$test_root/runtime" >/dev/null

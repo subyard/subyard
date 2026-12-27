@@ -34,14 +34,6 @@ elif args[:1] == ['list'] and project not in projects:
 elif args[:1] == ['list']:
     if args[1] == 'yard-demo' and project == 'subyard' and state['power']:
         print(f"{args[1]},{state['power']}")
-elif args[:4] == ['config', 'device', 'get', args[3] if len(args) > 3 else '']:
-    name, key = args[4], args[5]
-    if name == 'ssh':
-        print('tcp:127.0.0.1:2222')
-    elif name in state['devices']:
-        print(state['devices'][name].get(key, ''))
-    else:
-        sys.exit(1)
 elif args[:2] == ['config', 'get']:
     print(state['config'].get(args[3], ''))
 elif args[:2] == ['config', 'set']:
@@ -49,7 +41,9 @@ elif args[:2] == ['config', 'set']:
 elif args[:2] == ['config', 'unset']:
     state['config'].pop(args[3], None); state['log'].append('marker-unset'); save()
 elif args[:1] == ['query']:
-    print(json.dumps(dict(devices=state['devices'])))
+    if state.get('query_fails'):
+        sys.exit('Error: cannot reach the daemon')
+    print(json.dumps(dict(devices=dict(state['devices'], ssh=dict(listen='tcp:127.0.0.1:2222')))))
 elif args[:3] == ['config', 'device', 'add']:
     state['devices'][args[4]] = dict([item.split('=', 1) for item in args[6:]], type=args[5]); save()
     state['log'].append('device-add'); save()
@@ -322,6 +316,13 @@ class OwnerHook(unittest.TestCase):
                 self.assertIsNone(self.record())
                 self.assertEqual(self.unit_files(), {})
                 self.assertEqual(self.hook('--check', kind=kind, selected='0').returncode, 0)
+
+    def test_an_unreadable_instance_is_refused(self):
+        self.update(lambda s: s.update(query_fails=True))
+        result = self.hook('--yes')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('cannot read the yard instance', result.stderr)
+        self.assertIsNone(self.record())
 
     def test_a_device_that_stays_attached_fails_the_withdrawal(self):
         self.assertEqual(self.hook('--yes').returncode, 0)

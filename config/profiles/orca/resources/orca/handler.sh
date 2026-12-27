@@ -154,12 +154,22 @@ clear_mobile_request() {
   ORCA_PAIR_PENDING=0
 }
 
-device_exists() {
-  incus_has_device instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$ORCA_DEVICE"
+# The live orca-server device as JSON with sorted keys, or null without one. A failed read fails.
+orca_device() {
+  incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" |
+    jq -cnS --arg device "$ORCA_DEVICE" 'input.devices | if type == "object" then .[$device] else error("no device map") end' ||
+    die "could not read the devices of instance '$YARD_INSTANCE_NAME' (project $INCUS_PROJECT)"
 }
 
-device_value() {
-  incus config device get "$YARD_INSTANCE_NAME" "$ORCA_DEVICE" "$1" "${PROJ[@]}" 2>/dev/null
+# Set ORCA_YARD_POWER, which is empty for a yard that does not exist. Before init its project does
+# not exist either, so the read covers all projects. A failed read ends the script.
+read_yard_power() {
+  ORCA_YARD_POWER=''
+  command -v incus >/dev/null 2>&1 || return 0
+  ORCA_YARD_POWER="$(incus query '/1.0/instances?recursion=1&all-projects=true' |
+    jq -nr --arg project "$INCUS_PROJECT" --arg name "$YARD_INSTANCE_NAME" \
+      'input | map(select(.project == $project and .name == $name))[0].status // "" | ascii_upcase')" ||
+    die "could not read yard '$YARD_INSTANCE_NAME' from Incus; if this host is not set up yet, run '$(yard_cmd_hint) init' first"
 }
 
 release_ready() {
@@ -288,41 +298,20 @@ resolve_owner_address() {
   ORCA_TRANSPORT=Tailscale
 }
 
-orca_device_fingerprint() {
-  local configuration
-  configuration="$(incus config device show "$YARD_INSTANCE_NAME" "${PROJ[@]}" |
-    awk -v device="$ORCA_DEVICE" '!done && $0 == device ":" {inside=1; print; next} inside && /^[^[:space:]]/ {inside=0; done=1} inside {print}')" \
-    || die 'Orca native proxy metadata unavailable'
-  [ -n "$configuration" ] || die 'Orca native proxy metadata unavailable'
-  printf '%s\n' "$configuration" | sha256sum | awk '{print $1}'
-}
-
-orca_device_exact_shape() { # 0 yes, 1 no, 2 Incus could not be read
-  local show keys
-  show="$(incus config device show "$YARD_INSTANCE_NAME" "${PROJ[@]}")" || return 2
-  keys="$(awk -v device="$ORCA_DEVICE" '!done && $0 == device ":" {inside=1;next} inside && /^[^[:space:]]/ {inside=0; done=1}
-    inside && /^  [A-Za-z0-9_.-]+:/ {key=$0;sub(/^  /,"",key);sub(/:.*/,"",key);print key}' <<<"$show" | LC_ALL=C sort)"
-  [ "$keys" = $'bind\nconnect\nlisten\ntype' ] || return 1
-}
-
 # Whether the live orca-server device is Orca's own route: it matches the receipt or, with an
 # empty receipt, has exactly the shape Orca publishes, because an earlier release's down could
 # drop the receipt and leave the route published. up, down and remove all decide by this.
-# 0 yes, 1 a successful read proves it is not, 2 Incus could not be read.
-orca_route_is_ours() { # <receipt>
-  local key value fields="" nl=$'\n'
-  orca_device_exact_shape || return
-  for key in bind connect listen type; do
-    value="$(incus config device get "$YARD_INSTANCE_NAME" "$ORCA_DEVICE" "$key" "${PROJ[@]}")" || return 2
-    fields+="$key=$value$nl"
-  done
-  if [ -z "$1" ]; then
-    [[ "$fields" =~ ^bind=host${nl}connect=tcp:127\.0\.0\.1:([0-9]+)${nl}listen=tcp:([0-9.]+):[0-9]+${nl}type=proxy${nl}$ ]] &&
+orca_route_is_ours() { # <device> <receipt>
+  local fields nl=$'\n'
+  fields="$(jq -r 'objects | select(keys == ["bind", "connect", "listen", "type"]) | to_entries[] | "\(.key)=\(.value)"' <<<"$1")"
+  [ -n "$fields" ] || return 1
+  if [ -z "$2" ]; then
+    [[ "$fields" =~ ^bind=host${nl}connect=tcp:127\.0\.0\.1:([0-9]+)${nl}listen=tcp:([0-9.]+):[0-9]+${nl}type=proxy$ ]] &&
       [ "${BASH_REMATCH[1]}" = "$ORCA_GUEST_PORT" ] || return 1
     [ "${BASH_REMATCH[2]}" = 127.0.0.1 ] || subyard_owner_tail_address "${BASH_REMATCH[2]}" || return 1
     return 0
   fi
-  [ "$1" = "v1:$(printf 'v1\n%s' "$fields" | sha256sum | awk '{print $1}')" ] || return 1
+  [ "$2" = "v1:$(printf 'v1\n%s\n' "$fields" | sha256sum | awk '{print $1}')" ]
 }
 
 # One text for up, down and remove.
@@ -335,21 +324,22 @@ warn_foreign_route() { warn "$(foreign_route_text)" >&2; }
 # Up stops before its first change when another owner's device holds the name.
 refuse_foreign_route() {
   local route
-  incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1 || return 0
+  read_yard_power
+  [ -n "$ORCA_YARD_POWER" ] || return 0
   route="$(orca_route_state)" || die 'Orca route metadata is invalid or could not be read'
   case "$route" in foreign:*) die "$(foreign_route_text)" ;; esac
 }
 
 route_matches() {
-  device_exists && orca_device_exact_shape &&
-    [ "$(device_value type)" = proxy ] && [ "$(device_value bind)" = host ] &&
-    [ "$(device_value listen)" = "tcp:$ORCA_OWNER_IP:$ORCA_HOST_PORT" ] &&
-    [ "$(device_value connect)" = "tcp:127.0.0.1:$ORCA_GUEST_PORT" ]
+  local device
+  device="$(orca_device)" || exit 1
+  jq -e --arg listen "tcp:$ORCA_OWNER_IP:$ORCA_HOST_PORT" --arg connect "tcp:127.0.0.1:$ORCA_GUEST_PORT" \
+    '. == {type: "proxy", bind: "host", listen: $listen, connect: $connect}' <<<"$device" >/dev/null
 }
 
-refuse_port_collision() {
+refuse_port_collision() { # after refuse_foreign_route
   # A yard that does not exist yet has no route to read.
-  if incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1; then
+  if [ -n "$ORCA_YARD_POWER" ]; then
     route_matches && return 0
   fi
   if ss -Hltn "sport = :$ORCA_HOST_PORT" |
@@ -650,37 +640,39 @@ set_route_receipt() {
 
 # Another owner's device stays attached.
 remove_route() {
-  local marker
+  local marker device
   clear_deferred_route || return 1
   marker="$(incus config get "$YARD_INSTANCE_NAME" user.subyard.resource.orca-server "${PROJ[@]}")" || return 1
-  if device_exists; then
-    orca_route_is_ours "$marker" || case "$?" in 1) return 0 ;; *) return 1 ;; esac
+  device="$(orca_device)" || return 1
+  if [ "$device" != null ]; then
+    orca_route_is_ours "$device" "$marker" || return 0
     incus_detach_route "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$ORCA_DEVICE" || return 1
   fi
   [ -z "$marker" ] || incus config unset "$YARD_INSTANCE_NAME" user.subyard.resource.orca-server "${PROJ[@]}" >/dev/null
 }
 
 owned_route_matches() {
-  local marker
+  local marker device
   route_matches || return 1
   marker="$(incus config get "$YARD_INSTANCE_NAME" user.subyard.resource.orca-server "${PROJ[@]}")" || return 1
-  [ -n "$marker" ] && orca_route_is_ours "$marker" && orca_route_state >/dev/null
+  device="$(orca_device)" || exit 1
+  [ -n "$marker" ] && orca_route_is_ours "$device" "$marker" && orca_route_state >/dev/null
 }
 
 # Bind cancellation and stale-plan checks to both the live route and saved exact
 # route. A journal never authorizes removal when its current owner differs.
 # "foreign:<digest>" is a device without any Orca metadata that is not Orca's route.
 orca_route_state() {
-  local marker saved state=absent
+  local marker saved device state=absent
   marker="$(incus config get "$YARD_INSTANCE_NAME" user.subyard.resource.orca-server "${PROJ[@]}")" || return 1
   saved="$(incus config get "$YARD_INSTANCE_NAME" user.subyard.deferred_publication.orca-server "${PROJ[@]}")" || return 1
-  if device_exists; then
-    state="device:$(orca_device_fingerprint)"
-    orca_route_is_ours "$marker" || case "$?" in
-      1) [ -z "$marker" ] || die 'invalid Orca route ownership receipt'
-        [ -n "$saved" ] || { printf 'foreign:%s' "${state#device:}"; return 0; } ;;
-      *) return 1 ;;
-    esac
+  device="$(orca_device)" || return 1
+  if [ "$device" != null ]; then
+    state="device:$(printf '%s\n' "$device" | sha256sum | awk '{print $1}')"
+    if ! orca_route_is_ours "$device" "$marker"; then
+      [ -z "$marker" ] || die 'invalid Orca route ownership receipt'
+      [ -n "$saved" ] || { printf 'foreign:%s' "${state#device:}"; return 0; }
+    fi
   fi
   if [ -n "$saved" ]; then
     python3 -B - "$marker" "$saved" "$ORCA_GUEST_PORT" <<'PY' || die 'invalid deferred Orca route ownership'
@@ -724,16 +716,17 @@ PY
 }
 
 ensure_route() {
-  local marker
+  local marker device
   orca_route_state >/dev/null || return 1
   if route_matches; then
     set_route_receipt || return 1
     ok "owner route already exact: $ORCA_OWNER_IP:$ORCA_HOST_PORT"
     return 0
   fi
-  if device_exists; then
+  device="$(orca_device)" || return 1
+  if [ "$device" != null ]; then
     marker="$(incus config get "$YARD_INSTANCE_NAME" user.subyard.resource.orca-server "${PROJ[@]}")" || return 1
-    orca_route_is_ours "$marker" || case "$?" in 1) die "$(foreign_route_text)" ;; *) return 1 ;; esac
+    orca_route_is_ours "$device" "$marker" || die "$(foreign_route_text)"
   fi
   remove_route || return 1
   incus config device add "$YARD_INSTANCE_NAME" "$ORCA_DEVICE" proxy "${PROJ[@]}" \
@@ -908,9 +901,10 @@ observe_runtime_contract() {
 # installation, never current with a conditional binding: its apply then ends
 # in the typed yard-local failure instead of blocking the release.
 observe_bound_runtime_contract() {
-  local observation hook_binding="" report class step
+  local observation hook_binding="" report class step power
   observation="$(observe_runtime_contract)" || return 1
-  if [ "$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" = RUNNING ] &&
+  power="$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" || die 'the yard state could not be read from Incus'
+  if [ "$power" = RUNNING ] &&
     yexec systemctl is-active --quiet "$ORCA_UNIT"; then
     # The read runs bracketed so a guest that ran and failed is distinguishable
     # from Incus not reaching the yard, which is never a yard-local state.
@@ -1330,15 +1324,14 @@ report_agent_survival() {
 # Evaluate each operator-actionable check of status once; status and readiness
 # render the same observations. A check whose read fails is unknown, not drift.
 orca_observe() {
-  local devices
   ORCA_OBS_RELEASE=0 ORCA_OBS_DISCOVERY=0 ORCA_OBS_SERVICE=0 ORCA_OBS_INGRESS=0 ORCA_OBS_ROUTE=0
   ORCA_OBS_HOOK=dispatcher ORCA_OBS_SETTINGS='' ORCA_OBS_REPORT='' ORCA_OBS_REGISTRATION=unavailable
   if release_ready; then ORCA_OBS_RELEASE=1; fi
   if discovery_scheduled; then ORCA_OBS_DISCOVERY=1; fi
   if service_endpoint_ready; then ORCA_OBS_SERVICE=1; fi
   if ingress_active; then ORCA_OBS_INGRESS=1; fi
-  if devices="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" 2>/dev/null)"; then
-    if grep -Fxq "$ORCA_DEVICE" <<<"$devices"; then ORCA_OBS_ROUTE=1; fi
+  if ORCA_OBS_DEVICE="$(orca_device 2>/dev/null)"; then
+    if [ "$ORCA_OBS_DEVICE" != null ]; then ORCA_OBS_ROUTE=1; fi
   else
     ORCA_OBS_ROUTE=unknown
   fi
@@ -1417,7 +1410,7 @@ cmd_status() {
   if [ "$ORCA_OBS_SERVICE" -eq 1 ]; then service_is_ready=1; ok "service ready"; else warn "service inactive or not ready"; fi
   if [ "$ORCA_OBS_INGRESS" -eq 1 ]; then ok "L1 ingress guard active"; else warn "L1 ingress guard inactive"; fi
   case "$ORCA_OBS_ROUTE" in
-    1) ok "owner route: $(device_value listen) -> $(device_value connect)" ;;
+    1) ok "owner route: $(jq -r '"\(.listen) -> \(.connect)"' <<<"$ORCA_OBS_DEVICE")" ;;
     0) warn "owner route absent" ;;
     *) warn "owner route unreadable: whether it is published is unknown" ;;
   esac
@@ -1616,8 +1609,7 @@ emit_up_assessment() {
   refuse_foreign_route
   refuse_port_collision
   ORCA_STEPS='[]'
-  if incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1 &&
-    [ "$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" = RUNNING ]; then
+  if [ "$ORCA_YARD_POWER" = RUNNING ]; then
     available=true
     select_release
   fi
@@ -1893,16 +1885,16 @@ YARD
 # orca-server device, which is never removed. ORCA_REMOVE_DEVICE tells whether the
 # device exists. Fails when Incus cannot be read; a failed read is never taken as absence.
 remove_route_state() {
-  local marker saved devices
+  local marker saved device
   marker="$(incus config get "$YARD_INSTANCE_NAME" user.subyard.resource.orca-server "${PROJ[@]}")" || return 1
   saved="$(incus config get "$YARD_INSTANCE_NAME" user.subyard.deferred_publication.orca-server "${PROJ[@]}")" || return 1
-  devices="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT")" || return 1
+  device="$(orca_device)" || return 1
   ORCA_REMOVE_DEVICE=0
-  if grep -Fxq "$ORCA_DEVICE" <<<"$devices"; then
+  if [ "$device" != null ]; then
     ORCA_REMOVE_DEVICE=1
     # Foreign only when a successful read proves neither a matching receipt nor a leftover.
     if [ -n "$marker" ] && ! [[ "$marker" =~ ^v1:[0-9a-f]{64}$ ]]; then ORCA_REMOVE_ROUTE=foreign; return 0; fi
-    orca_route_is_ours "$marker" || case "$?" in 1) ORCA_REMOVE_ROUTE=foreign; return 0 ;; *) return 1 ;; esac
+    orca_route_is_ours "$device" "$marker" || { ORCA_REMOVE_ROUTE=foreign; return 0; }
   elif [ -z "$marker" ] && [ -z "$saved" ]; then
     ORCA_REMOVE_ROUTE=absent; return 0
   fi
@@ -2144,7 +2136,6 @@ prepare_resource() { # <public-verb>
 }
 
 cmd_is_up() {
-  incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1 || return 1
   yexec systemctl is-active --quiet "$ORCA_UNIT" >/dev/null 2>&1
 }
 

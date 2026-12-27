@@ -341,14 +341,18 @@ identity_stop() {
   ' herdr "$discovery_timer" "$discovery_unit" "$unit" "$DEV_UID" "$helper" || true
 }
 runtime() {
-  local mode="${1:-}" state=absent actual='' desired='' installed=false consequence=''
+  local mode="${1:-}" state=absent actual='' desired='' installed=false consequence='' power=''
   [ "$#" -gt 0 ] || die 'Herdr runtime mode is required'
   shift
   case "$mode" in
     identity-observe) [ "$#" -eq 2 ] || die 'invalid Herdr identity observation arguments'; identity_recipe "$@"; return ;;
     identity-apply) [ "$#" -eq 1 ] || die 'invalid Herdr identity apply arguments'; identity_stop; return ;;
   esac
-  if [ "$YARD_KIND" = container ] && [ "$NESTED_E2E_VMS" != 1 ] && yard_running; then
+  if [ "$YARD_KIND" = container ] && [ "$NESTED_E2E_VMS" != 1 ]; then
+    power=$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME") || die 'Herdr could not read the yard state from Incus'
+    [ "$power" = RUNNING ] || state=deferred
+  fi
+  if [ "$power" = RUNNING ]; then
     if yexec test -x "$helper"; then
       installed=true
       desired=$(digest)
@@ -363,8 +367,6 @@ runtime() {
       state=stale
       if [ "$actual" = "$desired" ]; then state=current; fi
     fi
-  elif [ "$YARD_KIND" = container ] && [ "$NESTED_E2E_VMS" != 1 ]; then
-    state=deferred
   fi
   if [ "$mode" = apply ]; then
     [ "$#" -eq 3 ] && [ "$installed" = true ] && [ "$actual" = "$2" ] && [ "$desired" = "$3" ] || die 'Herdr runtime plan is stale'

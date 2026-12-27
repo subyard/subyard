@@ -68,33 +68,16 @@ case "${1:-}" in
   query)
     [ "${2:-}" = "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" ] && [ ! -f "$root/fail-query" ] || exit 1
     [ ! -f "$root/fail-query-published" ] || [ ! -f "$root/route" ] || exit 1
-    if [ -f "$root/route" ]; then jq -n --arg name "$(cat "$root/route-name")" '{devices: {($name): {}}}'; else printf '{"devices":{}}\n'; fi
+    if [ -f "$root/route" ]; then
+      jq -Rn --arg name "$(cat "$root/route-name")" --arg extra "$(cat "$root/route-extra" 2>/dev/null)" '[inputs] as [$type, $listen, $connect, $bind] |
+        {devices: {($name): ({$type, $listen, $connect, $bind} + if $extra == "" then {} else {proxy_protocol: $extra} end)}}' "$root/route"
+    else printf '{"devices":{}}\n'; fi
     ;;
   list) printf '%s,RUNNING\n' "$2" ;;
   config)
     case "${2:-}" in
       device)
         case "${3:-}" in
-          get)
-            [ -f "$root/route" ] || exit 1
-            [ "${5:-}" = "$(cat "$root/route-name")" ] || exit 1
-            case "${6:-}" in
-              type) sed -n '1p' "$root/route" ;;
-              listen) sed -n '2p' "$root/route" ;;
-              connect) sed -n '3p' "$root/route" ;;
-              bind) sed -n '4p' "$root/route" ;;
-              proxy_protocol) [ ! -f "$root/route-extra" ] || printf 'true\n' ;;
-            esac
-            ;;
-          show)
-            [ -f "$root/route" ] || exit 0
-            printf '%s:\n' "$(cat "$root/route-name")"
-            printf '  bind: %s\n' "$(sed -n '4p' "$root/route")"
-            printf '  connect: %s\n' "$(sed -n '3p' "$root/route")"
-            printf '  listen: %s\n' "$(sed -n '2p' "$root/route")"
-            [ ! -f "$root/route-extra" ] || printf '  proxy_protocol: true\n'
-            printf '  type: %s\n' "$(sed -n '1p' "$root/route")"
-            ;;
           add)
             [ ! -f "$root/fail-add" ] || exit 1
             listen= connect= bind=
@@ -286,7 +269,7 @@ grep -Fxq 'tcp:100.64.1.20:19120' "$TMP/route" \
 [ "$(<"$TMP/ownership")" != "$old_ownership" ] \
   || fail 'route ownership metadata did not track the replacement device'
 
-touch "$TMP/route-extra"
+printf true >"$TMP/route-extra"
 if SUBYARD_RESOURCE_MODE=prepare "$HANDLER" up >"$TMP/extra-option.out" 2>&1; then
   fail 'route with an unexpected proxy option retained trusted ownership'
 fi
@@ -402,6 +385,12 @@ done
 # that stays attached and a failed removal all fail, and none of them drops the receipt.
 SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=up SUBYARD_OPERATION_ID=op-stuck-up \
   "$HANDLER" up >/dev/null || fail 'up before the stuck device cases failed'
+touch "$TMP/fail-query"
+if SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=status SUBYARD_OPERATION_ID=op-unread-status \
+  "$HANDLER" status >"$TMP/unread-status.out" 2>&1; then fail 'status answered without the route'; fi
+grep -Fq 'could not read the devices' "$TMP/unread-status.out" && ! grep -Fq absent "$TMP/unread-status.out" \
+  || fail 'status took an unread route for an absent one'
+rm -f -- "$TMP/fail-query"
 for fault in ignore-remove fail-remove fail-query; do
   touch "$TMP/$fault"
   if SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=down SUBYARD_OPERATION_ID=op-stuck-down \
