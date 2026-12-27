@@ -140,7 +140,7 @@ func validateResourceIngressRemoval(actual Plan, target Yard, contract resource.
 		}
 		remaining = append(remaining, rule)
 	}
-	if !removed || !slices.Equal(remaining, wanted.Ingress) {
+	if !removed || !maps.Equal(countRules(remaining), countRules(wanted.Ingress)) {
 		return errors.New("resource ingress removal would change unrelated ACL rules")
 	}
 	return nil

@@ -589,8 +589,12 @@ func bridgePrefix(n Network) (netip.Prefix, error) {
 // aclYardLabel names the yard that owns a network ACL.
 const aclYardLabel = "user.subyard.yard"
 
+// validateACLOwner requires a managed ACL labelled with the yard. Without the
+// yard's project, its ID may map to no name, so the label may differ from the
+// policy's name for the yard; the ACL name is a hash of that exact project and
+// instance.
 func validateACLOwner(y ObservedYard) error {
-	if y.ACL.Exists && (y.ACL.Config["user.subyard.managed"] != "true" || y.ACL.Config[aclYardLabel] != y.Name) {
+	if y.ACL.Exists && (y.ACL.Config["user.subyard.managed"] != "true" || y.ProjectFound && y.ACL.Config[aclYardLabel] != y.Name) {
 		return fmt.Errorf("yard %s ACL name is owned by another policy", y.Name)
 	}
 	return nil

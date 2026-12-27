@@ -66,34 +66,43 @@ func TestStartAndTeardownBesideMissingProjects(t *testing.T) {
 	}
 }
 
-// A missing yard whose registration is gone too is known only by its stable
-// ID, which no teardown accepts: isolation off and on removes its binding.
+// A missing yard whose registration is gone too has no name that a teardown
+// accepts: isolation off and on removes its binding and ACL. A start may label
+// the ACL with the stable ID before a policy write names the yard by it, and
+// the other way round.
 func TestIsolationToggleForgetsAnUnregisteredMissingYard(t *testing.T) {
 	const id = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
-	fixture, host, options := brokenYardsFixture(t)
-	options.NetworkPolicy.Egress = nil // the host rules need root
-	if err := os.RemoveAll(filepath.Join(fixture.ConfigHome, "yards", "beta")); err != nil {
-		t.Fatal(err)
-	}
-	policy := yardnetworktest.Clone(host.Stored.Policy)
-	index := slices.IndexFunc(policy.Bindings, func(b yardnetwork.Binding) bool { return b.Yard.Name == "beta" })
-	policy.Schema, policy.Bindings[index].Yard.Name = yardnetwork.SchemaIDKeyed, id
-	if _, err := host.WritePolicy(t.Context(), host.Stored, policy); err != nil {
-		t.Fatal(err)
-	}
-	host.Snapshot.Yards[2] = yardnetwork.ObservedYard{Yard: policy.Bindings[index].Yard}
+	for _, test := range []struct{ name, label string }{{id, id}, {id, "beta"}, {"beta", id}} {
+		t.Run("policy "+test.name+" ACL "+test.label, func(t *testing.T) {
+			fixture, host, options := brokenYardsFixture(t)
+			options.NetworkPolicy.Egress = nil // the host rules need root
+			if err := os.RemoveAll(filepath.Join(fixture.ConfigHome, "yards", "beta")); err != nil {
+				t.Fatal(err)
+			}
+			policy := yardnetworktest.Clone(host.Stored.Policy)
+			index := slices.IndexFunc(policy.Bindings, func(b yardnetwork.Binding) bool { return b.Yard.Name == "beta" })
+			policy.Schema, policy.Bindings[index].Yard.Name = yardnetwork.SchemaIDKeyed, test.name
+			if _, err := host.WritePolicy(t.Context(), host.Stored, policy); err != nil {
+				t.Fatal(err)
+			}
+			acl := host.Snapshot.Yards[2].ACL
+			acl.Config["user.subyard.yard"] = test.label
+			host.Snapshot.Yards[2] = yardnetwork.ObservedYard{Yard: policy.Bindings[index].Yard, ACL: acl}
 
-	status := fixture.Run(options, "network", "status")
-	if !strings.Contains(status.Stdout, "yard network isolation off and then on") || strings.Contains(status.Stdout, "-Y "+id) {
-		t.Fatalf("status: %+v", status)
-	}
-	for _, mode := range []string{"off", "on"} {
-		if result := fixture.Run(options, "network", "isolation", mode, "--yes"); result.Code != 0 {
-			t.Fatalf("isolation %s: %+v", mode, result)
-		}
-	}
-	bindings := host.Stored.Policy.Bindings
-	if len(bindings) != 3 || slices.ContainsFunc(bindings, func(b yardnetwork.Binding) bool { return b.Yard.Name == id }) {
-		t.Fatalf("bindings = %+v", bindings)
+			status := fixture.Run(options, "network", "status")
+			if strings.Contains(status.Stdout, "yard network isolation off and then on") != (test.name == id) || strings.Contains(status.Stdout, "-Y "+id) {
+				t.Fatalf("status: %+v", status)
+			}
+			for _, mode := range []string{"off", "on"} {
+				if result := fixture.Run(options, "network", "isolation", mode, "--yes"); result.Code != 0 {
+					t.Fatalf("isolation %s: %+v", mode, result)
+				}
+			}
+			bindings := host.Stored.Policy.Bindings
+			if len(bindings) != 3 || slices.ContainsFunc(bindings, func(b yardnetwork.Binding) bool { return b.Yard.Name == test.name }) ||
+				host.Snapshot.Yards[2].ACL.Exists {
+				t.Fatalf("bindings = %+v, ACL %+v", bindings, host.Snapshot.Yards[2].ACL)
+			}
+		})
 	}
 }

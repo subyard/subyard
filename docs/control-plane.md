@@ -2617,9 +2617,12 @@ and a network change name each such yard and `yard -Y NAME teardown`, which remo
 then `yard network status` and `yard security` report the policy as not converged. A start and `yard
 init` of the missing yard, and a new link to it, refuse. So does every start and policy change while
 another Incus instance uses the reserved address, which saved rules may still admit. Any other failure
-to read the project refuses. When the registration of the missing yard is gone too, `yard -Y NAME
-teardown` does not know it: `yard network isolation off`, then `yard network isolation on`, removes its
-binding and restarts running yards.
+to read the project refuses.
+
+When the registration of the missing yard is gone too, `yard -Y NAME teardown` does not know it.
+`yard network isolation off`, then `yard network isolation on`, removes its binding. Each of the two
+commands restarts running yards, and between them all yards run without isolation, so stop untrusted
+yards first.
 
 `internal/yardnetwork` owns the policy, read-only planning, stale-state rejection and
 recovery. The default Incus project's `user.subyard.network_policy` key stores versioned
