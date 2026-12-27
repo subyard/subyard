@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "plan",
+  "operationId": "operation-config-sync-pull",
+  "error": {
+    "code": "plan_failed",
+    "message": "fetch isolated Git candidate: Permission denied (publickey).",
+    "data": {
+      "schemaVersion": 1,
+      "refusals": [
+        {
+          "source": "host",
+          "code": "config-git-auth",
+          "text": "The configuration Git server rejected authentication.",
+          "next": "Check Git credentials and repository access on the owner host, or unlock the SSH key in its agent, then retry."
+        }
+      ]
+    }
+  }
+}

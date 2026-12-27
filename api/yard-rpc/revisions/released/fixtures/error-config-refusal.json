@@ -13,13 +13,19 @@
           "source": "config",
           "code": "profile-requires-host-access",
           "text": "profile \"route-client\" requires host access; this yard role sets ALLOWS_HOST_ACCESS=false, so deselect the profile or use a yard that allows host access",
-          "next": "deselect the named profile or clear the named setting, or use a yard role that permits it"
+          "next": "deselect the named profile or clear the named setting, or use a yard role that permits it",
+          "names": [
+            "route-client"
+          ]
         },
         {
           "source": "config",
           "code": "role-forbids-setting",
           "text": "selected yard role forbids non-empty HOST_LINKS",
-          "next": "deselect the named profile or clear the named setting, or use a yard role that permits it"
+          "next": "deselect the named profile or clear the named setting, or use a yard role that permits it",
+          "names": [
+            "HOST_LINKS"
+          ]
         }
       ]
     }

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-keys-auto-sync-pause",
+  "operationId": "operation-keys-auto-sync-pause",
+  "method": "operation.plan",
+  "params": {
+    "command": "keys",
+    "arguments": [
+      "auto-sync",
+      "pause",
+      "@example-build"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

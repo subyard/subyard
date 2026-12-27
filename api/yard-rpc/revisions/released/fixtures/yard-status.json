@@ -42,7 +42,14 @@
     "facts": {
       "profiles": [],
       "agents": [],
-      "shared": [],
+      "shared": [
+        {
+          "profile": "sample",
+          "name": "service",
+          "state": "up",
+          "endpoint": "192.0.2.12:8080/tcp"
+        }
+      ],
       "security": "",
       "space": ""
     }
