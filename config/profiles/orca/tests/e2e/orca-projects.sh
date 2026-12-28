@@ -744,7 +744,7 @@ if [ "${SUBYARD_E2E_ORCA_CLEANUP_ONLY:-}" = 1 ]; then
   exit 0
 fi
 
-stage 'discovering ignored, hidden, vendor, fixture, deep, submodule, and linked worktrees'
+stage 'discovering ignored, hidden, fixture, deep, submodule, and linked worktrees'
 guest_dev bash -se -- "$clone_root" "$guest_seed" <<'YARD'
 set -euo pipefail
 root=$1
@@ -794,14 +794,13 @@ ln -s . "$root/cycle"
 mkdir -p "$root/plain/deep/directory"
 printf 'root-dirty\n' > "$root/fixture.txt"
 YARD
-# Project events register mandatory roots; nested roots arrive in periodic portions.
+# Project events register mandatory roots; the periodic search finds nested ones.
 yard sync "$folder_source" --name folder-discovery-event --yes >/dev/null
 
 expected_paths=(
   "$clone_root"
   "$clone_root/.hidden/repo"
   "$clone_root/ignored/repo"
-  "$clone_root/vendor/repo"
   "$clone_root/fixtures/repo"
   "$clone_root/deep/one/two/repo"
   "$clone_root/modules/submodule"
@@ -816,6 +815,7 @@ for path in "${expected_paths[@]}"; do
   await_repo "$path"
   assert_repo "$path" git "$clone_group" "$name"
 done
+assert_absent_repo "$clone_root/vendor/repo" # a skipped directory
 assert_absent_repo "$clone_root/link-outside"
 assert_absent_repo "$clone_root/link-inside/repo"
 assert_absent_repo "$clone_root/cycle"
@@ -828,7 +828,6 @@ assert_no_managed_duplicates
 assert_git_checkout "$clone_root" root
 assert_git_checkout "$clone_root/.hidden/repo" hidden
 assert_git_checkout "$clone_root/ignored/repo" ignored
-assert_git_checkout "$clone_root/vendor/repo" vendor
 assert_git_checkout "$clone_root/fixtures/repo" fixtures
 assert_git_checkout "$clone_root/deep/one/two/repo" deep
 assert_git_checkout "$clone_root/modules/submodule" submodule
