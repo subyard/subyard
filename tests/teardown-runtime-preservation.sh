@@ -26,9 +26,9 @@ incus_project_has_isolated_images fixture \
   || fail 'isolated project images were not treated as yard-owned'
 
 (
-  # Run the real teardown leaf up to the yard's SSH access. An unreadable pool
-  # stops nothing: the deleted bridge must still lose its firewall rules. Stub profile
-  # services and refuse all unrelated native operations.
+  # Run the real teardown leaf up to the yard's SSH access. A run that stops after it
+  # deleted the bridge leaves the firewall rules to the next one, which no longer plans
+  # the bridge. Stub profile services and refuse all unrelated native operations.
   # shellcheck source=tests/helpers/test-context.sh
   . "$ROOT/tests/helpers/test-context.sh"
   setup_test_context "$TMP/pool-context"
@@ -40,7 +40,7 @@ incus_project_has_isolated_images fixture \
 #!/bin/sh
 case "$*" in
   "_teardown-guard validate"|"_teardown-guard guard-all "*|"_teardown-guard guard-artifacts") exit 0 ;;
-  "_teardown-guard remove-shared --selected") echo "${INCUS_BRIDGE:-incusbr0}" ;;
+  "_teardown-guard remove-shared --selected") exit "${MOCK_REMOVE_SHARED:-0}" ;;
   *) exit 74 ;;
 esac
 MOCK
@@ -53,7 +53,8 @@ MOCK
       info:) return 0 ;;
       list:* | network:list) printf '[]\n' ;;
       query:/1.0/projects) printf '["/1.0/projects/default"]\n' ;;
-      query:/1.0/storage-pools) return 1 ;;
+      query:/1.0/storage-pools) [ -n "${MOCK_POOLS:-}" ] && printf '%s\n' "$MOCK_POOLS" ;;
+      query:/1.0/networks) printf '%s\n' "${MOCK_NETWORKS:-[]}" ;;
       *) return 1 ;;
     esac
   }
@@ -61,13 +62,22 @@ MOCK
   ufw() { printf '%s\n' "$*" >> "$POOL_TRACE.ufw"; }
   export SUBYARD_UFW_RULES_FILE="$TMP/no-rules"
   export -f id incus timeout ufw
+  physical_teardown() {
+    rc=0; rm -f "$POOL_TRACE.ufw"
+    bash "$TMP/pool-scripts/teardown-physical.sh" >/dev/null 2>"$POOL_TRACE" || rc=$?
+  }
   for setting in '' explicit-pool; do
-    rc=0
-    rm -f "$POOL_TRACE.ufw"
-    STORAGE_POOL="$setting" SRV_POOL=yard-pool bash "$TMP/pool-scripts/teardown-physical.sh" >/dev/null 2>"$POOL_TRACE" || rc=$?
-    [ "$rc" = 75 ] && grep -Fq "whether storage pool '${setting:-yard-pool}' is gone" "$POOL_TRACE" \
-      || fail "teardown did not go on after an unreadable configured storage pool: $rc"
-    grep -q '^--force delete allow in' "$POOL_TRACE.ufw" || fail 'an unreadable pool left the firewall rules of the deleted bridge'
+    export STORAGE_POOL="$setting" SRV_POOL=yard-pool
+    MOCK_REMOVE_SHARED=70 physical_teardown
+    [ "$rc" = 70 ] && [ ! -e "$POOL_TRACE.ufw" ] || fail "a failed removal of shared resources did not stop teardown: $rc"
+    physical_teardown
+    [ "$rc" = 1 ] && grep -Fq "whether storage pool '${setting:-yard-pool}' exists" "$POOL_TRACE" \
+      || fail "teardown did not report an unreadable configured storage pool: $rc"
+    MOCK_POOLS='[]' physical_teardown
+    [ "$rc" = 75 ] && grep -q '^--force delete allow in' "$POOL_TRACE.ufw" \
+      || fail "a repeated teardown left the firewall rules of the deleted bridge: $rc"
+    MOCK_POOLS='[]' MOCK_NETWORKS='["/1.0/networks/incusbr0"]' physical_teardown
+    [ "$rc" = 75 ] && [ ! -e "$POOL_TRACE.ufw" ] || fail "an existing bridge lost its firewall rules: $rc"
   done
 )
 
