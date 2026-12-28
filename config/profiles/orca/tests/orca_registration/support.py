@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 SOURCE = Path(__file__).resolve().parents[5] / "config/profiles/orca/resources/orca/registration"
 LIBRARY = Path(__file__).resolve().parents[5] / "scripts/lib/checkout-discovery"
@@ -13,7 +14,7 @@ LIBRARY = Path(__file__).resolve().parents[5] / "scripts/lib/checkout-discovery"
 _installed = tempfile.TemporaryDirectory(prefix="subyard-orca-registration.", dir="/tmp")
 atexit.register(_installed.cleanup)
 COMPONENT = Path(_installed.name)
-for _source in [*SOURCE.glob("*.py"), LIBRARY / "discovery.py", LIBRARY / "inventory.py"]:
+for _source in [*SOURCE.glob("*.py"), LIBRARY / "discovery.py"]:
     shutil.copyfile(_source, COMPONENT / _source.name)
 sys.path.insert(0, str(COMPONENT))
 
@@ -40,6 +41,18 @@ def init_git(directory, commit=False):
     if commit:
         git(directory, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
             "commit", "-q", "--allow-empty", "-m", "Fixture")
+
+
+def discover(workspaces, recursive=True):
+    """The projects, with the verified result of one periodic search unless recursive is False."""
+    import discovery
+    deadline = time.monotonic() + 20
+    scan = discovery.discover(workspaces, deadline=deadline)
+    if recursive:
+        found, warnings = discovery.nested_repositories(scan, deadline)
+        discovery.include_known(scan, found, deadline)
+        scan.warnings.extend(warnings)
+    return scan
 
 
 class Catalog:

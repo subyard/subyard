@@ -202,6 +202,18 @@ class MainTests(unittest.TestCase):
         self.assertEqual(0, self.run_cli("sync")[0])
         self.assertEqual(1, len(self.rpc.groups))
 
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses directory permissions")
+    def test_discover_only_warns_about_a_directory_it_cannot_search(self):
+        closed = self.root / "closed"
+        closed.mkdir(mode=0)
+        self.addCleanup(closed.chmod, 0o755)
+        init_git(self.root / "nested")
+        self.start_server()
+        code, report = self.run_cli("discover")
+        self.assertEqual((0, 2), (code, report["registered"]), report)
+        self.assertEqual(["Directory cannot be searched for repositories: " + str(closed)], report["warnings"])
+        self.assertEqual([], self.run_cli("status")[1]["warnings"])
+
     def test_cli_capacity_refuses_new_roots_and_recovers_after_a_slot_is_freed(self):
         # Synthetic native records exercise real CLI/RPC without mass Git roots.
         self.rpc.repos = [{"id": "manual-" + str(index), "path": "/manual/" + str(index),

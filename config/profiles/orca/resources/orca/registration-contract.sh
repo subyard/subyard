@@ -3,7 +3,7 @@
 # directory. Sources are listed in installed-name order.
 registration_sources() {
   local library="$RESOURCE_DIR/../../../../../scripts/lib/checkout-discovery" source
-  for source in "$RESOURCE_DIR"/registration/*.py "$library/discovery.py" "$library/inventory.py"; do
+  for source in "$RESOURCE_DIR"/registration/*.py "$library/discovery.py"; do
     [ -f "$source" ] || return 1
     printf '%s\t%s\n' "${source##*/}" "$source"
   done | LC_ALL=C sort | cut -f 2
@@ -12,7 +12,7 @@ registration_sources() {
 # Process substitution drops registration_sources' status; callers check the set.
 registration_sources_complete() {
   local library="$RESOURCE_DIR/../../../../../scripts/lib/checkout-discovery"
-  [ -f "$library/discovery.py" ] && [ -f "$library/inventory.py" ] &&
+  [ -f "$library/discovery.py" ] &&
     compgen -G "$RESOURCE_DIR/registration/*.py" >/dev/null
 }
 
@@ -104,7 +104,7 @@ SYNC_HEAD
 render_discovery_service() {
   cat <<UNIT
 [Unit]
-Description=Subyard Orca repository discovery portion
+Description=Discover Subyard Orca repositories
 After=$ORCA_UNIT
 PartOf=$ORCA_UNIT
 
@@ -128,7 +128,7 @@ PartOf=$ORCA_UNIT
 
 [Timer]
 OnBootSec=15s
-OnUnitInactiveSec=15s
+OnUnitInactiveSec=60s
 AccuracySec=1s
 Unit=$ORCA_DISCOVERY_UNIT
 

@@ -328,7 +328,7 @@ case "${1:-}" in
         if [[ "${command[0]}" = /tmp/subyard-orca.* ]]; then
           for index in 0 1 2 3 4; do mapped+=("$guest${command[$index]}"); done
           mapped+=("${command[5]}" "$guest${command[6]}" "$guest${command[7]}")
-          mapped+=("$guest${command[8]}" "$guest${command[9]}" "$guest${command[10]}")
+          mapped+=("$guest${command[8]}" "$guest${command[9]}" "$guest${command[10]}" "$guest${command[11]}")
         else
           mapped+=("${command[0]}")
           for index in 1 2 3 4 5 6 7 8 9 10 11; do mapped+=("$guest${command[$index]}"); done
@@ -954,6 +954,12 @@ rm -f "$TMP/fail-linger"
 touch "$TMP/missing-dbus"
 run_orca up --yes >/dev/null
 [ -e "$TMP/linger" ] && [ ! -e "$TMP/missing-dbus" ] || fail 'up did not repair linger and the user bus dependency'
+# Reinstalling the registration removes the search database of earlier releases, nothing else.
+for name in sqlite3 sqlite3-wal sqlite3-shm lock; do
+  : >"$ORCA_TEST_GUEST/srv/agents/orca/subyard-discovery.$name"
+done
+: >"$ORCA_TEST_GUEST/srv/agents/orca/subyard-registration.lock"
+printf 'legacy-contract\n' >"$ORCA_TEST_GUEST/usr/local/libexec/subyard/orca-registration.sha256"
 # An existing service without manager ordering must be replaced and restarted.
 restart_count="$(count_log 'systemctl restart subyard-orca.service')"
 sed -i 's/ user@1234.service//' "$ORCA_TEST_GUEST/etc/systemd/system/subyard-orca.service"
@@ -963,6 +969,10 @@ run_orca up --yes >/dev/null
   || fail 'up did not restart the existing service after ordering repair'
 cmp -s "$ORCA_TEST_CAPTURE/subyard-orca.service" "$ORCA_TEST_GUEST/etc/systemd/system/subyard-orca.service" \
   || fail 'up did not replace the stale installed service unit'
+if compgen -G "$ORCA_TEST_GUEST/srv/agents/orca/subyard-discovery.*" >/dev/null; then
+  fail 'up kept the search database of an earlier release'
+fi
+[ -e "$ORCA_TEST_GUEST/srv/agents/orca/subyard-registration.lock" ] || fail 'up removed the registration lock'
 python3 - "$ORCA_TEST_CAPTURE/subyard-orca.service" <<'PY'
 from pathlib import Path
 import sys
@@ -1059,7 +1069,7 @@ cmp -s "$ORCA_TEST_CAPTURE/subyard-orca.service" \
   "$ORCA_TEST_GUEST/etc/systemd/system/subyard-orca.service" \
   || fail 'service candidate was not installed at the canonical guest path'
 for source in "$ROOT"/config/profiles/orca/resources/orca/registration/*.py \
-  "$ROOT"/scripts/lib/checkout-discovery/discovery.py "$ROOT"/scripts/lib/checkout-discovery/inventory.py; do
+  "$ROOT"/scripts/lib/checkout-discovery/discovery.py; do
   cmp -s "$source" "$ORCA_TEST_GUEST/usr/local/libexec/subyard/orca-registration/${source##*/}" \
     || fail 'registration component was not installed intact'
 done
@@ -1160,12 +1170,11 @@ chmod 0755 "$hook_dir/sync" "$hook_dir/discover"
   layout="$hook_dir/layout/config/profiles/orca/resources/orca"
   mkdir -p "$layout/registration" "$hook_dir/layout/scripts/lib/checkout-discovery"
   cp "$ROOT"/config/profiles/orca/resources/orca/registration/*.py "$layout/registration/"
-  cp "$ROOT/scripts/lib/checkout-discovery/discovery.py" "$hook_dir/layout/scripts/lib/checkout-discovery/"
   RESOURCE_DIR="$layout" ORCA_CONTRACT_VERSION=7
   # shellcheck source=config/profiles/orca/resources/orca/registration-contract.sh
   . "$ROOT/config/profiles/orca/resources/orca/registration-contract.sh"
-  if registration_contract_version >/dev/null; then fail 'contract digest accepted a missing inventory.py'; fi
-  cp "$ROOT/scripts/lib/checkout-discovery/inventory.py" "$hook_dir/layout/scripts/lib/checkout-discovery/"
+  if registration_contract_version >/dev/null; then fail 'contract digest accepted a missing discovery.py'; fi
+  cp "$ROOT/scripts/lib/checkout-discovery/discovery.py" "$hook_dir/layout/scripts/lib/checkout-discovery/"
   [ "$(registration_contract_version)" = "$(cat "$hook_dir/digest")" ] || fail 'copied layout changed the contract digest'
 )
 run_hook() {

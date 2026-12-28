@@ -443,11 +443,11 @@ stage_registration_contract() {
   yexec bash -se -- "$ORCA_GUEST_TMP_DIR" "$ORCA_SYNC" "$ORCA_REGISTRATION" \
     "$ORCA_REGISTRATION_DIGEST" "$ORCA_REGISTRATION_LOCK" "$version" \
     "/etc/systemd/system/$ORCA_DISCOVERY_UNIT" "/etc/systemd/system/$ORCA_DISCOVERY_TIMER" \
-    "$ORCA_CODEX_PROFILE" "$ORCA_CODEX_BIN" "$ORCA_CLAUDE_BIN" <<'YARD'
+    "$ORCA_CODEX_PROFILE" "$ORCA_CODEX_BIN" "$ORCA_CLAUDE_BIN" "$ORCA_STATE" <<'YARD'
 set -euo pipefail
 stage="$1"; hook="$2"; directory="$3"; marker="$4"; lock="$5"; version="$6"
 discovery_service="$7"; discovery_timer="$8"
-codex_profile="$9"; codex_bin="${10}"; claude_bin="${11}"
+codex_profile="$9"; codex_bin="${10}"; claude_bin="${11}"; state="${12}"
 install -d -m 0755 "$(dirname "$lock")"
 touch "$lock"
 chmod 0644 "$lock"
@@ -469,6 +469,9 @@ install -m 0644 "$stage/${discovery_timer##*/}" "$discovery_timer"
 install -m 0644 "$stage/orca-codex-profile" "$codex_profile"
 install -m 0755 "$stage/orca-codex-bin" "$codex_bin"
 install -m 0755 "$stage/orca-claude-bin" "$claude_bin"
+# Earlier releases kept a search database here and create it again after a rollback.
+rm -f -- "$state/subyard-discovery.sqlite3" "$state/subyard-discovery.sqlite3-wal" \
+  "$state/subyard-discovery.sqlite3-shm" "$state/subyard-discovery.lock"
 temporary="$marker.$$"
 printf '%s\n' "$version" >"$temporary"
 chmod 0644 "$temporary"
@@ -992,7 +995,7 @@ service_enabled() {
 render_registration_observer() {
   local name source
   printf '%s\n' 'import sys,types'
-  for name in discovery inventory state transport reconcile main; do
+  for name in discovery state transport reconcile main; do
     printf 'module=types.ModuleType("%s");sys.modules["%s"]=module\nexec(compile(' "$name" "$name"
     source="$(registration_source "$name")" || return 1
     jq -Rs . "$source" || return 1
@@ -1462,12 +1465,6 @@ cmd_status() {
         if [ "$level" = warn ]; then warn "$diagnostic"; else info "$diagnostic"; fi
       done < <(jq -r '.cleanup[]? | [(if .retention == "undetermined" or .attention == true then "warn" else "info" end),
         "Orca cleanup pending: " + .path + ": " + .reason + "; " + .nextAction] | @tsv' <<<"$report")
-      if jq -e '.discovery' <<<"$report" >/dev/null; then
-        info "repository discovery: $(jq -r '.discovery.state + " (generation " + (.discovery.generation | tostring) + ")"' <<<"$report")"
-        while IFS= read -r diagnostic; do
-          warn "$diagnostic"
-        done < <(jq -r '.discovery.errors[]' <<<"$report")
-      fi
     else
       warn "project registration status unavailable; run '$(yard_cmd_hint) orca up'"
     fi

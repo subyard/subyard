@@ -853,9 +853,8 @@ resume_discovery
 assert_repo "$clone_root/new/nested" git "$clone_group" new/nested
 assert_git_checkout "$clone_root/new/nested" new-nested
 
-stage 'keeping known-root readiness during an incomplete or inaccessible background scan'
+stage 'keeping known-root readiness while a nested directory cannot be searched'
 guest_dev git init -q "$clone_root/partial-good"
-guest_root install -d -m 0444 "$clone_root/partial-aaa-unsearchable"
 guest_root install -d -m 000 "$clone_root/partial-unreadable"
 yard sync "$folder_source" --name folder-partial-event --yes >/dev/null
 await_repo "$clone_root/partial-good"
@@ -864,14 +863,17 @@ pause_discovery
 yard orca sync --yes >/dev/null
 resume_discovery
 yard orca status >"$STATE/partial-status.out" 2>&1
-grep -Fq "$clone_root/partial-aaa-unsearchable" "$STATE/partial-status.out" \
-  || die 'status did not diagnose the unsearchable discovery path'
-grep -Fq "$clone_root/partial-unreadable" "$STATE/partial-status.out" \
-  || die 'status did not diagnose the unreadable discovery path'
 grep -Fq 'project groups and kinds verified' "$STATE/partial-status.out" \
-  || die 'unfinished discovery blocked known-root readiness'
+  || die 'an unreadable directory blocked known-root readiness'
+for _ in $(seq 1 60); do
+  guest_root journalctl -u subyard-orca-discovery.service --no-pager >"$STATE/partial-journal.out"
+  if grep -Fq "searched for repositories: $clone_root/partial-unreadable" "$STATE/partial-journal.out"; then break; fi
+  sleep 2
+done
+grep -Fq "searched for repositories: $clone_root/partial-unreadable" "$STATE/partial-journal.out" \
+  || die 'the discovery journal does not name the unreadable directory'
 pause_discovery
-guest_root chmod 0755 "$clone_root/partial-aaa-unsearchable" "$clone_root/partial-unreadable"
+guest_root chmod 0755 "$clone_root/partial-unreadable"
 yard orca sync --yes >/dev/null
 
 stage 'preserving manual presentation while repairing owned membership only'
@@ -1168,7 +1170,7 @@ import hashlib, json, sys
 from pathlib import Path
 root = Path(sys.argv[1]) / 'config/profiles/orca/resources/orca/registration'
 library = Path(sys.argv[1]) / 'scripts/lib/checkout-discovery'
-sources = [*root.glob('*.py'), library / 'discovery.py', library / 'inventory.py']
+sources = [*root.glob('*.py'), library / 'discovery.py']
 print(json.dumps({path.name: hashlib.sha256(path.read_bytes()).hexdigest()
                   for path in sources}, sort_keys=True))
 PY

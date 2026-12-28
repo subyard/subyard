@@ -10,12 +10,11 @@ import time
 import unittest
 from unittest import mock
 
-from support import Catalog, git, init_git, project
+from support import Catalog, discover, git, init_git, project
 
 
 class ReconcileTests(unittest.TestCase):
     def setUp(self):
-        from discovery import discover
         from reconcile import reconcile
         from transport import RpcError
         self.discover = discover
@@ -661,7 +660,7 @@ class ReconcileTests(unittest.TestCase):
         init_git(path)
         repo = self.rpc.call("repo.add", {"path": str(path), "kind": "git"})["repo"]
         # Legacy or interrupted registration has no managed membership.
-        # Neither the discovery inventory nor sidecar knows this root.
+        # Neither the search nor the sidecar knows this root.
         retained = []
         for label, changes in (
                 ("manual", {"projectGroupId": "manual"}),
@@ -1555,9 +1554,9 @@ class ReconcileTests(unittest.TestCase):
 
         self.assertCountEqual([str(self.root), str(sibling), str(later)],
                               [repo["path"] for repo in self.rpc.repos])
-        self.assertFalse(report["ready"], report)
+        self.assertTrue(report["ready"], report)
         self.assertEqual((3, 3), (report["registered"], report["total"]))
-        self.assertTrue(any(str(blocked) in error for error in report["errors"]), report)
+        self.assertTrue(any(str(blocked) in warning for warning in report["warnings"]), report)
         self.assertEqual(0o444, blocked.stat().st_mode & 0o777)
         blocked.chmod(0o755)
         self.assertTrue(self.run_sync()["ready"])
@@ -1904,7 +1903,6 @@ class RemovedProjectSessionTests(unittest.TestCase):
     """A project whose whole workspace directory is absent was removed from Subyard."""
 
     def setUp(self):
-        from discovery import discover
         from reconcile import reconcile
         from transport import RpcError
         self.discover = discover

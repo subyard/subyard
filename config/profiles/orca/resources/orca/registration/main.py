@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Known-root registration and separate resumable discovery; status is read-only."""
+"""Known-root registration; discover also searches for nested repositories, status is read-only."""
 
 import argparse
 import json
@@ -7,8 +7,7 @@ from pathlib import Path
 import signal
 import time
 
-from discovery import discover
-from inventory import Inventory, InventoryError
+from discovery import NESTED_BUDGET, discover, nested_repositories
 from reconcile import reconcile
 from transport import RuntimeRPC
 
@@ -31,7 +30,8 @@ def main():
     args = parser.parse_args()
     report = {"ready": False, "settled": False, "registered": 0, "total": 0,
               "errors": [], "warnings": [], "projects": []}
-    deadline = time.monotonic() + REGISTRATION_BUDGET
+    started = time.monotonic()
+    deadline = started + REGISTRATION_BUDGET
     if args.deadline is not None:
         deadline = min(deadline, args.deadline)
 
@@ -41,21 +41,17 @@ def main():
     signal.signal(signal.SIGALRM, expired)
     try:
         signal.setitimer(signal.ITIMER_REAL, max(0.001, deadline - time.monotonic()))
-        scan = discover(args.workspaces, deadline=min(deadline, time.monotonic() + 20), recursive=False)
+        scan = discover(args.workspaces, deadline=min(deadline, started + 20))
         report["total"] = sum(len(project.roots) for project in scan.projects)
-        with Inventory(args.state, apply=args.command == "discover") as inventory:
-            if args.command == "discover":
-                inventory.advance(scan, min(deadline, time.monotonic() + 5))
-            paths = inventory.paths()
-            progress = inventory.progress()
+        found, warnings = [], []
+        if args.command == "discover":
+            found, warnings = nested_repositories(scan, min(deadline, started + NESTED_BUDGET))
         rpc = RuntimeRPC(Path(args.state) / "config/orca/orca-runtime.json", deadline=deadline)
         report = reconcile(scan, rpc, args.state, apply=args.command != "status", deadline=deadline,
-                           host_name=args.host_name, known_paths=paths)
-        report["discovery"] = progress
+                           host_name=args.host_name, known_paths=found)
+        report["warnings"].extend(warnings)
     except DeadlineExceeded:
         report["errors"].append("Orca registration time budget exhausted; result is incomplete")
-    except InventoryError as error:
-        report["errors"].append(str(error))
     except Exception:
         # Exceptions may include runtime credentials or private configuration.
         report["errors"].append("Orca registration failed unexpectedly; result is incomplete")

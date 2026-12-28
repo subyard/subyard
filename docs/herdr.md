@@ -122,10 +122,15 @@ checkout get no space. Herdr's sidebar nests worktrees under the checkout they
 share a Git directory with.
 
 Project hooks, `up` and `sync` recheck the known checkouts and list each project
-directory for sibling repositories, without a full scan. A guest timer resumes a
-bounded scan below `src` 15 seconds after boot and after each run, so a new
-nested clone appears within about a minute and a half. Directory symlinks and
-`.git` contents are not traversed.
+directory for sibling repositories, without searching below `src`. A guest timer
+searches there 15 seconds after boot and 60 seconds after each run ends, so runs
+never overlap and a new nested clone usually appears within about a minute. The
+search includes `.build` but not directories named `.cache`, `node_modules`,
+`vendor`, `.venv`, `venv` or `__pycache__`, `.git` contents or directory symlinks;
+a checkout there that already has a space keeps it. A search stops after 45 seconds
+and the next one goes in another random order. The journal of
+`subyard-herdr-discovery.service` names a stopped search and directories that
+cannot be searched; neither removes a space.
 
 A checkout proven deleted loses its space together with its tabs once no
 terminal in it is live; until then `yard herdr status` reports pending cleanup.

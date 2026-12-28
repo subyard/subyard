@@ -196,9 +196,8 @@ class TransportTests(unittest.TestCase):
         self.assertIn("runtime changed", str(caught.exception))
 
     def test_tab_saved_during_backoff_prevents_repo_removal(self):
-        from discovery import discover
         from reconcile import reconcile
-        from support import Catalog, init_git, project
+        from support import Catalog, discover, init_git, project
 
         base = Path(self.tmp.name)
         workspaces, state = base / "workspaces", base / "state"
@@ -471,9 +470,8 @@ class LostAddResendTests(unittest.TestCase):
 
     def test_lost_add_is_not_resent_into_the_same_runtime(self):
         import os
-        from discovery import discover
         from reconcile import reconcile
-        from support import Catalog, project
+        from support import Catalog, discover, project
         from transport import RuntimeRPC
         tmp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(tmp.cleanup)
