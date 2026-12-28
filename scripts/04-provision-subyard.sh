@@ -26,8 +26,7 @@ PROJ=(--project "$INCUS_PROJECT")
 # incus_preflight distinguishes incus-absent / stale-group-session / unreachable, so a
 # shell that predates the incus-admin group gets the right hint, not a false "missing".
 incus_preflight "init"
-incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1 \
-  || die "instance '$YARD_INSTANCE_NAME' missing — run scripts/03-create-subyard.sh first"
+incus_require_yard scripts/03-create-subyard.sh
 
 PREVIEW_ENDPOINT="${SUBYARD_PREVIEW_ENDPOINT:-}"
 [ -n "$PREVIEW_ENDPOINT" ] || die "prepared static preview endpoint is required"

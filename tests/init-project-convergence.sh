@@ -31,7 +31,9 @@ set -euo pipefail
 printf '%s|%s\n' "${INCUS_PROJECT:-}" "$*" >>"$MOCK_INCUS_LOG"
 case "${1:-} ${2:-}" in
   'info ') exit 0 ;;
-  'project show') [ -e "$MOCK_PROJECT" ] ;;
+  'query /1.0/projects')
+    [ "${MOCK_PROJECTS_UNREADABLE:-0}" = 0 ] || exit 1
+    if [ -e "$MOCK_PROJECT" ]; then printf '["/1.0/projects/subyard"]\n'; else printf '["/1.0/projects/subyard-other"]\n'; fi ;;
   'project create')
     [ "${INCUS_PROJECT:-}" = default ]
     if IFS= read -r unexpected; then
@@ -88,6 +90,10 @@ case "${1:-} ${2:-}" in
 esac
 MOCK
 chmod +x "$TMP/bin/incus"
+
+if MOCK_PROJECTS_UNREADABLE=1 "$ROOT/scripts/02-create-project.sh" --yes >"$TMP/output" 2>&1; then fail 'an unreadable project list was accepted'; fi
+grep -Fq "could not read whether project 'subyard' exists" "$TMP/output" || fail 'the failed project read was not reported'
+[ ! -e "$MOCK_PROJECT" ] || fail 'an unreadable project was taken for an absent one'
 
 # Interrupted right after Incus created the project: it must already be this installation's.
 if MOCK_PROJECT_CREATE_STOPS=1 "$ROOT/scripts/02-create-project.sh" --yes >/dev/null; then fail 'interrupted creation succeeded'; fi
@@ -260,6 +266,8 @@ printf 'ok: owner VM reporting preflight rejects unsupported and inherited raw Q
 
 # shellcheck source=scripts/lib-vm-storage.sh
 . "$ROOT/scripts/lib-vm-storage.sh"
+# shellcheck source=scripts/lib/host.sh
+. "$ROOT/scripts/lib/host.sh"
 SRV_VOLUME_SIZE=2GiB
 [ "$(vm_storage_size_bytes)" = 2147483648 ] || fail 'VM block volume size was not converted exactly'
 SRV_VOLUME_SIZE=2GB
@@ -269,6 +277,7 @@ YARD_KIND=vm
 SRV_VOLUME_TYPE=block
 SRV_POOL=default
 SRV_VOLUME=yard-srv
+vm_storage_volume_exists() { return 0; }
 vm_storage_volume() { printf '%s\n' '{"content_type":"filesystem","config":{"size":"2GiB","user.subyard.storage":"v1"}}'; }
 storage_result=0
 ( die() { exit 77; }; vm_storage_attach >/dev/null 2>&1 ) || storage_result=$?
@@ -278,17 +287,14 @@ MOCK_MOUNT_UUID=11111111-1111-1111-1111-111111111111
 vm_storage_volume() {
   printf '{"content_type":"block","config":{"size":"2GiB","user.subyard.storage":"v1","user.subyard.format":"%s","user.subyard.uuid":"11111111-1111-1111-1111-111111111111"}}\n' "$MOCK_STORAGE_FORMAT"
 }
-device_get() {
-  case "$2" in
-    type) printf 'disk\n' ;;
-    pool) printf '%s\n' "$SRV_POOL" ;;
-    source) printf '%s\n' "$SRV_VOLUME" ;;
-    path) printf '\n' ;;
-    io.bus) printf 'virtio-scsi\n' ;;
+power_state() { printf 'RUNNING\n'; }
+incus() {
+  case "$1" in
+    exec) printf '%s\n' "$MOCK_MOUNT_UUID" ;;
+    query) printf '{"devices":{"srv":{"type":"disk","pool":"default","source":"yard-srv","io.bus":"virtio-scsi"}}}\n' ;;
+    *) return 1 ;;
   esac
 }
-power_state() { printf 'RUNNING\n'; }
-incus() { [ "$1" = exec ] && printf '%s\n' "$MOCK_MOUNT_UUID"; }
 if vm_storage_check; then fail 'pending VM state volume was considered converged'; fi
 MOCK_STORAGE_FORMAT=ready
 MOCK_MOUNT_UUID=22222222-2222-2222-2222-222222222222
@@ -297,6 +303,25 @@ MOCK_MOUNT_UUID=11111111-1111-1111-1111-111111111111
 vm_storage_check || fail 'ready VM state volume with matching guest mount was rejected'
 
 ROOT_DISK_SIZE=10GiB
+# Without a prior limit, only a yard that provably does not exist gets one.
+root_limit() ( # <yard rows, or unread>
+  YARD_KIND=vm limited="$TMP/root-limited"
+  rm -f "$limited"
+  incus() {
+    case "$1 $2 ${3:-}" in
+      'profile device get') ;;
+      'profile device set') : > "$limited" ;;
+      'list '*) [ "$listed" != unread ] && printf '%s' "$listed" ;;
+      *) return 1 ;;
+    esac
+  }
+  listed="$1"
+  (vm_storage_prepare) >/dev/null 2>&1 || :
+  [ -e "$limited" ]
+)
+root_limit '' || fail 'a new VM got no root disk limit'
+! root_limit $'yard,RUNNING\n' || fail 'an existing VM got a root disk limit'
+! root_limit unread || fail 'an unreadable VM got a root disk limit'
 ALLOWS_HOST_ACCESS=false
 MOCK_PROFILE='{"devices":{"root":{"type":"disk","pool":"default","path":"/","size":"10GiB"},"eth0":{"type":"nic","network":"incusbr0"}}}'
 MOCK_INSTANCE='{"devices":{"srv":{"type":"disk","pool":"default","source":"yard-srv","io.bus":"virtio-scsi"}},"expanded_devices":{"root":{"type":"disk","pool":"default","path":"/","size":"10GiB"},"eth0":{"type":"nic","network":"incusbr0"},"srv":{"type":"disk","pool":"default","source":"yard-srv","io.bus":"virtio-scsi"}}}'

@@ -30,13 +30,11 @@ SSH_PORT="${SSH_PORT:-2222}"
 FORWARD_SSH_AGENT="${FORWARD_SSH_AGENT:-0}"
 PROJ=(--project "$INCUS_PROJECT")
 device_exists() { incus_has_device instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$1"; }
-dev_get() { incus config device get "$YARD_INSTANCE_NAME" "$1" "$2" "${PROJ[@]}" 2>/dev/null || true; }
 
 # --- preconditions -----------------------------------------------------------
 incus_preflight
-incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1 \
-  || die "instance '$YARD_INSTANCE_NAME' missing — run '$(yard_cmd_hint) init' first"
-[ "$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" = RUNNING ] \
+incus_require_yard "'$(yard_cmd_hint) init'"
+[ "$YARD_STATE" = RUNNING ] \
   || die "yard is not running — start it: $(yard_cmd_hint) start"
 
 fwd_note=()
@@ -94,16 +92,17 @@ if [ "${YARD_KIND:-container}" = vm ]; then
     esac
   fi
   previous_proxy=0
-  previous_proxy_listen=""
-  previous_proxy_connect=""
-  previous_proxy_bind=""
-  previous_proxy_nat=""
-  if device_exists ssh && [ "$(dev_get ssh type)" = proxy ]; then
+  # Read every field before the removal: the restore needs them.
+  proxy_fields="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" |
+    jq -r '.devices | if type == "object" then .ssh else error("no device map") end
+      | select(.type? == "proxy") | (.listen, .connect, .bind, .nat) | . // ""')" || incus_unread 'the previous SSH proxy'
+  if [ -n "$proxy_fields" ]; then
     previous_proxy=1
-    previous_proxy_listen="$(dev_get ssh listen)"
-    previous_proxy_connect="$(dev_get ssh connect)"
-    previous_proxy_bind="$(dev_get ssh bind)"
-    previous_proxy_nat="$(dev_get ssh nat)"
+    mapfile -t proxy_fields <<<"$proxy_fields"
+    previous_proxy_listen="${proxy_fields[0]}"
+    previous_proxy_connect="${proxy_fields[1]:-}"
+    previous_proxy_bind="${proxy_fields[2]:-}"
+    previous_proxy_nat="${proxy_fields[3]:-}"
     incus config device remove "$YARD_INSTANCE_NAME" ssh "${PROJ[@]}" >/dev/null
   fi
   "$SCRIPT_DIR/install-ssh-relay.sh" --ensure "$SSH_PORT" "$vm_ipv4"
@@ -129,10 +128,7 @@ if [ "${YARD_KIND:-container}" = vm ]; then
 else
   proxy_args=(bind=host)
   if device_exists ssh; then
-    if [ "$(dev_get ssh type)" = proxy ] \
-      && [ "$(dev_get ssh listen)" = "tcp:127.0.0.1:$SSH_PORT" ] \
-      && [ "$(dev_get ssh connect)" = "$proxy_connect" ] \
-      && { [ "${YARD_KIND:-container}" != vm ] || [ "$(dev_get ssh nat)" = true ]; }; then
+    if yard_device_is ssh type=proxy listen="tcp:127.0.0.1:$SSH_PORT" connect="$proxy_connect"; then
       ok "proxy device 'ssh' already attached"
     else
       warn "proxy device 'ssh' drifted — re-attaching on 127.0.0.1:$SSH_PORT"

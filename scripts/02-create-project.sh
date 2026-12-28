@@ -28,7 +28,7 @@ incus_preflight
 if vm_page_reporting_required; then
   [ "${YARD_KIND:-}" = vm ] || die "VM_FREE_PAGE_REPORTING requires YARD_KIND=vm"
 fi
-if [ "${YARD_KIND:-}" = vm ] && incus project show "$INCUS_PROJECT" >/dev/null 2>&1; then
+if [ "${YARD_KIND:-}" = vm ] && incus_has_object project /1.0/projects "$INCUS_PROJECT"; then
   vm_page_reporting_check_profile "$INCUS_PROJECT" \
     || die "VM profile has raw QEMU configuration"
 fi
@@ -47,7 +47,7 @@ announce_confirm "Subyard Phase 1 — create restricted Incus project" \
 echo "Project:"
 operator_uid="$(id -u "${SUBYARD_USER:-$(id -un)}")"
 subyard_project_owner_config "$operator_uid"
-if incus project show "$INCUS_PROJECT" >/dev/null 2>&1; then
+if incus_has_object project /1.0/projects "$INCUS_PROJECT"; then
   ok "project '$INCUS_PROJECT' exists"
 else
   # The ownership comes with the project: init refuses a project without it as not its own.
@@ -88,7 +88,9 @@ for entry in "${SUBYARD_PROJECT_POLICY_HEAD[@]}"; do
 done
 # No Incus source-path allowlist: a restricted disk path forbids `shift` (idmapped
 # mounts), which the host mounts need. Tooling keeps sources under $RESTRICTED_DISK_PATHS.
-if incus project get "$INCUS_PROJECT" restricted.devices.disk.paths 2>/dev/null | grep >/dev/null .; then
+disk_paths="$(incus project get "$INCUS_PROJECT" restricted.devices.disk.paths)" \
+  || incus_unread 'the disk path policy of the project'
+if [ -n "$disk_paths" ]; then
   incus project unset "$INCUS_PROJECT" restricted.devices.disk.paths
   ok "restricted.devices.disk.paths unset (was set; blocks shift)"
 else

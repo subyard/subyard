@@ -49,7 +49,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 ' "$@"
 MOCK
 # The instance has no devices yet.
-printf '#!/bin/sh\n[ "$1" != query ] || echo %s\n' "'{\"devices\":{}}'" > "$TMP/bin/incus"
+printf '#!/bin/sh\ncase "$1" in query) echo %s ;; list) echo yard,RUNNING ;; esac\n' "'{\"devices\":{}}'" > "$TMP/bin/incus"
 chmod +x "$TMP/bin/"*
 
 # The first argument is the UID; the others are the mounted directories.

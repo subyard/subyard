@@ -54,23 +54,15 @@ cat > "$TMP/bin/incus" <<'MOCK'
 set -euo pipefail
 printf '%s\n' "$*" >> "$MOCK_INCUS_LOG"
 case "${1:-} ${2:-} ${3:-}" in
-  'info  ' | 'info yard --project' | 'project show subyard' | 'storage volume show') ;;
-  'config device get')
-    case "$5:$6" in
-      srv:pool) printf 'default\n' ;;
-      srv:source) printf 'yard-srv\n' ;;
-      srv:path) printf '/srv\n' ;;
-      subyard-e2e-routes:type) printf 'disk\n' ;;
-      subyard-e2e-routes:source) printf '%s/e2e/routes\n' "$SUBYARD_HOME" ;;
-      subyard-e2e-routes:path) printf '/var/lib/subyard/e2e-routes\n' ;;
-      subyard-e2e-routes:readonly) printf 'true\n' ;;
-      kvm:type | yx-dev-kvm:type) printf 'unix-char\n' ;;
-      kvm:source | yx-dev-kvm:source) printf '/dev/kvm\n' ;;
-      *) exit 90 ;;
-    esac ;;
+  'info  ') ;;
+  'query /1.0/projects ') printf '["/1.0/projects/subyard"]\n' ;;
+  'query /1.0/storage-pools/default/volumes/custom?project=subyard ')
+    printf '["/1.0/storage-pools/default/volumes/custom/yard-srv?project=subyard"]\n' ;;
   'query /1.0/instances/yard?project=subyard ')
     [ ! -e "$MOCK_STATE_DIR/devices-unreadable" ] || exit 1
-    printf '{"devices":{"srv":{"type":"disk"},"subyard-e2e-routes":{"type":"disk"},"eth0":{"type":"nic","network":"incusbr0","ipv4.address":"%s"}' "$(cat "$MOCK_STATE_DIR/ipv4-pin")"
+    printf '{"devices":{"srv":{"type":"disk","pool":"default","source":"yard-srv","path":"/srv"},'
+    printf '"subyard-e2e-routes":{"type":"disk","source":"%s/e2e/routes","path":"/var/lib/subyard/e2e-routes","readonly":"true"},' "$SUBYARD_HOME"
+    printf '"eth0":{"type":"nic","network":"incusbr0","ipv4.address":"%s"}' "$(cat "$MOCK_STATE_DIR/ipv4-pin")"
     # Earlier releases attached kvm to every container yard; a profile adds yx-dev-kvm.
     [ ! -e "$MOCK_STATE_DIR/device-kvm" ] || printf ',"kvm":{"type":"unix-char","source":"/dev/kvm","path":"/dev/kvm","mode":"0660","gid":"992"}'
     [ ! -e "$MOCK_STATE_DIR/device-yx-dev-kvm" ] || printf ',"yx-dev-kvm":{"type":"unix-char","source":"/dev/kvm","path":"/dev/kvm","mode":"0666"}'
@@ -80,6 +72,7 @@ case "${1:-} ${2:-} ${3:-}" in
     [ "$5" = eth0 ] && [ "$6" = ipv4.address=10.80.0.10 ] || exit 90
     printf '10.80.0.10\n' > "$MOCK_STATE_DIR/ipv4-pin" ;;
   'config get yard')
+    [ ! -e "$MOCK_STATE_DIR/config-unreadable" ] || exit 1
     case "$4" in
       limits.cpu | limits.memory) cat "$MOCK_STATE_DIR/$4" ;;
       security.nesting) printf 'true\n' ;;
@@ -282,6 +275,13 @@ for YARD_KIND in container vm; do
   if run_create; then fail "$YARD_KIND took an unreadable device map for no devices"; fi
   ! grep -Eq '^config device (add|remove) ' "$MOCK_INCUS_LOG" || fail "$YARD_KIND changed devices after a failed read"
   rm "$MOCK_STATE_DIR/devices-unreadable"
+
+  # Neither does an unreadable setting stop a running yard as a changed one.
+  reset_state RUNNING 2 4GiB
+  touch "$MOCK_STATE_DIR/config-unreadable"
+  if run_create; then fail "$YARD_KIND took an unreadable setting for an unset one"; fi
+  [ "$(cat "$MOCK_STATE_DIR/power")" = RUNNING ] || fail "$YARD_KIND stopped the yard after a failed read"
+  rm "$MOCK_STATE_DIR/config-unreadable"
 
   # Change one limit without rewriting the matching one.
   reset_state RUNNING 1 4GiB

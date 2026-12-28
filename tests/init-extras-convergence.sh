@@ -31,17 +31,11 @@ cat > "$TMP/bin/incus" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 case "${1:-} ${2:-} ${3:-}" in
-  'info  ' | 'info yard --project') exit 0 ;;
+  'info  ') exit 0 ;;
+  'list yard --project') printf 'yard,RUNNING\n' ;;
   'query /1.0/instances/yard?project=subyard ')
-    jq -n --arg names "$MOCK_DEVICES" '{devices: ($names | split(" ") | map({key: ., value: {}}) | from_entries)}' ;;
-  'config device get')
-    case "${6:-}" in
-      type) printf 'disk\n' ;;
-      source) printf '%s\n' "$MOCK_SOURCE" ;;
-      path) printf '%s\n' "$MOCK_PATH" ;;
-      readonly) printf '%s\n' "$MOCK_READONLY" ;;
-      shift) printf '%s\n' "$MOCK_SHIFT" ;;
-    esac ;;
+    jq -n --arg names "$MOCK_DEVICES" '{type: "disk", source: env.MOCK_SOURCE, path: env.MOCK_PATH, readonly: env.MOCK_READONLY,
+      shift: env.MOCK_SHIFT} as $device | {devices: ($names | split(" ") | map({key: ., value: $device}) | from_entries)}' ;;
   'config get yard')
     case "${4:-}" in
       security.idmap.size) printf '%s\n' "$MOCK_IDMAP" ;;

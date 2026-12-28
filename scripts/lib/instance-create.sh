@@ -163,7 +163,7 @@ yard_instance_create() (
     ok "created $YARD_INSTANCE_NAME"
   else
     rc=$?
-    if incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1; then
+    if [ -n "$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" ]; then
       warn "instance '$YARD_INSTANCE_NAME' was created with an initialization warning (incus init exit $rc)"
     else
       # Expose a recognized public reason, never arbitrary private CLI stderr.

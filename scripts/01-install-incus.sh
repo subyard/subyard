@@ -95,8 +95,9 @@ _iserver() (
     trap 'rm -rf -- "$client_state"' EXIT
     export INCUS_CONF="$client_state/config" INCUS_CACHE="$client_state/cache"
   fi
-  version="$(LC_ALL=C incus version local: 2>/dev/null \
-    | awk '/^Server version:/ && !seen {print $3; seen=1}')" || return
+  # The plan runs before jq is installed.
+  version="$(incus query local:/1.0 2>/dev/null \
+    | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["environment"]["server_version"])' 2>/dev/null)" || return
   [ -n "$version" ] && dpkg --validate-version "$version" >/dev/null 2>&1 || return 1
   printf '%s\n' "$version"
 )
@@ -378,14 +379,14 @@ fi
 operator_uid="$(id -u "$OPERATOR_USER")"
 echo "Init:"
 pool_exists=0
-if incus storage show "local:$STORAGE_POOL" --project default >/dev/null 2>&1; then
+if incus_has_object 'storage pool' local:/1.0/storage-pools "$STORAGE_POOL"; then
   pool_exists=1
   ok "storage pool '$STORAGE_POOL' present"
 fi
 
 # Create the bridge separately. Incus' preseed can update an existing network;
 # the installer's ownership markers belong only on bridges it actually creates.
-if incus network show "local:$INCUS_BRIDGE" --project default >/dev/null 2>&1; then
+if incus_has_object network local:/1.0/networks "$INCUS_BRIDGE"; then
   if [ "$nested" = 1 ] && [ -z "${SUBYARD_DISPATCHER_PATH:-}" ]; then
     # Standalone trusted callers keep the bridge as it is; 'yard init' assesses it.
     info "bridge '$INCUS_BRIDGE' IPv4 filter is left to 'yard init'"

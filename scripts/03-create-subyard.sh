@@ -25,8 +25,6 @@ subyard_require_engine_context
 subyard_instance_defaults
 
 device_exists() { incus_has_device instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$1"; }
-device_get() { incus config device get "$YARD_INSTANCE_NAME" "$1" "$2" "${PROJ[@]}" 2>/dev/null || true; }
-instance_get() { incus config get "$YARD_INSTANCE_NAME" "$1" "${PROJ[@]}" 2>/dev/null || true; }
 # Collects every independent raw QEMU refusal of a VM yard, then fails once.
 vm_raw_preflight() {
   local refusals=() joined
@@ -36,7 +34,8 @@ vm_raw_preflight() {
   fi
   [ "$YARD_KIND" = vm ] || return 0
   vm_page_reporting_check_profile "$INCUS_PROJECT" || refusals+=("VM profile has raw QEMU configuration")
-  if incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1; then
+  incus_read_yard_state
+  if [ -n "$YARD_STATE" ]; then
     vm_page_reporting_check_raw "$INCUS_PROJECT" "$YARD_INSTANCE_NAME" true \
       || refusals+=("VM has conflicting raw QEMU configuration")
   fi
@@ -104,10 +103,7 @@ reconcile_service_route_mount() {
   source="$SUBYARD_HOME/$root" target="/var/lib/subyard/${root//\//-}"
   install -d -m 0755 "$source"
   if device_exists "$device"; then
-    if [ "$(device_get "$device" type)" = disk ] \
-      && [ "$(device_get "$device" source)" = "$source" ] \
-      && [ "$(device_get "$device" path)" = "$target" ] \
-      && [ "$(device_get "$device" readonly)" = true ]; then
+    if yard_device_is "$device" type=disk source="$source" path="$target" readonly=true; then
       ok "service routes → $target unchanged"
       return
     fi
@@ -125,13 +121,12 @@ undeclared_service_routes() {
     case "$root" in '' | /* | *..* | *[!a-z0-9/_-]*) die "unsafe service route root '$root'" ;; esac
     wanted+=("$(service_route_device "$root")")
   done
-  names="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT")" || die 'could not list yard devices'
-  while IFS= read -r name; do
-    case "$name" in subyard-*-routes) ;; *) continue ;; esac
-    [[ " ${wanted[*]} " == *" $name "* ]] && continue
-    [ "$(device_get "$name" type)" = disk ] && [ "$(device_get "$name" readonly)" = true ] || continue
-    case "$(device_get "$name" source)" in "$SUBYARD_HOME"/*) printf '%s\n' "$name" ;; esac
-  done <<<"$names"
+  names="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" | jq -r --arg home "$SUBYARD_HOME/" '
+    .devices | to_entries[] | select((.key | test("^subyard-.*-routes$")) and .value.type == "disk" and
+      .value.readonly == "true" and (.value.source // "" | startswith($home))) | .key')" || die 'could not list yard devices'
+  for name in $names; do
+    [[ " ${wanted[*]} " == *" $name "* ]] || printf '%s\n' "$name"
+  done
 }
 
 reconcile_service_routes() {
@@ -149,7 +144,7 @@ reconcile_service_routes() {
 created=0 created_uuid=''
 # --- preconditions -----------------------------------------------------------
 incus_preflight
-incus project show "$INCUS_PROJECT" >/dev/null 2>&1 \
+incus_has_object project /1.0/projects "$INCUS_PROJECT" \
   || die "project '$INCUS_PROJECT' missing — run scripts/02-create-project.sh first"
 case "${SRV_VOLUME_TYPE:-filesystem}" in
   filesystem) ;;
@@ -223,10 +218,11 @@ if [ "$YARD_KIND" = vm ]; then
   fi
 fi
 
-if incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1; then
+incus_read_yard_state
+if [ -n "$YARD_STATE" ]; then
   ok "instance '$YARD_INSTANCE_NAME' exists"
   if [ "$YARD_KIND" = container ] \
-    && [ "$(incus config get "$YARD_INSTANCE_NAME" security.nesting "${PROJ[@]}" 2>/dev/null || true)" != true ]; then
+    && ! yard_config_is security.nesting true; then
     incus config set "$YARD_INSTANCE_NAME" security.nesting true "${PROJ[@]}"
     ok "reconciled security.nesting=true"
   fi
@@ -259,14 +255,15 @@ settings_drift=0
 limit_changes=()
 for setting in "limits.cpu=${LIMITS_CPU:-}" "limits.memory=${LIMITS_MEMORY:-}"; do
   key="${setting%%=*}" want="${setting#*=}"
-  if [ -n "$want" ] && [ "$(instance_get "$key")" != "$want" ]; then
+  if [ -n "$want" ] && ! yard_config_is "$key" "$want"; then
     limit_changes+=("$setting")
     settings_drift=1
   fi
 done
 vm_raw_conf=''
 if [ "$YARD_KIND" = vm ]; then
-  vm_raw_local="$(instance_get raw.qemu.conf)"
+  vm_raw_local="$(incus config get "$YARD_INSTANCE_NAME" raw.qemu.conf "${PROJ[@]}")" \
+    || incus_unread 'yard setting raw.qemu.conf'
   vm_raw_conf="$(vm_raw_qemu_target "$vm_raw_local")"
   # An explicit reporting opt-in restarts a running VM: its guest check needs
   # the property now. Removing the emulated display waits for the next start.
@@ -294,7 +291,7 @@ fi
 # QEMU reads raw.qemu.conf only when it starts, and Incus refuses to change it
 # on a running VM. A running yard keeps its previous owner value until its next
 # product start, which writes the headless value first.
-if [ "$YARD_KIND" = vm ] && [ "$(instance_get raw.qemu.conf)" != "$vm_raw_conf" ]; then
+if [ "$YARD_KIND" = vm ] && ! yard_config_is raw.qemu.conf "$vm_raw_conf"; then
   vm_raw_state="$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" \
     || die "could not inspect yard power before reconciling the VM QEMU device policy"
   case "$vm_raw_state" in
@@ -302,7 +299,7 @@ if [ "$YARD_KIND" = vm ] && [ "$(instance_get raw.qemu.conf)" != "$vm_raw_conf" 
       incus config set "$YARD_INSTANCE_NAME" raw.qemu.conf "$vm_raw_conf" "${PROJ[@]}" \
         || die "could not set the fixed VM QEMU device policy"
       vm_page_reporting_check_raw "$INCUS_PROJECT" "$YARD_INSTANCE_NAME" true \
-        && [ "$(instance_get raw.qemu.conf)" = "$vm_raw_conf" ] \
+        && yard_config_is raw.qemu.conf "$vm_raw_conf" \
         || die "VM QEMU device policy did not converge" ;;
     RUNNING) ;;
     *) die "cannot reconcile the VM QEMU device policy from unknown yard power state" ;;
@@ -312,13 +309,13 @@ for setting in "${limit_changes[@]}"; do
   key="${setting%%=*}" want="${setting#*=}"
   incus config set "$YARD_INSTANCE_NAME" "$key" "$want" "${PROJ[@]}" \
     || die "could not reconcile $key"
-  [ "$(instance_get "$key")" = "$want" ] || die "$key did not converge"
+  yard_config_is "$key" "$want" || die "$key did not converge"
 done
 if [ -n "${VM_CPU_WEIGHT:-}" ]; then
   [ "$YARD_KIND" = vm ] || die 'VM_CPU_WEIGHT requires YARD_KIND=vm'
   [[ "$VM_CPU_WEIGHT" =~ ^[1-9][0-9]*$ ]] && [ "$VM_CPU_WEIGHT" -le 10000 ] \
     || die 'VM_CPU_WEIGHT must be in range 1..10000'
-  if [ "$(instance_get user.subyard.vm_cpu_weight)" != "$VM_CPU_WEIGHT" ]; then
+  if ! yard_config_is user.subyard.vm_cpu_weight "$VM_CPU_WEIGHT"; then
     incus config set "$YARD_INSTANCE_NAME" user.subyard.vm_cpu_weight "$VM_CPU_WEIGHT" "${PROJ[@]}" \
       || die 'could not persist VM host CPU weight'
   fi
@@ -334,11 +331,8 @@ reconcile_service_routes
 docker_apparmor_device=subyard-docker-apparmor
 docker_apparmor_drift=0
 if [ "$docker_apparmor_required" = 1 ]; then
-  device_exists "$docker_apparmor_device" \
-    && [ "$(device_get "$docker_apparmor_device" type)" = disk ] \
-    && [ "$(device_get "$docker_apparmor_device" source)" = "$docker_apparmor_source" ] \
-    && [ "$(device_get "$docker_apparmor_device" path)" = /sys/module/apparmor/parameters/enabled ] \
-    && [ "$(device_get "$docker_apparmor_device" readonly)" = true ] \
+  yard_device_is "$docker_apparmor_device" type=disk source="$docker_apparmor_source" \
+    path=/sys/module/apparmor/parameters/enabled readonly=true \
     || docker_apparmor_drift=1
   if [ "$docker_apparmor_source" != /dev/null ]; then
     if [ ! -e "$docker_apparmor_source" ] && [ ! -L "$docker_apparmor_source" ]; then
@@ -352,7 +346,7 @@ elif device_exists "$docker_apparmor_device"; then
 fi
 
 if [ "$docker_apparmor_drift" = 1 ] \
-  && [ "$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" = RUNNING ]; then
+  && yard_is_running; then
   warn "Docker AppArmor compatibility changed — a guarded yard restart is required"
   "$SCRIPT_DIR/lifecycle-guard.sh" stop --reconcile \
     || die "could not safely stop the yard; close active SSH/VS Code sessions and re-run '$(yard_cmd_hint) init'"
@@ -379,9 +373,7 @@ ensure_char_device() { # <name> <source>
   local name="$1" source="$2" err
   [ -c "$source" ] || die "NESTED_E2E_VMS=1 requires character device $source on the L0 host"
   if device_exists "$name"; then
-    if [ "$(device_get "$name" type)" = unix-char ] \
-      && [ "$(device_get "$name" source)" = "$source" ] \
-      && [ "$(device_get "$name" path)" = "$source" ]; then
+    if yard_device_is "$name" type=unix-char source="$source" path="$source"; then
       ok "$name → $source unchanged"
       return
     fi
@@ -402,26 +394,22 @@ ensure_char_device() { # <name> <source>
 
 nested_drift=0
 if [ "${NESTED_E2E_VMS:-0}" = 1 ]; then
-  [ "$(instance_get security.syscalls.intercept.bpf)" = true ] || nested_drift=1
-  [ "$(instance_get security.syscalls.intercept.bpf.devices)" = true ] || nested_drift=1
+  yard_config_is security.syscalls.intercept.bpf true || nested_drift=1
+  yard_config_is security.syscalls.intercept.bpf.devices true || nested_drift=1
   for pair in 'kvm:/dev/kvm' 'e2e-vsock:/dev/vsock' 'e2e-vhost-vsock:/dev/vhost-vsock' 'e2e-tun:/dev/net/tun'; do
     name="${pair%%:*}"; source="${pair#*:}"
-    device_exists "$name" \
-      && [ "$(device_get "$name" type)" = unix-char ] \
-      && [ "$(device_get "$name" source)" = "$source" ] \
-      && [ "$(device_get "$name" path)" = "$source" ] \
-      || nested_drift=1
+    yard_device_is "$name" type=unix-char source="$source" path="$source" || nested_drift=1
   done
 else
-  [ -z "$(instance_get security.syscalls.intercept.bpf)" ] || nested_drift=1
-  [ -z "$(instance_get security.syscalls.intercept.bpf.devices)" ] || nested_drift=1
+  yard_config_is security.syscalls.intercept.bpf '' || nested_drift=1
+  yard_config_is security.syscalls.intercept.bpf.devices '' || nested_drift=1
   device_exists e2e-vsock && nested_drift=1
   device_exists e2e-vhost-vsock && nested_drift=1
   device_exists e2e-tun && nested_drift=1
 fi
 
 if [ "$nested_drift" = 1 ] \
-  && [ "$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" = RUNNING ]; then
+  && yard_is_running; then
   warn "nested E2E VM boundary changed — a guarded yard restart is required"
   "$SCRIPT_DIR/lifecycle-guard.sh" stop --reconcile \
     || die "could not safely stop the yard; close active SSH/VS Code sessions and re-run '$(yard_cmd_hint) init'"
@@ -481,7 +469,7 @@ if [ "${SRV_VOLUME_TYPE:-filesystem}" = block ]; then
   vm_storage_attach
 else
 subyard_srv_create_config || die 'invalid original SRV settings'
-if incus storage volume show "$SRV_POOL" "$SRV_VOLUME" "${PROJ[@]}" >/dev/null 2>&1; then
+if vm_storage_volume_exists; then
   ok "volume '$SRV_VOLUME' exists"
 else
   subyard_srv_create_config || die 'invalid original SRV create settings'
@@ -490,10 +478,7 @@ else
 fi
 srv_drifted=0
 if device_exists srv; then
-  [ "$(incus config device get "$YARD_INSTANCE_NAME" srv pool "${PROJ[@]}" 2>/dev/null || true)" = "$SRV_POOL" ] \
-    && [ "$(incus config device get "$YARD_INSTANCE_NAME" srv source "${PROJ[@]}" 2>/dev/null || true)" = "$SRV_VOLUME" ] \
-    && [ "$(incus config device get "$YARD_INSTANCE_NAME" srv path "${PROJ[@]}" 2>/dev/null || true)" = /srv ] \
-    || srv_drifted=1
+  yard_device_is srv pool="$SRV_POOL" source="$SRV_VOLUME" path=/srv || srv_drifted=1
   if [ "$srv_drifted" = 0 ]; then
     ok "srv device already attached"
   else
@@ -512,8 +497,7 @@ fi
 # when its first PCI function is already occupied by the balloon device.
 vm_storage_check_device_boundary false \
   || die 'instance has an unexpected effective host device or root disk override'
-state="$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")"
-[ "$state" = RUNNING ] || info "starting $YARD_INSTANCE_NAME temporarily (was: ${state:-unknown})"
+yard_is_running || info "starting $YARD_INSTANCE_NAME temporarily (was: ${YARD_STATE:-unknown})"
 power_start_guarded "$INCUS_PROJECT" "$YARD_INSTANCE_NAME" "$BRIDGE" || die "$POWER_ERROR"
 if [ "$YARD_KIND" = vm ]; then
   boot_wait=("VM agent did not become ready for boot verification" "rerun '$(yard_cmd_hint) init' to start it again")

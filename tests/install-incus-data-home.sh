@@ -49,9 +49,21 @@ case "${1:-}" in
     fi
     printf '%s\n' "${TEST_INCUS_VERSION:-6.0.6}"
     ;;
-  version)
+  query)
     # The installer must query the local daemon, not the caller's default remote.
-    [ "${2:-}" = local: ] || exit 97
+    case "${2:-}" in
+      local:/1.0) ;;
+      local:/1.0/storage-pools)
+        [ "${TEST_POOL_MISSING:-0}" != unread ] || exit 1
+        if [ "${TEST_POOL_MISSING:-0}" = 0 ]; then printf '["/1.0/storage-pools/default"]\n'; else printf '[]\n'; fi
+        exit 0 ;;
+      local:/1.0/networks)
+        if [ -z "${TEST_BRIDGE_FIXTURE:-}" ] || [ -f "$TEST_BRIDGE_FIXTURE/firewall" ]; then
+          printf '["/1.0/networks/incusbr0"]\n'
+        else printf '[]\n'; fi
+        exit 0 ;;
+      *) exit 97 ;;
+    esac
     if [ "${TEST_CLIENT_INIT:-0}" = 1 ]; then
       # Model Incus 6.0.6 PreRun: config and cache initialize even if the
       # subsequent server query fails; both have independent environment knobs.
@@ -65,15 +77,12 @@ case "${1:-}" in
     [ "${TEST_SERVER_ROOT_ONLY:-0}" != 1 ] || [ "${TEST_UID:-1000}" = 0 ] || exit 7
     server="${TEST_INCUS_SERVER_VERSION-${TEST_INCUS_VERSION:-6.0.6}}"
     [ -z "${TEST_SERVER_VERSION_FILE:-}" ] || server="$(cat "$TEST_SERVER_VERSION_FILE")"
-    printf 'Client version: %s\nServer version: %s\n' "${TEST_INCUS_VERSION:-6.0.6}" "$server"
+    printf '{"environment":{"server_version":"%s"}}\n' "$server"
     exit "${TEST_SERVER_QUERY_RC:-0}"
     ;;
   network)
     if [ -n "${TEST_BRIDGE_FIXTURE:-}" ]; then
       case "$2" in
-        show)
-          [ "$3" = local:incusbr0 ] || exit 97
-          [ -f "$TEST_BRIDGE_FIXTURE/firewall" ]; exit $? ;;
         create)
           [ "$3" = local:incusbr0 ] || exit 97
           if [ "${TEST_REJECT_FILTER:-0}" = 1 ] && [[ " $* " != *' ipv4.firewall=false '* ]]; then
@@ -93,9 +102,6 @@ case "${1:-}" in
     fi
     [ "${2:-}" != list ] || printf '[{"name":"incusbr0","type":"bridge","managed":true}]\n'
     exit 0 ;;
-  storage)
-    [ "${TEST_REQUIRE_LOCAL:-0}" != 1 ] || [ "$3" = local:default ] || exit 97
-    exit "${TEST_POOL_MISSING:-0}" ;;
   project|list) printf '[]\n' ;;
   admin)
     if [ -n "${TEST_BRIDGE_FIXTURE:-}" ]; then
@@ -372,6 +378,9 @@ run_bridge_installer() {
     run_installer "$TMP/bridge-home" >"$bridge_fixture/output" 2>&1
 }
 printf '         0    1000000      65536\n' > "$bridge_fixture/proc/self/uid_map"
+if TEST_POOL_MISSING=unread run_bridge_installer; then fail 'an unreadable pool list was accepted'; fi
+grep -Fq "could not read whether storage pool 'default' exists" "$bridge_fixture/output" || fail 'the failed pool read was not reported'
+! grep -Eq '^incus (admin|network create)' "$bridge_fixture/calls" || fail 'an unreadable pool was initialized as a missing one'
 if ! TEST_POOL_MISSING=1 TEST_REJECT_SYSLOG=1 run_bridge_installer; then
   cat "$bridge_fixture/output" >&2
   fail 'fresh nested install could not create the bridge with the dnsmasq fallback'
@@ -637,6 +646,10 @@ cat > "$TMP/incus-initial" <<'SH'
 if [ "${1:-}" = --version ]; then printf '%s\n' "${TEST_INITIAL_INCUS_VERSION:-6.0.5}"; fi
 if [ "${1:-} ${2:-}" = "network list" ]; then printf '[{"name":"incusbr0","type":"bridge","managed":true}]\n'; fi
 if [ "${1:-} ${2:-}" = "project list" ] || [ "${1:-} ${2:-}" = "list local:" ]; then printf '[]\n'; fi
+case "${1:-} ${2:-}" in
+  'query local:/1.0/storage-pools') printf '["/1.0/storage-pools/default"]\n' ;;
+  'query local:/1.0/networks') printf '["/1.0/networks/incusbr0"]\n' ;;
+esac
 SH
 chmod 0755 "$version_bin/apt-cache" "$version_bin/apt-get" "$version_bin/curl" \
   "$version_bin/dpkg" "$version_bin/install" "$version_bin/NetworkManager" "$version_bin/nmcli" "$TMP/incus-initial"
@@ -937,7 +950,7 @@ while IFS='|' read -r client server plan_kind query_rc root_only service_state; 
       assert_restart_plan "$server_output" "$plan_kind" "$nm_state"
       ! grep -q '^apt-get ' "$effect_log" || fail "$label changed packages"
       if [ "$service_state" = inactive ]; then
-        ! grep -q '^incus version local:$' "$effect_log" || fail "$label queried a dormant daemon socket"
+        ! grep -q '^incus query local:/1.0$' "$effect_log" || fail "$label queried a dormant daemon socket"
       fi
       if [ "$plan_kind" = required ] || { [ "$plan_kind" = conditional ] && [ "$server" = 6.0.5 ]; }; then
         [ "$(grep -c '^systemctl try-restart incus.service$' "$effect_log")" -eq 1 ] \
