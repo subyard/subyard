@@ -382,8 +382,13 @@ if grep -q 'temporarily start stopped yard' "$STATE/identity-stopped-repeat.log"
 fi
 # Pending guest work starts the stopped yard for the length of init.
 yard config set WEB_PREVIEW_HOST_PORT "$((preview_port + 1))" --scope yard --yes
+# Only the confirmation names it, so decline one first.
+if printf 'n\n' | owner script -q -e -c "$(printf '%q ' "$launcher" -Y "$name" init)" /dev/null \
+    > "$STATE/identity-stopped-plan.log" 2>&1; then
+  printf 'init-settings: declined init succeeded\n' >&2; exit 1
+fi
+grep -F 'starts the stopped yard for this init' "$STATE/identity-stopped-plan.log"
 yard init --yes > "$STATE/identity-stopped-start.log" 2>&1
-grep -F 'starts the stopped yard for this init' "$STATE/identity-stopped-start.log"
 [ "$(incus list "$instance" --project "$project" --format csv -c s)" = STOPPED ]
 yard start --yes
 guest python3 -c 'import json,sys; assert json.load(open("/etc/subyard/preview.json"))["port"] == int(sys.argv[1])' "$((preview_port + 1))"
