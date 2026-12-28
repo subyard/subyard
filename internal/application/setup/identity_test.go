@@ -109,25 +109,29 @@ func TestIdentityInspectionPhysicalStartNeverProbesDesiredAccount(t *testing.T) 
 				t.Fatal(err)
 			}
 			testkit.WriteFile(t, filepath.Join(scripts, "lifecycle-guard.sh"), guard, 0700)
+			power, err := os.ReadFile("../../../scripts/lib-power.sh")
+			if err != nil {
+				t.Fatal(err)
+			}
 			for name, body := range map[string]string{
 				"lib/engine-context.sh": "subyard_require_engine_context() { :; }",
 				"lib/ui.sh":             "info() { :; }; die() { exit 1; }",
-				"lib-power.sh":          "power_nm_prepare_reader() { :; }; power_start_guarded() { :; }",
+				"lib-power.sh":          string(power) + "power_nm_prepare_reader() { :; }; power_start_guarded() { :; }",
 				"lib/host.sh":           "incus_preflight() { :; }; incus_wait_yard_agent() { :; }",
 				"lib/ssh-listener.sh":   "ssh_listener_restore() { :; }",
 				"profile-services.sh":   "#!/bin/sh\nexit 91\n",
 			} {
 				testkit.WriteFile(t, filepath.Join(scripts, name), []byte(body+"\n"), 0700)
 			}
-			testkit.WriteFile(t, filepath.Join(root, "incus"), []byte("#!/bin/sh\nexit 0\n"), 0700)
+			testkit.WriteFile(t, filepath.Join(root, "incus"), []byte("#!/bin/sh\n[ \"$1\" != list ] || echo yard,STOPPED\n"), 0700)
 			yard := domain.Context{YardName: "default", IncusProject: "project", YardInstanceName: "yard", DevUser: "not-created-yet", DevUID: 1002}
 			if marker {
 				testkit.WriteFile(t, config.DeveloperIdentityMarkerPath(root, "default"), []byte(`{}`), 0600)
 			}
 			before := ports.InstanceInfo{Name: "yard", Status: "Stopped", Config: map[string]string{"volatile.uuid": "same"}}
 			native := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"project/yard": before}}
-			power := application.PowerService{Instances: native, Config: native}
-			_, err = startIdentityInspectionPower(context.Background(), power, yard, before, func() error {
+			service := application.PowerService{Instances: native, Config: native}
+			_, err = startIdentityInspectionPower(context.Background(), service, yard, before, func() error {
 				command := exec.Command("bash", filepath.Join(scripts, "lifecycle-guard.sh"), "start", "--reconcile")
 				command.Env = append(os.Environ(), "PATH="+root+":"+os.Getenv("PATH"), "DEV_USER="+yard.DevUser, "VM_CPU_WEIGHT=")
 				return command.Run()
