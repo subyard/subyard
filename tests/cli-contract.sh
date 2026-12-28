@@ -76,6 +76,19 @@ service install x --y: --yes --yard
 shell -- --y: --yes
 -Y demo stop --y: --yes"
 [ "$(sed 's/--yard --yes/--yes --yard/' <<<"$trailing_words")" = "$expected_words" ] || fail "Bash completion of a trailing yard: $trailing_words"
+# A leading yard selector shifts the verbs of a profile resource, whatever its spelling.
+for selector in '' '-Y demo' '--yard demo' '--yard = demo' '--yard=demo' '@ demo' '@demo'; do
+  resource_words="$({
+    yard() { if [ "$1" = --resources ]; then printf 'synthetic\tstart status\n'; fi; }
+    # shellcheck source=completions/yard.bash
+    . "$ROOT/completions/yard.bash"
+    read -ra COMP_WORDS <<<"yard $selector synthetic"
+    COMP_WORDS+=(sta); COMP_CWORD=$((${#COMP_WORDS[@]} - 1)); _yard; printf '%s ' "${COMPREPLY[@]}"
+    COMP_WORDS[COMP_CWORD]=start; COMP_WORDS+=(--y); COMP_CWORD=$((COMP_CWORD + 1)); _yard; printf '%s ' "${COMPREPLY[@]}"
+  })"
+  [ "$resource_words" = 'start status --yes ' ] ||
+    fail "Bash completion of a resource after '$selector': $resource_words"
+done
 grep -qx -- '--reset' <<<"$completion_words" || fail 'Bash completion omitted manifest init options'
 grep -qx -- 'synthetic' <<<"$completion_words" || fail 'Bash completion omitted profile values'
 grep -qx -- '--resources' <<<"$completion_words" || fail 'Bash completion omitted global resources option'

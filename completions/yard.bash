@@ -227,7 +227,7 @@ _yard() {
       while IFS=$'\t' read -r _rc _rv; do [ "$_rc" = "$cmd" ] && { _verbs="$_rv"; break; }; done \
         < <("${COMP_WORDS[0]}" --resources 2>/dev/null)
       if [ -n "$_verbs" ]; then
-        if [ "$cword" -eq 2 ]; then COMPREPLY=( $(compgen -W "$_verbs" -- "$cur") )
+        if [ "$cword" -eq "$((cmdidx + 1))" ]; then COMPREPLY=( $(compgen -W "$_verbs" -- "$cur") )
         else COMPREPLY=( $(compgen -W '--yes --help' -- "$cur") ); fi
       fi
       ;;  # otherwise: leave to default
