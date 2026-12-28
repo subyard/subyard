@@ -1147,10 +1147,16 @@ if sys.argv[1] == "search":
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     if os.environ.get("ORCA_TEST_HOOK_REPLACE"):
         open(os.environ["ORCA_TEST_HOOK_DIR"] + "/digest", "w").write("newer")
+    if os.environ.get("ORCA_TEST_HOOK_SEARCH_FAIL"):
+        raise SystemExit(3)
     print("found-by-search")
     raise SystemExit()
 assert sys.argv[sys.argv.index("--deadline") + 1]
-assert sys.stdin.read().strip() == ("found-by-search" if sys.argv[1] == "discover" else "")
+found = sys.stdin.read().strip()
+if os.environ.get("ORCA_TEST_HOOK_SEARCH_FAIL"):
+    assert "Search for nested repositories failed" in found, found
+else:
+    assert found == ("found-by-search" if sys.argv[1] == "discover" else ""), found
 open(os.environ["ORCA_TEST_HOOK_SETTINGS"], "a").write("registration\n")
 print(os.environ["ORCA_TEST_HOOK_REPORT"])
 raise SystemExit(int(os.environ["ORCA_TEST_HOOK_EXIT"]))
@@ -1201,6 +1207,8 @@ grep -Fq 'Orca cleanup pending: /srv/workspaces/removed/src: repository belongs 
   "$hook_dir/err" || fail 'settled hook omitted the pending cleanup line'
 run_hook discover "$protected" 1 || fail 'discovery failed for settled protected cleanup'
 [ "$(cat "$hook_dir/settings-ran")" = registration ] || fail 'discovery ran settings'
+if ORCA_TEST_HOOK_SEARCH_FAIL=1 run_hook discover "$protected" 1; then fail 'discovery hid a failed search'; fi
+[ "$(cat "$hook_dir/settings-ran")" = registration ] || fail 'a failed search kept known repositories from being reconciled'
 cp "$hook_dir/digest" "$hook_dir/digest.saved"
 ORCA_TEST_HOOK_REPLACE=1 run_hook discover "$protected" 1 || fail 'discovery failed because its helper was replaced during the search'
 [ ! -e "$hook_dir/settings-ran" ] || fail 'replaced discovery helper still ran the registration'

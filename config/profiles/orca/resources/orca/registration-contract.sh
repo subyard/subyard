@@ -55,7 +55,7 @@ registration_host_name() {
 }
 
 render_registration_hook() {
-  local version host_name mode="${1:-sync}" launch_command=':' reset_command=':' search_command='found=' replaced_command=':'
+  local version host_name mode="${1:-sync}" launch_command=':' reset_command=':' search_command='found= search_status=0' replaced_command=':'
   version="$(registration_contract_version)" || return 1
   host_name="$(registration_host_name)" || return 1
   if [ "$mode" != discover ]; then
@@ -63,9 +63,12 @@ render_registration_hook() {
     reset_command="/usr/bin/python3 -B $ORCA_REGISTRATION/settings.py --reset-chats --deadline \"\$deadline\""
   else
     search_command="systemctl is-active --quiet $ORCA_UNIT || exit 0
+search_status=0
 # The search only suggests paths. It runs before the lock, so an installation need not wait for it.
-found=\"\$(timeout 60 /usr/bin/python3 -B $ORCA_REGISTRATION/main.py search)\" ||
-  found='{\"paths\":[],\"warnings\":[\"Search for nested repositories failed\"]}'"
+found=\"\$(timeout 60 /usr/bin/python3 -B $ORCA_REGISTRATION/main.py search)\" || {
+  # Known repositories are still reconciled; the run then ends with an error.
+  search_status=1 found='{\"paths\":[],\"warnings\":[\"Search for nested repositories failed\"]}'
+}"
     # An installation during the search is no failure; the next run uses the new helper.
     replaced_command="[ ! -s $ORCA_REGISTRATION_DIGEST ] || exit 0"
   fi
@@ -105,7 +108,7 @@ jq -r '"Orca checkouts registered: \(.registered)/\(.total)"' <<<"\$report"
 status=0
 jq -e '.settled' <<<"\$report" >/dev/null || status=1
 [ "\$status" -ne 0 ] || [ "\$launch_status" -ne 0 ] || $reset_command
-[ "\$launch_status" -eq 0 ] || status=1
+[ "\$launch_status" -eq 0 ] && [ "\$search_status" -eq 0 ] || status=1
 exit "\$status"
 SYNC_HEAD
 }
