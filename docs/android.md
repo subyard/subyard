@@ -556,7 +556,8 @@ finish, or have lease holders run
 Owners can use `yard emu revoke --slot ID` to revoke one lease or retry cleanup of a quarantined
 slot, or `yard emu down` to drain all slots through the normal confirmation policy. Use the same
 yard selection as provisioning. These operations use a separate owner-only socket. Service
-diagnostics are available through the yard's system journal.
+diagnostics are available through the yard's system journal: the `subyard-android-pool` unit keeps the
+last lines of a failed SDK or image installation.
 
 ## Release acceptance
 

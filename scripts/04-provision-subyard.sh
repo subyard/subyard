@@ -67,6 +67,7 @@ incus config set "$YARD_INSTANCE_NAME" user.subyard.ccusage_version pending "${P
 fi
 
 # --- 1. provision inside the yard --------------------------------------------
+# Guest output goes to stderr, which yard keeps for a failed run.
 # Quoted heredoc: nothing expands on the host; vars arrive via --env.
 subyard_guest_work_prefix
 info "provisioning inside $YARD_INSTANCE_NAME (packages, Docker, user, /srv, services)"
@@ -309,7 +310,7 @@ PY
   exit 1
 fi
 EOS
-} | incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" --env DEV_USER="$DEV_USER" --env DEV_UID="$DEV_UID" --env DEV_SUDO="$DEV_SUDO" --env CODING_TOOL_INTEGRATIONS="${CODING_TOOL_INTEGRATIONS:-}" --env HOST_LINKS="${HOST_LINKS:-}" -- "${SUBYARD_GUEST_WORK[@]}" bash -euo pipefail -s
+} | incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" --env DEV_USER="$DEV_USER" --env DEV_UID="$DEV_UID" --env DEV_SUDO="$DEV_SUDO" --env CODING_TOOL_INTEGRATIONS="${CODING_TOOL_INTEGRATIONS:-}" --env HOST_LINKS="${HOST_LINKS:-}" -- "${SUBYARD_GUEST_WORK[@]}" bash -euo pipefail -s >&2
 ok "in-yard provisioning complete"
 
 bash "$SCRIPT_DIR/refresh-installed-guest-runtime.sh" --yes
