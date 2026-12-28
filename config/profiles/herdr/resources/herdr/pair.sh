@@ -76,11 +76,14 @@ write_key() { with_pair_lock key_operation apply "$1"; }
 # host_pair_report runs the boundary check: the host helper collects the refusals found
 # here with its own findings and returns the key report.
 host_pair_report() {
-  local owner='' list state=unknown report='' refusal=''
+  local owner='' list state=unknown report='' refusal='' power=''
   local -a refusals=()
   mapfile -t refusals < <(allowed_refusals)
+  power=$(yard_power) || power=unread
   if [ "$YARD_KIND" = container ] && [ "$NESTED_E2E_VMS" != 1 ]; then
-    if ! yard_running; then
+    if [ "$power" = unread ]; then
+      refusals+=("${yard_unread:?}")
+    elif [ "$power" != RUNNING ]; then
       refusals+=("yard is not running — start it: $(yard_cmd_hint) start")
     elif [ "${pair_selection[0]}" != list ] && ! route_ready; then
       refusals+=("$(ingress_refusal)")
@@ -88,7 +91,7 @@ host_pair_report() {
   fi
   owner=$(owner_fingerprint 2>/dev/null) || owner=''
   # The guest helper's bounded list only refines the preview; its key operation decides at apply.
-  if [ -n "$owner" ] && yard_running && yexec test -x "${helper:?}" &&
+  if [ -n "$owner" ] && [ "$power" = RUNNING ] && yexec test -x "${helper:?}" &&
     list=$(as_dev "$helper" keys apply list "$owner" 2>/dev/null); then
     state=known
   fi

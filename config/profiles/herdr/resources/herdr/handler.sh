@@ -50,9 +50,20 @@ guest_ssh() { cat "$root/scripts/lib/sshd.sh" "$profile/guest-ssh.sh" | yexec sh
 . "$here/route.sh"
 # shellcheck source=config/profiles/herdr/resources/herdr/pair.sh
 . "$here/pair.sh"
+yard_unread='Herdr could not read the yard state from Incus'
+# The power state, empty for a yard that does not exist: before init its project, or Incus itself,
+# is missing too. A failed read fails, and so does a project list without the default project.
+yard_power() {
+  local projects
+  command -v incus >/dev/null || return 0
+  power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME" && return
+  projects=$(incus query /1.0/projects) &&
+    jq -en --arg project "/1.0/projects/$INCUS_PROJECT" 'input | index("/1.0/projects/default") != null and index($project) == null' <<< "$projects" >/dev/null
+}
 yard_running() {
-  command -v incus >/dev/null &&
-    [ "$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" = RUNNING ]
+  local power
+  power=$(yard_power) || die "$yard_unread"
+  [ "$power" = RUNNING ]
 }
 allowed_refusals() {
   [ "$YARD_KIND" = container ] || printf '%s\n' 'Herdr supports container yards only'
@@ -422,7 +433,7 @@ else
 fi
 
 assessment() {
-  local mode="$1" ready=false consequence desired target old result count observed=unknown installed version
+  local mode="$1" ready=false consequence desired target old result count observed=unknown installed version power
   target="incus:$INCUS_PROJECT/$YARD_INSTANCE_NAME/herdr"
   case "$action" in
     status|is-up|logs)
@@ -431,7 +442,10 @@ assessment() {
     pair) pair_assessment; return ;;
     sync)
       result=$(allowed_refusals)
-      if yard_running; then
+      power=$(yard_power) || power=unread
+      if [ "$power" = unread ]; then
+        result+="${result:+$'\n'}$yard_unread"
+      elif [ "$power" = RUNNING ]; then
         running || result+="${result:+$'\n'}Herdr Core is stopped; run '${PROG:-yard} herdr up'"
       else
         [ -n "$result" ] || svc_require_yard_running
@@ -526,7 +540,7 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
         [ "$sync_failed" = 0 ] || die 'Herdr is up, but project sync failed; see the error above, then run yard herdr sync' ;;
       is-up) yard_running && running && route_settled ;;
       status)
-        if ! yard_running; then printf 'Herdr: yard is stopped or unavailable\n'; exit; fi
+        if ! (yard_running) 2>/dev/null; then printf 'Herdr: yard is stopped or unavailable\n'; exit; fi
         if ! yexec test -x "$helper"; then printf 'Herdr: not installed\n'; exit; fi
         printf 'Minimum Core release: %s\n' "$HERDR_VERSION"
         if route_ready 2>/dev/null; then

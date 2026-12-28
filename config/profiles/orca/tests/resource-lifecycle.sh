@@ -29,7 +29,7 @@ case "${1:-}" in
   query)
     [ -e "$state_root/up" ] || exit 1
     if [ -e "$state_root/missing-orca-route" ]; then printf '{"devices":{"unrelated-device":{}}}\n'
-    else printf '{"devices":{"unrelated-device":{},"orca-server":{}}}\n'; fi ;;
+    else printf '{"devices":{"unrelated-device":{},"orca-server":{"type":"proxy","bind":"host","listen":"tcp:127.0.0.1:17678","connect":"tcp:127.0.0.1:6768"}}}\n'; fi ;;
   config)
     if [ "${2:-}" = get ]; then
       [ ! -f "$state_root/config-${4:-}" ] || cat "$state_root/config-${4:-}"
@@ -42,24 +42,6 @@ case "${1:-}" in
       exit 0
     fi
     case "${2:-} ${3:-}" in
-      'device get')
-        [ -e "$state_root/up" ] && [ ! -e "$state_root/missing-orca-route" ] || exit 1
-        [ "${5:-}" = orca-server ] || exit 1
-        case "${6:-}" in
-          type) printf 'proxy\n' ;;
-          bind) printf 'host\n' ;;
-          listen) printf 'tcp:127.0.0.1:17678\n' ;;
-          connect) printf 'tcp:127.0.0.1:6768\n' ;;
-          *) exit 1 ;;
-        esac
-        ;;
-      'device show')
-        [ -e "$state_root/up" ] || exit 1
-        printf 'unrelated-device:\n  type: disk\n  path: /unrelated\n'
-        if [ ! -e "$state_root/missing-orca-route" ]; then
-          printf 'orca-server:\n  type: proxy\n  bind: host\n  listen: tcp:127.0.0.1:17678\n  connect: tcp:127.0.0.1:6768\n'
-        fi
-        ;;
       'device remove')
         [ -e "$state_root/up" ] && [ ! -e "$state_root/missing-orca-route" ] || exit 1
         [ "${5:-}" = orca-server ] || exit 1
@@ -180,7 +162,7 @@ grep -Fq 'systemctl disable --now subyard-orca.service' "$RESOURCE_TEST_LOG" \
 [ ! -e "$TMP/service-active" ] && [ ! -e "$TMP/discovery-active" ] \
   && [ ! -e "$TMP/ingress" ] && [ -e "$TMP/missing-orca-route" ] \
   || fail 'Orca down did not converge all captured native targets'
-incus config device show yard | grep -F 'unrelated-device:' >/dev/null \
+incus query '/1.0/instances/yard?project=subyard' | grep -F 'unrelated-device' >/dev/null \
   || fail 'Orca down removed an unrelated device'
 # The native dispatcher must cancel detached publication intent even when every
 # guest target and the live device are already absent.
