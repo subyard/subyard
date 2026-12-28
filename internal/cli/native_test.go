@@ -1972,7 +1972,7 @@ state=%q
 log=%q
 case "${1:-}" in
   info) exit 0 ;;
-  list) cat "$state" ;;
+  list) printf 'yard,%%s\n' "$(cat "$state")" ;;
   start) printf 'RUNNING\n' > "$state"; printf 'start\n' >> "$log" ;;
   exec) exit 0 ;;
   *) exit 90 ;;

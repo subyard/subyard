@@ -123,7 +123,7 @@ undeclared_service_routes() {
   done
   names="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" | jq -r --arg home "$SUBYARD_HOME/" '
     .devices | to_entries[] | select((.key | test("^subyard-.*-routes$")) and .value.type == "disk" and
-      .value.readonly == "true" and (.value.source // "" | startswith($home))) | .key')" || die 'could not list yard devices'
+      .value.readonly == "true" and (.value.source // "" | startswith($home))) | .key')" || incus_unread "the yard's devices"
   for name in $names; do
     [[ " ${wanted[*]} " == *" $name "* ]] || printf '%s\n' "$name"
   done

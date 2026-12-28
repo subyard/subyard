@@ -270,7 +270,7 @@ done
 
 # One cleanup pass for every extras-owned device. Doing this after mounts and passthrough devices
 # are reconciled avoids detaching valid yx-dev-* entries just to add them again.
-attached="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT")" || die "could not read the yard's devices"
+attached="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT")" || incus_unread "the yard's devices"
 while IFS= read -r d; do
   case "$d" in yx-*) ;; *) continue ;; esac
   case " $want_devices " in *" $d "*) continue ;; esac

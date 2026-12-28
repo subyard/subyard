@@ -113,7 +113,7 @@ done
 # are never affected.
 wanted=" ${m_name[*]} "
 attached="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" |
-  jq -r '.devices | to_entries[] | "\(.key)\t\(.value.source // "")"')" || die "could not read the yard's devices"
+  jq -r '.devices | to_entries[] | "\(.key)\t\(.value.source // "")"')" || incus_unread "the yard's devices"
 while IFS=$'\t' read -r dev src; do
   case "$dev" in host-*) ;; *) continue ;; esac
   case "$wanted" in *" $dev "*) continue ;; esac
