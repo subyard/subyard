@@ -577,7 +577,7 @@ func assertCredentialRecordCount(t *testing.T, keysRoot string, want int) {
 
 // The yards registered on this host and their settings tell whether the
 // assignee of a credential uses the same consumer root.
-func TestSharesConsumerRoot(t *testing.T) {
+func TestConsumerRootYard(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig(), withWorkingDir(""))
 	program := fixture.New(Options{RepositoryRoot: fixture.Root, Program: "yard", Environment: fixture.Environment,
 		Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard})
@@ -593,23 +593,24 @@ func TestSharesConsumerRoot(t *testing.T) {
 	writeConfigCommandFile(t, filepath.Join(home, "yards", "work", "config.env"), "SSH_PORT=2231\n")
 	writeConfigCommandFile(t, config.YardIdentityPath(home, "work"), `{"schema":1,"id":"`+yardIDOne+`"}`+"\n")
 	writeConfigCommandFile(t, filepath.Join(home, "yards", "own", "config.env"), "SSH_PORT=2232\nSUBYARD_KEYS_CONSUMER_ROOT="+own+"\n")
-	check := func(yard string, shares, unknown bool) {
+	check := func(yard, holder string, unknown bool) {
 		t.Helper()
-		if got, err := program.sharesConsumerRoot(yard, loaded); got != shares || (err != nil) != unknown {
-			t.Fatalf("yard %s shares = %t, %v; want %t, unknown = %t", yard, got, err, shares, unknown)
+		if got, err := program.consumerRootYard(yard, filepath.Join(home, "generated"), loaded); got != holder || (err != nil) != unknown {
+			t.Fatalf("yard %s = %q, %v; want %q, unknown = %t", yard, got, err, holder, unknown)
 		}
 	}
-	check("default", true, false)
-	check("work", true, false)
-	check(yardIDOne, true, false)
-	check("own", false, false)
-	check("gone", false, false)
+	check("default", "default", false)
+	check("work", "work", false)
+	check(yardIDOne, "work", false)
+	check("own", "", false)
+	check("gone", "", false)
 
-	// An ID that cannot be read may be the one asked for; a known yard stays known.
-	writeConfigCommandFile(t, config.YardIdentityPath(home, "own"), "{not json\n")
-	check(yardIDOne, true, false)
-	check("0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5c", false, true)
+	// An ID that cannot be read may be the one asked for. It changes nothing for a yard that is found.
+	writeConfigCommandFile(t, config.YardIdentityPath(home, "default"), "{not json\n")
+	check(yardIDOne, "work", false)
+	check("own", "", false)
+	check("0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5c", "", true)
 	// The assignee's own settings cannot be read.
 	writeConfigCommandFile(t, filepath.Join(home, "yards", "work", "config.env"), "not a setting\n")
-	check("work", false, true)
+	check("work", "", true)
 }

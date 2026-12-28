@@ -70,15 +70,15 @@ type Config struct {
 	// to HostID/ContextID when the yard has one, so they stay assigned to it
 	// across a rename; consumers also accept HostID/Context.
 	ContextID string
-	// SharesConsumerRoot reports whether the yard of this host with a name or
-	// stable ID uses ConsumerRoot too. It fails when this host's settings do not tell.
-	SharesConsumerRoot func(yard string) (bool, error)
-	Dispatcher         string
-	Environment        []string
-	TargetEnvironment  []string
-	Stdin              io.Reader
-	Stdout             io.Writer
-	Stderr             io.Writer
+	// ConsumerRootYard is the name of the yard of this host with a name or stable
+	// ID if it uses ConsumerRoot too. It fails when this host's settings do not tell.
+	ConsumerRootYard  func(yard string) (string, error)
+	Dispatcher        string
+	Environment       []string
+	TargetEnvironment []string
+	Stdin             io.Reader
+	Stdout            io.Writer
+	Stderr            io.Writer
 	// Resolve finds a yard by name. ResolveTrust also finds a connected host by
 	// HostID and proves its identity.
 	Resolve, ResolveTrust Resolver

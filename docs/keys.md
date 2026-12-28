@@ -139,6 +139,9 @@ The yard that runs `keys add --exclusive` holds the credential, and its host is 
 Yards of one host share the default consumer root. `keys materialize` or a sync in one yard leaves the file
 of an exclusive credential alone while the credential is assigned to another yard of this host with the same
 root. If the settings on this host do not tell which yard uses the file, it stays and the command names it.
+After a rotation on another host or in another yard, run `yard -Y HOLDER keys materialize --all` for the yard
+that holds the credential, because the timer runs in the default yard. When two active credentials use the
+file and a sync brings the deletion of one, nothing reports that the file may still hold its value.
 Ordinary `yard teardown` keeps the file, as it keeps the yard's settings; delete the credential to remove it.
 After `yard teardown --reset-config`, the next `keys materialize --all` or sync in another yard with that root
 removes the file.
