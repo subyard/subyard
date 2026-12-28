@@ -410,13 +410,15 @@ prepare_native_clients() {
 }
 
 reboot_owner() {
-  local before after state command rc down=0 verified_boot=''
+  local before after state command rc started slow=0 down=0 verified_boot=''
   printf 'amnezia_acceptance_stage=owner-host-reboot\n'
   before="$(guest 1 cat /proc/sys/kernel/random/boot_id </dev/null)" || {
     rc=$?
     owner_boot_evidence || true
     return "$rc"
   }
+  # A running operation can hold up the shutdown of Incus.
+  guest 1 incus operation list --all-projects </dev/null || true
   timeout --foreground 20 ssh -F "$CLIENT_CONFIG" -T \
     -o ConnectTimeout=3 -o ConnectionAttempts=1 \
     e2e-vm-1 -- sudo -n systemctl reboot </dev/null >/dev/null 2>&1 || true
@@ -433,7 +435,10 @@ reboot_owner() {
   # SSH can answer before systemd has finished booting. Keep the candidate already
   # staged on persistent /var/tmp and only poll read-only boot state here.
   command="$(quote_ssh_command sh -c 'printf "BootID="; cat /proc/sys/kernel/random/boot_id && exec systemctl is-system-running')"
-  for _ in $(seq 1 180); do
+  # Wait longer than the 600-second stop limit of incus-startup.service: only a VM that
+  # comes back can show what held up its shutdown.
+  started="$SECONDS"
+  while [ "$((SECONDS - started))" -lt 720 ]; do
     rc=0
     state="$(timeout --foreground 6 ssh -F "$CLIENT_CONFIG" -T \
       -o ConnectTimeout=3 -o ConnectionAttempts=1 e2e-vm-1 -- \
@@ -443,11 +448,16 @@ reboot_owner() {
       # Start the reconciliation deadline at the first sight of the new boot.
       # A queued unit can keep systemd in "starting" past that deadline.
       if [ "$after" != "$verified_boot" ]; then
+        [ "$((SECONDS - started))" -le 210 ] || slow=1
         (verify_boot_result "${after#BootID=}") || { rc=$?; owner_boot_evidence || true; return "$rc"; }
         verified_boot="$after"
+        started="$SECONDS"
       fi
       case "${state#*$'\n'}:$rc" in
-        running:0|degraded:1) return 0 ;;
+        running:0|degraded:1)
+          [ "$slow" = 1 ] || return 0
+          owner_boot_evidence || true
+          die 'owner host needed more than 210 seconds to restart' ;;
       esac
     fi
     sleep 1
@@ -464,6 +474,7 @@ owner_boot_evidence() {
     journalctl --list-boots --no-pager | tail -n 3
     cut -d" " -f1 /proc/uptime
     free -m
+    journalctl -b -1 -o short-monotonic --no-pager | tail -n 120
     journalctl -b -k -o short-monotonic --no-pager \
       | grep -iE "out of memory|oom|killed process|link is (down|up)|carrier|reset" | tail -n 30
     journalctl -b -o short-monotonic --no-pager -u ssh.service -u ssh.socket \
