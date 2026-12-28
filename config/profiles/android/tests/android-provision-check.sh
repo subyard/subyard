@@ -107,6 +107,16 @@ MemoryMax=2G
 MemorySwapMax=2G
 Slice=system.slice
 UNIT
+# Run provision's own installation lines; the developer's other init scripts stay as they are.
+gradle_home="$test_root/srv/cache/gradle"
+mkdir "$gradle_home/init.d"
+printf 'println "mine"\n' > "$gradle_home/init.d/mine.gradle"
+install_gradle_retention() (
+  GRADLE_USER_HOME="$gradle_home" GRADLE_CACHE_RETENTION_DAYS="$1"
+  eval "$(grep '^GRADLE_RETENTION_INIT=' "$HOOK")"
+  eval "$(sed -n '/^android_gradle_retention_script /,/install -D/p' "$HOOK")"
+)
+install_gradle_retention 3
 for source in pool.py client.py web.py viewer.html runtime.sh toolchain.json toolchain-metadata.xml; do
   cp "$ROOT/config/profiles/android/$source" "$test_root/usr/local/lib/subyard-android/$source"
 done
@@ -198,6 +208,23 @@ before="$(find "$tmp" -type f -exec sha256sum {} + | sort | sha256sum)"
 expect_check 0
 after="$(find "$tmp" -type f -exec sha256sum {} + | sort | sha256sum)"
 [ "$before" = "$after" ] || { printf 'FAIL: Android check mutated state\n' >&2; exit 1; }
+
+# A missing, outdated, foreign or linked Gradle init script is drift, and installing it again converges.
+gradle_init="$gradle_home/init.d/subyard-cache-retention.gradle"
+cp "$gradle_init" "$tmp/gradle-init"
+expect_check 10 GRADLE_CACHE_RETENTION_DAYS=5
+rm "$gradle_init"
+expect_check 10
+ln -s "$tmp/gradle-init" "$gradle_init"
+expect_check 10
+install_gradle_retention 5
+expect_check 10
+expect_check 0 GRADLE_CACHE_RETENTION_DAYS=5
+install_gradle_retention 3
+expect_check 0
+cmp "$tmp/gradle-init" "$gradle_init"
+[ "$(stat -c '%F %a' "$gradle_init")" = 'regular file 644' ]
+[ "$(cat "$gradle_home/init.d/mine.gradle")" = 'println "mine"' ]
 
 # Static content drift belongs to common config refresh, not SDK/pool provisioning.
 printf '\nChanged guidance.\n' >> "$test_root/usr/local/share/subyard/skills/subyard-android/SKILL.md"

@@ -138,6 +138,41 @@ func TestAndroidEmulatorPoolSizeReachesProvisionFromEveryScope(t *testing.T) {
 	}
 }
 
+// The Gradle retention is typed like the pool size, whose test covers the scopes.
+func TestAndroidGradleRetentionReachesProvision(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := profile.ResolvePackage(root, "android")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for value, want := range map[string]string{"": "3", "1": "1", "365": "365", "0": "", "366": "", "3d": ""} {
+		environment := map[string]string{"SUBYARD_CONFIG_HOME": testkit.TempDir(t), "ENVIRONMENT_PROFILES": "android"}
+		if value != "" {
+			environment["GRADLE_CACHE_RETENTION_DAYS"] = value
+		}
+		loaded, err := config.Load(config.LoadOptions{RepositoryRoot: root, OperatorHome: testkit.TempDir(t), Environment: environment})
+		if want == "" {
+			if err == nil || !strings.Contains(err.Error(), "GRADLE_CACHE_RETENTION_DAYS") || !strings.Contains(err.Error(), "1..365") {
+				t.Fatalf("%q: %v", value, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding, err := config.ProfileProvisionBinding(pkg, loaded.Environment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := binding.Environment["GRADLE_CACHE_RETENTION_DAYS"]; got != want {
+			t.Fatalf("%q reaches the hook as %q", value, got)
+		}
+	}
+}
+
 func TestAndroidJDKPathsFollowConfiguredMajor(t *testing.T) {
 	path := filepath.Join("..", "profile.conf")
 	source, err := os.ReadFile(path)

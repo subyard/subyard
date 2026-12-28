@@ -144,6 +144,21 @@ PYIDLE
   return 78
 }
 
+# Prints the init script that shortens Gradle's own 7-day retention. Gradle before 8.0 has no such setting.
+android_gradle_retention_script() { # <days>
+  cat <<EOF
+// Managed by Subyard; provisioning replaces changes. Set GRADLE_CACHE_RETENTION_DAYS instead.
+if (GradleVersion.current() >= GradleVersion.version('8.0')) {
+    beforeSettings { settings ->
+        settings.caches.createdResources.removeUnusedEntriesAfterDays = $1
+        // Gradle 8.8 moved the build cache's retention into caches.
+        def buildCache = settings.caches.hasProperty('buildCache') ? settings.caches.buildCache : settings.buildCache.local
+        buildCache.removeUnusedEntriesAfterDays = $1
+    }
+}
+EOF
+}
+
 # provision.sh loads the shared download helper; these lines name the stage and its time.
 android_download() { # <url> <destination> <stage> <checksum>
   local status=0 stage="$3" started=$SECONDS

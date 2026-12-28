@@ -27,6 +27,8 @@ export ANDROID_API JDK_VERSION
 ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/srv/cache/android-sdk}"
 # profile.conf's GRADLE_USER_HOME is for L2; L1 agents share this yard-local cache.
 GRADLE_USER_HOME="${YARD_GRADLE_USER_HOME:-/srv/cache/gradle}"
+GRADLE_RETENTION_INIT=init.d/subyard-cache-retention.gradle
+GRADLE_CACHE_RETENTION_DAYS="${GRADLE_CACHE_RETENTION_DAYS:-3}"
 DEV_USER="${DEV_USER:-dev}"
 JDK_HOME="/opt/jdk-${JDK_VERSION}"
 PUBLIC_ROOT="${ANDROID_PUBLIC_ROOT:-$ANDROID_SDK_ROOT/.subyard}"
@@ -62,6 +64,8 @@ if [ "$check_only" -eq 1 ]; then
   expected_owner="$(id -u "$DEV_USER"):$(id -g "$DEV_USER")"
   [ -d "$gradle_root" ] && [ ! -L "$gradle_root" ] \
     && [ "$(stat -c '%u:%g' "$gradle_root" 2>/dev/null)" = "$expected_owner" ] || changed=1
+  gradle_init="$gradle_root/$GRADLE_RETENTION_INIT"
+  [ ! -L "$gradle_init" ] && android_gradle_retention_script "$GRADLE_CACHE_RETENTION_DAYS" | cmp -s - "$gradle_init" || changed=1
   [ "$(docker image inspect -f '{{.Config.User}}' subyard-android-env:1 2>/dev/null)" = "$expected_owner" ] || changed=1
   profile_env="$(rooted /etc/profile.d/subyard-android.sh)"
   [ -f "$profile_env" ] && [ ! -L "$profile_env" ] \
@@ -194,6 +198,8 @@ chown -R root:root "$ANDROID_SDK_ROOT" "$JDK_HOME"
 # Normalize existing SDK/JDK permissions without changing the public Unix socket's mode.
 find "$ANDROID_SDK_ROOT" "$JDK_HOME" -type d -exec chmod a+rx,go-w {} +
 find "$ANDROID_SDK_ROOT" "$JDK_HOME" -type f -exec chmod a+rX,go-w {} +
+android_gradle_retention_script "$GRADLE_CACHE_RETENTION_DAYS" \
+  | install -D -m 0644 /dev/stdin "$GRADLE_USER_HOME/$GRADLE_RETENTION_INIT"
 chown -R "$DEV_USER:$DEV_USER" "$GRADLE_USER_HOME"
 
 # 6. System-wide toolchain env for login shells / Gradle.

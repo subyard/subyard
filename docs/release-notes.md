@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- With the Android profile, Gradle 8.0 and newer now cleans the yard's shared cache of build outputs unused for 3 days
+  instead of 7. `GRADLE_CACHE_RETENTION_DAYS` changes it. After a rollback the setting stays in effect until you delete
+  `/srv/cache/gradle/init.d/subyard-cache-retention.gradle` in the yard.
+
 ## 0.44.0
 
 - When `yard init` cannot continue a developer rename because of the `git-fetch` or `telemetry` profile,
