@@ -26,7 +26,8 @@ incus_project_has_isolated_images fixture \
   || fail 'isolated project images were not treated as yard-owned'
 
 (
-  # Run the real teardown leaf up to the first storage lookup. Stub profile
+  # Run the real teardown leaf up to the yard's SSH access. An unreadable pool
+  # stops nothing: the deleted bridge must still lose its firewall rules. Stub profile
   # services and refuse all unrelated native operations.
   # shellcheck source=tests/helpers/test-context.sh
   . "$ROOT/tests/helpers/test-context.sh"
@@ -38,7 +39,8 @@ incus_project_has_isolated_images fixture \
   cat > "$TMP/pool-engine" <<'MOCK'
 #!/bin/sh
 case "$*" in
-  "_teardown-guard validate"|"_teardown-guard guard-all "*|"_teardown-guard guard-artifacts"|"_teardown-guard remove-shared --selected") exit 0 ;;
+  "_teardown-guard validate"|"_teardown-guard guard-all "*|"_teardown-guard guard-artifacts") exit 0 ;;
+  "_teardown-guard remove-shared --selected") echo "${INCUS_BRIDGE:-incusbr0}" ;;
   *) exit 74 ;;
 esac
 MOCK
@@ -49,19 +51,23 @@ MOCK
   incus() {
     case "$1:${2:-}" in
       info:) return 0 ;;
-      list:*) printf '[]\n' ;;
+      list:* | network:list) printf '[]\n' ;;
       query:/1.0/projects) printf '["/1.0/projects/default"]\n' ;;
       query:/1.0/storage-pools) return 1 ;;
       *) return 1 ;;
     esac
   }
   timeout() { shift; "$@"; }
-  export -f id incus timeout
+  ufw() { printf '%s\n' "$*" >> "$POOL_TRACE.ufw"; }
+  export SUBYARD_UFW_RULES_FILE="$TMP/no-rules"
+  export -f id incus timeout ufw
   for setting in '' explicit-pool; do
     rc=0
+    rm -f "$POOL_TRACE.ufw"
     STORAGE_POOL="$setting" SRV_POOL=yard-pool bash "$TMP/pool-scripts/teardown-physical.sh" >/dev/null 2>"$POOL_TRACE" || rc=$?
-    [ "$rc" = 1 ] && grep -Fq "whether storage pool '${setting:-yard-pool}' exists" "$POOL_TRACE" \
-      || fail 'teardown did not resolve the configured storage pool'
+    [ "$rc" = 75 ] && grep -Fq "whether storage pool '${setting:-yard-pool}' is gone" "$POOL_TRACE" \
+      || fail "teardown did not go on after an unreadable configured storage pool: $rc"
+    grep -q '^--force delete allow in' "$POOL_TRACE.ufw" || fail 'an unreadable pool left the firewall rules of the deleted bridge'
   done
 )
 
@@ -153,18 +159,27 @@ MOCK
     case "$1:${2:-}" in
       info:) return 0 ;;
       query:/1.0/projects) printf '[]\n' ;;
-      list:--all-projects) return 1 ;;
+      list:--all-projects) [ "$MOCK_INSTANCES" != unread ] && printf '[]\n' ;;
       list:*) return 0 ;;
       *) return 1 ;;
     esac
   }
   export -f incus
-  sed -i 's/remove-artifact-as/remove-/' "$TMP/project-engine"
+  sed -i 's/remove-artifact-as "/remove-"/' "$TMP/project-engine"
+  export MOCK_INSTANCES=unread
   if SUBYARD_TEARDOWN_KEEP_DATA=0 bash "$TMP/pool-scripts/teardown-physical.sh" >/dev/null 2> "$TMP/project-error"; then
     fail 'teardown accepted an unreadable instance list'
   fi
   grep -Fq 'could not read the remaining Incus instances' "$TMP/project-error" || fail 'teardown did not report the unread instances'
   [ ! -e "$PROJECT_TRACE" ] || fail 'teardown removed shared resources beside unread instances'
+  # The list is not needed to keep them, and a repeat with a readable list goes on.
+  for keep in 1 0; do
+    rm -f "$PROJECT_TRACE"
+    [ "$keep" = 1 ] || MOCK_INSTANCES=readable
+    SUBYARD_TEARDOWN_KEEP_SHARED="$keep" SUBYARD_TEARDOWN_KEEP_DATA=0 \
+      bash "$TMP/pool-scripts/teardown-physical.sh" >/dev/null 2>&1 || true
+    [ -s "$PROJECT_TRACE" ] || fail "teardown did not go on past the instance list (keep shared: $keep)"
+  done
 )
 
 (

@@ -174,7 +174,9 @@ if [ "$KEEP_DATA" = 0 ]; then
 
   echo "Bridge + storage pool:"
   if [ "$have_incus" = 1 ]; then
-    others="$(incus list --all-projects --format json | jq -r 'map(.name)[]')" || incus_unread 'the remaining Incus instances'
+    # A stop here is safe: a rerun still plans the bridge and the pool.
+    [ "$KEEP_SHARED" = 1 ] || others="$(incus list --all-projects --format json | jq -r 'map(.name)[]')" \
+      || incus_unread 'the remaining Incus instances'
     if [ "$KEEP_SHARED" = 1 ]; then
       warn "other registered local yards exist — keeping shared bridge '$BRIDGE' and pool '$STORAGE_POOL'"
     elif [ -n "$others" ]; then
@@ -185,7 +187,12 @@ if [ "$KEEP_DATA" = 0 ]; then
       while IFS= read -r removed_bridge; do
         [ "$removed_bridge" != "$BRIDGE" ] || bridge_gone=1
       done <<< "$removed_bridges"
-      incus_has_object 'storage pool' /1.0/storage-pools "$STORAGE_POOL" || pool_gone=1
+      # Never stop between the bridge and its firewall rules: a rerun no longer plans a deleted bridge.
+      pool_rc=0; incus_lists /1.0/storage-pools "$STORAGE_POOL" || pool_rc=$?
+      case "$pool_rc" in
+        1) pool_gone=1 ;;
+        2) warn "could not read whether storage pool '$STORAGE_POOL' is gone — keeping the data root" ;;
+      esac
     fi
   fi
 fi
@@ -249,7 +256,7 @@ elif [ "$pool_gone" = 1 ]; then
     *) die "unexpected Subyard data-root cleanup result" ;;
   esac
 else
-  warn "kept $STORAGE_PATH and shared $SUBYARD_HOME/{ssh,logs} — another yard still uses the pool"
+  warn "kept $STORAGE_PATH and shared $SUBYARD_HOME/{ssh,logs} — the storage pool is not proven gone"
 fi
 
 if [ "$KEEP_DATA" = 0 ]; then

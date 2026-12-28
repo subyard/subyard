@@ -81,15 +81,13 @@ extras_converged() {
   incus_read_yard_state
   [ -n "$YARD_STATE" ] || return 1
 
-  local listed devices entry name path access _mode dev want_readonly want_shift node
+  local listed entry name path access _mode dev want_readonly want_shift node
   listed="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" 2>/dev/null)" || return 1
-  devices=" $(printf '%s\n' "$listed" | tr '\n' ' ') "
 
   for entry in ${u_mounts[@]+"${u_mounts[@]}"}; do
     IFS=: read -r name path access _mode <<<"$entry"
     [ -n "$name" ] && [ -n "$path" ] || continue
     dev="yx-$name"
-    case "$devices" in *" $dev "*) ;; *) return 1 ;; esac
     want_readonly=false; [ "$access" = ro ] && want_readonly=true
     want_shift=false; [ "$SHIFT_MODE" = shift ] && want_shift=true
     yard_device_is "$dev" type=disk source="$HOST_BASE/$name" path="$path" \
@@ -97,20 +95,17 @@ extras_converged() {
   done
 
   if [ "$need_fuse" = 1 ] && [ -e /dev/fuse ]; then
-    case "$devices" in *' yx-dev-fuse '*) ;; *) return 1 ;; esac
     unix_char_matches yx-dev-fuse /dev/fuse || return 1
   fi
   for d in ${u_devs[@]+"${u_devs[@]}"}; do
     case "$d" in
       kvm)
         [ ! -e /dev/kvm ] && continue
-        case "$devices" in *' yx-dev-kvm '*) ;; *) return 1 ;; esac
         unix_char_matches yx-dev-kvm /dev/kvm || return 1 ;;
       gpu)
         for node in /dev/dri/renderD*; do
           [ -e "$node" ] || continue
           dev="yx-dev-dri-${node##*/}"
-          case "$devices" in *" $dev "*) ;; *) return 1 ;; esac
           unix_char_matches "$dev" "$node" || return 1
         done ;;
     esac

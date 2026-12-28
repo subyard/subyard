@@ -49,6 +49,12 @@ refused() { # <case> <text>
   if output="$(require)"; then fail "$1: the yard was accepted"; fi
   grep -Fq "$2" <<<"$output" || fail "$1: $output"
 }
+refused_without_jq() {
+  command() { [ "$*" != '-v jq' ] && builtin command "$@"; }
+  jq() { return 127; }
+  refused 'missing jq' "'jq' is not installed"
+}
+(refused_without_jq)
 refused 'unreadable projects' "could not read the state of yard instance 'yard'"
 printf 'null\n' > "$MOCK_ROWS.projects"
 refused 'malformed projects' "could not read the state of yard instance 'yard'"

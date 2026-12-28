@@ -106,9 +106,7 @@ case "$action" in
     fi
     ;;
   stop)
-    incus_read_yard_state
-    cur="$YARD_STATE"
-    if [ "$cur" = RUNNING ]; then
+    if [ "$YARD_STATE" = RUNNING ]; then
       if [ "$force" = 0 ] && [ "$reconcile" = 0 ]; then
         quiesce_rc=0
         ssh_listener_capture "$YARD_INSTANCE_NAME" || quiesce_rc=$?
@@ -168,7 +166,7 @@ case "$action" in
       fi
       SSH_LISTENER_RESTORE_NEEDED=0
     else
-      info "$YARD_INSTANCE_NAME already stopped (${cur:-unknown})"
+      info "$YARD_INSTANCE_NAME already stopped ($YARD_STATE)"
     fi
     ;;
   *)

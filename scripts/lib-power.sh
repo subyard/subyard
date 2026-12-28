@@ -27,13 +27,14 @@ power_fail() {
 
 # The CSV <columns> of exactly <instance>, without its name, or nothing when it
 # is absent: `incus list NAME` also lists every instance whose name starts with NAME.
+# A bare return would keep the status from before an EXIT trap that calls this, so name it.
 # Column 4 (IPv4) prints only the first address line; an empty value means none.
 incus_instance_columns() { # <project> <instance> <columns> [timeout]
   local rows
   if [ -n "${4:-}" ]; then
-    rows="$(timeout "$4" incus list "$2" --project "$1" -f csv -c "n$3" 2>/dev/null)" || return
+    rows="$(timeout "$4" incus list "$2" --project "$1" -f csv -c "n$3" 2>/dev/null)" || return 1
   else
-    rows="$(incus list "$2" --project "$1" -f csv -c "n$3" 2>/dev/null)" || return
+    rows="$(incus list "$2" --project "$1" -f csv -c "n$3" 2>/dev/null)" || return 1
   fi
   printf '%s\n' "$rows" | awk -v prefix="$2," '!found && index($0, prefix) == 1 { print substr($0, length(prefix) + 1); found=1 }'
 }
@@ -43,7 +44,12 @@ power_state() { incus_instance_columns "$1" "$2" s; } # <project> <instance>
 # The helpers below tell absence from a failed read: only a successful list without the object
 # means that it is absent. Those that name die or incus_unread end the script, so call them in
 # the script's own shell, never in $(...) or a pipeline.
-incus_unread() { die "could not read $1 from Incus; once Incus answers, run the same command again"; }
+incus_unread() { die "$(incus_unread_text "$1")"; }
+incus_unread_text() {
+  local cause='once Incus answers'
+  command -v jq >/dev/null 2>&1 || cause="'jq' is not installed; after installing it"
+  printf 'could not read %s from Incus; %s, run the same command again' "$1" "$cause"
+}
 
 # Whether an API collection such as /1.0/projects lists <name>: 0 yes, 1 no, 2 unread.
 incus_lists() { # <collection> <name> [timeout]
@@ -66,7 +72,7 @@ incus_has_object() { # <kind> <collection> <name>
 # power_state that is also empty when the whole project is absent.
 incus_instance_state() { # <project> <instance> [timeout]
   local rc=0
-  incus_instance_columns "$1" "$2" s "${3:-}" && return 0 # plain return keeps the old status in a trap
+  incus_instance_columns "$1" "$2" s "${3:-}" && return 0
   incus_lists /1.0/projects "$1" "${3:-}" || rc=$?
   [ "$rc" = 1 ]
 }

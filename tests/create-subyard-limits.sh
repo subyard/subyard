@@ -456,6 +456,9 @@ grep -Fq 'VM has conflicting raw QEMU configuration' "$TMP/output" || fail 'fore
 if MOCK_PROFILE_RAW='[device "foreign"]' YARD_KIND=vm VM_FREE_PAGE_REPORTING=0 run_create; then fail 'inherited raw QEMU configuration accepted'; fi
 grep -Fq 'VM profile has raw QEMU configuration; VM has conflicting raw QEMU configuration' "$TMP/output" \
   || fail 'raw QEMU preflight dropped an independent finding'
+if MOCK_STATE_EXIT=1 MOCK_PROFILE_RAW='[device "foreign"]' YARD_KIND=vm VM_FREE_PAGE_REPORTING=0 run_create; then fail 'unreadable VM state accepted'; fi
+grep -Fq "VM profile has raw QEMU configuration; could not read the state of yard instance 'yard'" "$TMP/output" \
+  || fail 'an unreadable state hid the refusals found before it'
 # A VM start without the engine refuses instead of booting unconfigured.
 reset_state STOPPED 2 4GiB
 if YARD_KIND=vm SUBYARD_DISPATCHER_PATH='' run_start; then fail 'VM start without its device policy engine was accepted'; fi

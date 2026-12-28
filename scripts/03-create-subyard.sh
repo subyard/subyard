@@ -34,8 +34,9 @@ vm_raw_preflight() {
   fi
   [ "$YARD_KIND" = vm ] || return 0
   vm_page_reporting_check_profile "$INCUS_PROJECT" || refusals+=("VM profile has raw QEMU configuration")
-  incus_read_yard_state
-  if [ -n "$YARD_STATE" ]; then
+  if ! YARD_STATE="$(incus_instance_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")"; then
+    refusals+=("$(incus_unread_text "the state of yard instance '$YARD_INSTANCE_NAME'")")
+  elif [ -n "$YARD_STATE" ]; then
     vm_page_reporting_check_raw "$INCUS_PROJECT" "$YARD_INSTANCE_NAME" true \
       || refusals+=("VM has conflicting raw QEMU configuration")
   fi
