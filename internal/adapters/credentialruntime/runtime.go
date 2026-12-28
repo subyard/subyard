@@ -69,11 +69,7 @@ type Config struct {
 	// ContextID is the yard's stable ID. Exclusive credentials are assigned
 	// to HostID/ContextID when the yard has one, so they stay assigned to it
 	// across a rename; consumers also accept HostID/Context.
-	ContextID string
-	// ContextIDError reports that this yard's stable ID could not be read or
-	// that another yard records it too; ContextID is then empty although the
-	// yard may have an ID.
-	ContextIDError    error
+	ContextID         string
 	Dispatcher        string
 	Environment       []string
 	TargetEnvironment []string

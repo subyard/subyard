@@ -5,6 +5,8 @@
 - Bash completion offers the verbs of resource commands such as `yard emu` after a leading yard selector.
 - `yard keys move` is removed; since 0.43.0 no shipped profile could use it. To give an exclusive credential to another
   yard, [delete it and add it there](keys.md#automatic-synchronization).
+- A deleted credential no longer removes the consumer file of the credential that replaced it, and no longer
+  stops a yard rename.
 
 ### Isolated yards beside a deleted Incus project
 

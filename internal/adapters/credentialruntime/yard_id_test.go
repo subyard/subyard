@@ -1,7 +1,9 @@
 package credentialruntime
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -221,44 +223,59 @@ func TestYardRenameIgnoresDeletedAssignments(t *testing.T) {
 }
 
 // A move that an older release published but did not finish is an ordinary
-// assignment: materialize applies it in both yards, and the private record the
-// older release left under moves/ is not read.
+// assignment, and its private record under moves/ is not read: the old yard loses
+// the file. The new yard gets one, unless the consumer's profile was removed:
+// then the value only stays in the ledger.
 func TestUnfinishedMoveOfAnOlderReleaseIsApplied(t *testing.T) {
-	ctx := context.Background()
-	runtime, self := pqLedgerFixture(t)
-	actor := self.identity.ActorID
-	runtime.config.Context = "work"
-	head, err := runtime.publish(ctx, sharedLedger, revisionSpec{Label: "moved", Kind: "token", Zone: "demo", Consumer: "fixture-env", State: "active",
-		RecipientActors: []string{actor}, Exclusive: true, Syncable: true, AuthorityHost: actor,
-		AssignedYard: actor + "/work", AssignmentEpoch: 1}, []byte("TOKEN=moved\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	runKeys(t, runtime, "materialize", "--all")
-	file, err := runtime.ConsumerPath("fixture-env", "demo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(file); err != nil {
-		t.Fatal(err)
-	}
-	if err := runtime.withLock(ctx, func() error { return runtime.reassign(ctx, sharedLedger, head, actor+"/other") }); err != nil {
-		t.Fatal(err)
-	}
-	writeCredentialFile(t, filepath.Join(runtime.config.Root, "moves", head.CredentialID+".json"), "{", 0o600)
+	for _, retired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retired=%t", retired), func(t *testing.T) {
+			ctx := context.Background()
+			runtime, self := pqLedgerFixture(t)
+			actor := self.identity.ActorID
+			runtime.config.Context = "work"
+			head, err := runtime.publish(ctx, sharedLedger, revisionSpec{Label: "moved", Kind: "token", Zone: "demo", Consumer: "fixture-env", State: "active",
+				RecipientActors: []string{actor}, Exclusive: true, Syncable: true, AuthorityHost: actor,
+				AssignedYard: actor + "/work", AssignmentEpoch: 1}, []byte("TOKEN=moved\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			runKeys(t, runtime, "materialize", "--all")
+			file, err := runtime.ConsumerPath("fixture-env", "demo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(file); err != nil {
+				t.Fatal(err)
+			}
+			if err := runtime.withLock(ctx, func() error { return runtime.reassign(ctx, sharedLedger, head, actor+"/other") }); err != nil {
+				t.Fatal(err)
+			}
+			writeCredentialFile(t, filepath.Join(runtime.config.Root, "moves", head.CredentialID+".json"), "{", 0o600)
+			if retired {
+				runtime.retiredConsumers, runtime.consumers = runtime.consumers, nil
+				runtime.retiredOwners = map[string]string{"fixture-env": "removed-profile"}
+			}
 
-	runKeys(t, runtime, "sync")
-	runKeys(t, runtime, "materialize", "--all")
-	if _, err := os.Lstat(file); !os.IsNotExist(err) {
-		t.Fatalf("the previous yard kept its file: %v", err)
-	}
-	if err := runtime.checkExclusive(ctx, "demo"); err == nil {
-		t.Fatal("the previous yard passes the start guard")
-	}
-	runtime.config.Context = "other"
-	runKeys(t, runtime, "materialize", "--all")
-	if content, err := os.ReadFile(file); err != nil || string(content) != "TOKEN=moved\n" {
-		t.Fatalf("the assigned yard has no file: %q %v", content, err)
+			runKeys(t, runtime, "sync")
+			runKeys(t, runtime, "materialize", "--all")
+			if _, err := os.Lstat(file); !os.IsNotExist(err) {
+				t.Fatalf("the previous yard kept its file: %v", err)
+			}
+			if err := runtime.checkExclusive(ctx, "demo"); err == nil {
+				t.Fatal("the previous yard passes the start guard")
+			}
+			runtime.config.Context = "other"
+			runKeys(t, runtime, "materialize", "--all")
+			content, err := os.ReadFile(file)
+			if retired && !os.IsNotExist(err) || !retired && (err != nil || string(content) != "TOKEN=moved\n") {
+				t.Fatalf("the assigned yard's file: %q %v", content, err)
+			}
+			_, current, err := runtime.singleHead(ctx, head.CredentialID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expectValue(t, runtime, sharedLedger, current, "TOKEN=moved\n")
+		})
 	}
 }
 
@@ -289,28 +306,124 @@ func TestExclusiveCredentialNeedsAFreshAuthority(t *testing.T) {
 	}
 }
 
-// The file of a consumer belongs to the credential that took it over, whatever
-// the order of the credential IDs: the deleted one no longer removes it.
-func TestDeletedCredentialLeavesTheFileOfItsSuccessor(t *testing.T) {
-	ctx := context.Background()
+// A deleted key leaves the file only to a live key that this host writes there;
+// otherwise the deleted value would stay on disk.
+func TestDeletedCredentialFileGoesUnlessALiveKeyOwnsIt(t *testing.T) {
+	for name, item := range map[string]struct {
+		change func(*Runtime, *domain.CredentialMetadata)
+		kept   bool
+	}{
+		"live":          {func(*Runtime, *domain.CredentialMetadata) {}, true},
+		"not recipient": {func(_ *Runtime, head *domain.CredentialMetadata) { head.RecipientActors = []string{"actor-other"} }, false},
+		"removed profile": {func(runtime *Runtime, _ *domain.CredentialMetadata) {
+			runtime.retiredConsumers, runtime.consumers = runtime.consumers, nil
+			runtime.retiredOwners = map[string]string{"fixture-env": "removed-profile"}
+		}, false},
+		"same path in another zone": {func(runtime *Runtime, head *domain.CredentialMetadata) {
+			runtime.consumers[0].Path, head.Zone = "mapped/all.env", "other"
+		}, true},
+		"other zone": {func(_ *Runtime, head *domain.CredentialMetadata) { head.Zone = "other" }, false},
+		"another yard": {func(_ *Runtime, head *domain.CredentialMetadata) {
+			head.Exclusive, head.AuthorityHost, head.AssignedYard, head.AssignmentEpoch = true, head.ActorID, head.ActorID+"/other", 1
+		}, false},
+		"untrusted authority": {func(runtime *Runtime, head *domain.CredentialMetadata) {
+			head.Exclusive, head.AuthorityHost, head.AssignedYard, head.AssignmentEpoch = true, "actor-other", runtime.currentYardID(), 1
+			head.ActorID, head.RevisionID = "actor-other", "actor-other-000000000002-bbbbbbbb"
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runtime := credentialFixture(t)
+			actor := installCredentialIdentity(t, runtime).ActorID
+			deleted := credentialMetadata(actor+"-000000000001-aaaaaaaa", actor, 1)
+			deleted.Consumer, deleted.Zone, deleted.State = "fixture-env", "demo", "tombstone"
+			deleted.RecipientActors = []string{actor}
+			live := deleted
+			live.CredentialID, live.State = "cred-00000000000000000000000000000001", "active"
+			live.RevisionID, live.ActorCounter = actor+"-000000000002-bbbbbbbb", 2
+			item.change(runtime, &live)
+			writeCredentialRecord(t, runtime, sharedLedger, deleted)
+			writeCredentialRecord(t, runtime, sharedLedger, live)
+			file, err := runtime.ConsumerPath("fixture-env", "demo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeCredentialFile(t, file, "TOKEN=file\n", 0o600)
+			if err := runtime.materializeCredential(context.Background(), sharedLedger, deleted.CredentialID, true); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(file); (err == nil) != item.kept {
+				t.Fatalf("file kept = %t, want %t", err == nil, item.kept)
+			}
+		})
+	}
+}
+
+// A key assigned to another yard leaves the file to the live key of this yard.
+func TestReassignedCredentialLeavesTheFileOfALiveKey(t *testing.T) {
 	runtime := credentialFixture(t)
 	actor := installCredentialIdentity(t, runtime).ActorID
-	deleted := credentialMetadata(actor+"-000000000001-aaaaaaaa", actor, 1)
-	deleted.Consumer, deleted.Zone, deleted.State = "fixture-env", "demo", "tombstone"
-	writeCredentialRecord(t, runtime, sharedLedger, deleted)
+	moved := credentialMetadata(actor+"-000000000001-aaaaaaaa", actor, 1)
+	moved.Zone, moved.RecipientActors = "demo", []string{actor}
+	live := moved
+	live.CredentialID = "cred-00000000000000000000000000000001"
+	live.RevisionID, live.ActorCounter = actor+"-000000000002-bbbbbbbb", 2
+	moved.Exclusive, moved.AuthorityHost, moved.AssignedYard, moved.AssignmentEpoch = true, actor, actor+"/other", 1
+	writeCredentialRecord(t, runtime, sharedLedger, moved)
+	writeCredentialRecord(t, runtime, sharedLedger, live)
 	file, err := runtime.ConsumerPath("fixture-env", "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeCredentialFile(t, file, "TOKEN=new\n", 0o600)
-	successor := deleted
-	successor.CredentialID, successor.State = "cred-00000000000000000000000000000001", "active"
-	successor.RevisionID, successor.ActorCounter = actor+"-000000000002-bbbbbbbb", 2
-	writeCredentialRecord(t, runtime, sharedLedger, successor)
-	if err := runtime.materializeCredential(ctx, sharedLedger, deleted.CredentialID, true); err != nil {
+	writeCredentialFile(t, file, "TOKEN=file\n", 0o600)
+	if err := runtime.materializeCredential(t.Context(), sharedLedger, moved.CredentialID, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(file); err != nil {
-		t.Fatalf("the deleted credential removed its successor's file: %v", err)
+		t.Fatal(err)
+	}
+}
+
+// Deleting one of two keys for the same file leaves the other key's value there
+// at once, not the deleted one.
+func TestDeleteWritesTheRemainingKeysValue(t *testing.T) {
+	ctx := context.Background()
+	runtime, self := pqLedgerFixture(t)
+	var ids []string
+	for _, value := range []string{"one", "two"} {
+		head, err := runtime.publish(ctx, sharedLedger, revisionSpec{Label: value, Kind: "token", Zone: "demo", Consumer: "fixture-env", State: "active",
+			RecipientActors: []string{self.identity.ActorID}, Syncable: true}, []byte("TOKEN="+value+"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, head.CredentialID)
+	}
+	if err := runtime.materializeCredential(ctx, sharedLedger, ids[0], true); err != nil {
+		t.Fatal(err)
+	}
+	runKeys(t, runtime, "delete", ids[0])
+	file, err := runtime.ConsumerPath("fixture-env", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content, err := os.ReadFile(file); err != nil || string(content) != "TOKEN=two\n" {
+		t.Fatalf("file = %q, %v", content, err)
+	}
+}
+
+// Releases through 0.43.0 ask a move target for its stable ID and call the
+// removed stop action on the old yard.
+func TestExchangeAnswersOlderPeers(t *testing.T) {
+	runtime := credentialFixture(t)
+	var output bytes.Buffer
+	runtime.config.ContextID, runtime.config.Stdout = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b", &output
+	prepared, err := runtime.Prepare(t.Context(), "_exchange", []string{"yard-id"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prepared.Execute(t.Context()); err != nil || output.String() != runtime.config.ContextID+"\n" {
+		t.Fatalf("yard-id = %q, %v", output.String(), err)
+	}
+	if _, err := runtime.Prepare(t.Context(), "_exchange", []string{"stop-consumer", "fixture-env", "demo"}); err == nil || !strings.Contains(err.Error(), `"stop-consumer"`) {
+		t.Fatalf("removed action: %v", err)
 	}
 }

@@ -97,8 +97,9 @@ A credential whose consumer belonged to a removed profile, such as `staging-env`
 `qa-pool` of the removed `openclaw`, stays encrypted in the ledger. It still syncs, rotates and is
 listed, but no command writes its file any more, and new credentials cannot use the consumer. A file
 written earlier stays until `yard keys delete` or `yard keys revoke` removes it with the credential;
-the file of an exclusive credential also goes when another yard gets the assignment. To keep using the
-value, add it again with `--consumer none`, then delete the old credential.
+the file also goes when an exclusive credential is assigned to another yard, or when another credential
+that used the same file is deleted. To keep using the value, copy the file or take the value from its
+source.
 
 ## Merge and recovery rules
 
@@ -144,12 +145,22 @@ To give the credential to another yard, delete it and add it there:
 3. If the new yard is on another host, run `yard keys sync --now` on the side that is `role=active`.
 4. In the new yard, run `yard -Y NEW keys add LABEL --exclusive` with the same `--kind`, `--zone` and
    `--consumer`, then `yard -Y NEW keys materialize --all` to write the consumer's file. While the old
-   credential is active, `add` refuses the same consumer and zone.
+   credential is active, `add` refuses the same consumer and zone, except with `--consumer none`; there
+   the start guard fails in both yards until the old credential is deleted.
 
-When an older release published a move with its former `keys move` but did not finish it, the new
-assignment is already in the ledger. Run `yard keys sync --now`, then `yard -Y NAME keys materialize --all`
-for the old and the new yard. The old yard then loses the file and the new yard gets it. A leftover record
-under `moves/` in the keys root is not used and holds no secret.
+Yards of one host share the default consumer root, and `keys materialize` or a sync in one yard removes
+the file of an exclusive credential assigned to another. So give each yard that uses exclusive credentials
+its own `SUBYARD_KEYS_CONSUMER_ROOT` in its yard file.
+
+If the old host is lost for good, delete the credential on another host that has it and always replace the
+value at its source: the lost host still has the old value and still passes its own start guard.
+
+A move that an older release published with its former `keys move` but did not finish is already in the
+ledger; `yard keys sync --now` delivers it. The shipped consumers that could move, `staging-env`,
+`qa-secrets` and `qa-pool`, belong to a removed profile. So the old yard loses the file and the new yard
+gets none. The value stays encrypted in the ledger, and no command prints it: copy the old file before the
+sync or take the value from its source, and give it to your service yourself. A leftover record under
+`moves/` in the keys root is not used and holds no secret.
 
 A resource that uses an exclusive credential checks its authority grant before it starts and fails
 closed without a fresh one. This is cooperative control-

@@ -758,6 +758,18 @@ func (runtime *Runtime) prepareTerminal(
 			if err := runtime.materializeCredential(ctx, scope, credentialID, true); err != nil {
 				return err
 			}
+			// A file left to another key may still hold the deleted value.
+			path, _, err := runtime.consumerPath(spec.Consumer, spec.Zone)
+			if err != nil {
+				return err
+			}
+			if ownerScope, owner, err := runtime.pathOwner(ctx, path); err != nil {
+				return err
+			} else if owner != "" {
+				if err := runtime.materializeCredential(ctx, ownerScope, owner, true); err != nil {
+					return err
+				}
+			}
 			fmt.Fprintf(runtime.config.Stderr, "  [ ok ] credential %q is %s\n", credentialID, state)
 			return nil
 		})
@@ -2157,23 +2169,36 @@ func (runtime *Runtime) consumerConflict(ctx context.Context, consumerName, zone
 	return "", nil
 }
 
-// consumerTaken reports whether any head of any credential uses the consumer
-// and zone, also one with a conflict to resolve.
-func (runtime *Runtime) consumerTaken(ctx context.Context, consumerName, zone string) (bool, error) {
+// pathOwner is the live key whose file belongs at path on this host, if any. A
+// deleted key, or one assigned elsewhere, leaves that file alone. A conflict or
+// a stale authority only delays the owner's next write.
+func (runtime *Runtime) pathOwner(ctx context.Context, path string) (ledgerScope, string, error) {
 	all, err := runtime.allRecords(ctx)
 	if err != nil {
-		return false, err
+		return "", "", err
 	}
-	for _, revisions := range all {
+	for scope, revisions := range all {
 		for _, credentialID := range credentialIDs(revisions) {
-			if slices.ContainsFunc(credential.Heads(revisions, credentialID), func(head domain.CredentialMetadata) bool {
-				return head.State == "active" && head.Consumer == consumerName && head.Zone == zone
-			}) {
-				return true, nil
+			for _, head := range credential.Heads(revisions, credentialID) {
+				target, mapped, err := runtime.consumerPath(head.Consumer, head.Zone)
+				if err == nil && mapped && target == path && runtime.writesFile(head) {
+					return scope, credentialID, nil
+				}
 			}
 		}
 	}
-	return false, nil
+	return "", "", nil
+}
+
+// writesFile reports whether this yard writes the consumer file of head. The
+// file of a removed profile's consumer is never written, so it has no owner.
+func (runtime *Runtime) writesFile(head domain.CredentialMetadata) bool {
+	actor := runtime.actorID()
+	if head.State != "active" || runtime.retiredConsumer(head.Consumer) || !contains(head.RecipientActors, actor) {
+		return false
+	}
+	_, trusted, err := runtime.peerByActor(head.AuthorityHost) // unreadable: keep the file
+	return !head.Exclusive || runtime.ownAssignment(head.AssignedYard) && (head.AuthorityHost == actor || err != nil || trusted)
 }
 
 func (runtime *Runtime) materializeAll(ctx context.Context, zone string, automatic bool) error {
@@ -2250,6 +2275,9 @@ func (runtime *Runtime) materializeCredential(ctx context.Context, scope ledgerS
 		switch decision.Reason {
 		case "authority-local", "authority-fresh":
 		case "not-assigned":
+			if _, owner, err := runtime.pathOwner(ctx, destination); err != nil || owner != "" {
+				return err
+			}
 			if err := os.Remove(destination); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
@@ -2285,14 +2313,13 @@ func (runtime *Runtime) materializeCredential(ctx context.Context, scope ledgerS
 // materializedPath is where the head's consumer file is written or removed. An
 // active credential of a removed profile maps to none, so it stays encrypted,
 // unless it is assigned to another yard: then its file here still has to go. A
-// deleted or revoked credential maps to none once another credential took over
-// its consumer: the file belongs to that one.
+// deleted or revoked credential maps to none when its file has another owner.
 func (runtime *Runtime) materializedPath(ctx context.Context, head domain.CredentialMetadata) (string, bool, error) {
 	path, mapped, err := runtime.consumerPath(head.Consumer, head.Zone)
 	if err == nil && mapped && head.State != "active" {
 		if _, statErr := os.Lstat(path); statErr == nil {
-			taken, err := runtime.consumerTaken(ctx, head.Consumer, head.Zone)
-			return path, !taken, err
+			_, owner, err := runtime.pathOwner(ctx, path)
+			return path, owner == "", err
 		}
 	}
 	if err != nil || !mapped || head.State != "active" || !runtime.retiredConsumer(head.Consumer) {
