@@ -595,9 +595,10 @@ func TestVMVerb(arguments []string) string {
 	return ""
 }
 
-// HostLogs is logs of host update, audit or RPC history.
+// HostLogs is logs of host update, audit, RPC or run history.
 func HostLogs(arguments []string) bool {
-	return slices.Contains(arguments, "--updates") || slices.Contains(arguments, "--audit") || slices.Contains(arguments, "--rpc")
+	return slices.Contains(arguments, "--updates") || slices.Contains(arguments, "--audit") || slices.Contains(arguments, "--rpc") ||
+		slices.Contains(arguments, "--runs")
 }
 
 // UpdateCheck reports update --check as the update option parser reads it:

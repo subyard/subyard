@@ -318,7 +318,12 @@ func (facade Facade) Run(originalCommand string) (runErr error) {
 				if session != nil {
 					slot, inspectErr := storeSlot(facade.Store, grant.SlotID)
 					if session.context.Err() != nil || (inspectErr == nil && slot.State == SlotDraining) {
-						return facade.writeError("cancelled", "acquisition cancelled; cleanup required")
+						cause := context.Cause(session.context)
+						if cause == nil {
+							cause = errAcquireLeaseEnded
+						}
+						_ = facade.recordSlot("lease.acquire_cancelled", grant.SlotID, SlotProvisioning, slot.State, cause)
+						return facade.writeError("cancelled", "acquisition cancelled; cleanup required: "+cause.Error())
 					}
 				}
 				facade.quarantineReporting(grant, err)

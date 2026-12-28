@@ -160,9 +160,20 @@ cleanup() {
   fi
   if [ "$status" -ne 0 ] && [ "$lane" = gradle ] && [ "$failed_phase" = gradle ] \
     && [ -n "$project" ] && [ -n "$instance" ]; then
-    printf 'android-gradle evidence: emulator journal with guest kernel console\n' >&2
+    # The capture keeps the first 64 KiB, and the reason of an emulator's exit is at the end.
+    printf 'android-gradle evidence: emulator journal with guest kernel console, newest first\n' >&2
     android_capture_evidence "${incus_binary[@]}" --project "$project" exec "$instance" -- \
-      journalctl --no-pager -q -n 512 -o cat -u 'subyard-android-slot-*' || true
+      journalctl --no-pager -q -r -n 512 -o cat -u 'subyard-android-slot-*' || true
+  elif [ "$status" -ne 0 ] && [ -n "$project" ] && [ -n "$instance" ]; then
+    # The pool logs a failed SDK installation, systemd logs why an emulator unit ended.
+    printf 'android evidence: pool service and emulator journals\n' >&2
+    android_capture_evidence "${incus_binary[@]}" --project "$project" exec "$instance" -- \
+      journalctl --no-pager -q -n 60 -o cat -u subyard-android-pool.service || true
+    # The telemetry lanes keep native emulator output private.
+    case "$lane" in memory-*) ;; *)
+      android_capture_evidence "${incus_binary[@]}" --project "$project" exec "$instance" -- \
+        journalctl --no-pager -q -n 150 -o cat -u 'subyard-android-slot-*' || true ;;
+    esac
   fi
   if [ -n "$monitor_pid" ] && [ -n "$project" ] && [ -n "$instance" ]; then
     timeout 20 "${incus_binary[@]}" --project "$project" exec "$instance" -- \

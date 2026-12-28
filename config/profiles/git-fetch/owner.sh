@@ -30,7 +30,11 @@ case "$1" in
   *) exit 2 ;;
 esac
 case "$mode" in observe|refresh|custody-*|identity-*) ;; *) [ "$#" = 1 ] || exit 2 ;; esac
-state="$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" || exit 2
+# Core shows this one line of a developer-rename refusal and hides other stderr.
+identity_refusal() {
+  [[ "$mode" != identity-* ]] || printf 'Git-fetch identity: %s\n' "$1" >&2
+}
+state="$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" || { identity_refusal 'the yard state could not be read from Incus'; exit 2; }
 case "$state" in
   RUNNING) ;;
   ''|STOPPED)
@@ -38,9 +42,13 @@ case "$state" in
       printf '{"state":"drift"}\n'
     elif [ "$mode" = observe ]; then
       if [ -z "$state" ]; then printf '{"state":"absent"}\n'; else printf '{"state":"deferred"}\n'; fi
-    elif [ "$mode" = refresh ] || { [[ "$mode" = custody-* ]] || [[ "$mode" = identity-* ]]; }; then exit 2; fi
+    elif [ "$mode" = refresh ] || { [[ "$mode" = custody-* ]] || [[ "$mode" = identity-* ]]; }; then
+      identity_refusal 'the yard is not running'
+      exit 2
+    fi
     exit 0 ;;
-  *) printf 'git-fetch: yard is not ready for profile reconciliation\n' >&2; exit 2 ;;
+  *) identity_refusal "the yard is in state $state"
+     printf 'git-fetch: yard is not ready for profile reconciliation\n' >&2; exit 2 ;;
 esac
 # The fetch timer lives only in the yard; a guest init never provisioned has
 # none to remove, pause or resume.
@@ -61,7 +69,11 @@ output="$(tar -C "$profile" -cf - guest.py fetch.py subyard-git-fetch.service.in
   ' subyard "$mode" "$selected" "$DEV_USER" "${SUBYARD_PROFILE_STOPPED:-0}" "${extra[@]}")" || rc=$?
 # A successful guest check emits only a measured-drift token. Transport failures
 # never share expected-drift exit1, even when Incus itself exits1.
-[ "$rc" = 0 ] || exit 2
+if [ "$rc" != 0 ]; then
+  # The guest program exits 2 after its own refusal.
+  [ "$rc" = 2 ] || identity_refusal "the command in the yard ended with status $rc"
+  exit 2
+fi
 if [ "$mode" = check ]; then
   case "$output" in '' ) exit 0 ;; git-fetch-drift) exit 1 ;; *) exit 2 ;; esac
 fi
