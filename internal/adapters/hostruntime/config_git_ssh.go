@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/ports"
 	"golang.org/x/sys/unix"
 
@@ -139,7 +140,7 @@ func (git ConfigGit) Share(ctx context.Context, directory string, environment ma
 	watchdog.Env = session.env
 	watchdog.Stdin = reader
 	watchdog.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if file, ok := stderr.(*os.File); ok {
+	if file, ok := childwork.Unrecorded(stderr).(*os.File); ok {
 		watchdog.Stderr = file
 	}
 	err = watchdog.Start()

@@ -3,6 +3,13 @@
 ## Unreleased
 
 - Bash completion offers the verbs of resource commands such as `yard emu` after a leading yard selector.
+- Subyard now keeps the output of an init or provision that failed or was interrupted. `yard logs --runs`
+  lists the runs and `yard logs --runs RUN` prints the output of one; a failed command prints the
+  command to use. For a remote yard add `-Y NAME`. Runs started from Desktop are kept too.
+- Each yard keeps the last 512 KiB of its ten newest such runs, readable only by you, in
+  `~/.subyard/logs/runs`. **Read an output before you share it:** installers of other
+  projects may print a secret, and Subyard hides only credentials in URLs.
+- Warnings of Subyard's host scripts now go to standard error, except those in a status report.
 
 ### Isolated yards beside a deleted Incus project
 

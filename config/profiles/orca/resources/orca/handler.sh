@@ -1398,7 +1398,7 @@ cmd_readiness() {
 }
 
 cmd_status() {
-  local report registered total diagnostic settings_state service_is_ready=0
+  local report registered total diagnostic settings_state service_is_ready=0 warn_fd=1
   select_release
   printf 'Orca %s in yard %s\n' "$ORCA_VERSION" "${YARD_NAME:-default}"
   if orca_profile_selected; then

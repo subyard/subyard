@@ -1941,6 +1941,21 @@ status, a code, and the typed configuration refusals as codes with the validated
 refer to, never text or values. An attempt is `unfinished` from the start of its execution
 under the owner barrier until it ends.
 
+<a id="output-of-failed-runs"></a>
+
+**Output of failed runs.** `yard init` and `yard provision`, also over RPC, keep the end of what they
+printed under `$SUBYARD_HOME/logs/runs` (directory 0700, files 0600) when they fail or are
+interrupted: 512 KiB of a run and, per yard, the newest ten runs. A refused or declined plan is no
+run. `yard logs --runs` reads them without a yard configuration or Incus, and the output is never sent into a yard. Writing
+is best effort and never changes the command's result.
+
+Host scripts of `yard init` keep a terminal as standard output, for progress and colours, so on a
+terminal only their standard error is kept: a script must report what explains a failure there, and
+the provisioning step sends all its guest output there. The output is written when the run ends:
+a run ended by SIGKILL, an out-of-memory kill or power loss leaves no entry. Control
+sequences are removed and credentials in URLs hidden, but a third-party installer may print a secret
+in a form that cannot be recognised: read an output before sharing it.
+
 The owner publishes a value-free snapshot of these histories into each running yard at
 `/etc/subyard/host-errors.json` (root, 0644), written by the release's guest facts helper
 after `init`, `start`, `update` and `migrate` (update and migrate refresh every local yard)

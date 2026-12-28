@@ -68,6 +68,7 @@ func onHurry(key any, hurry func()) (remove func()) {
 // Probe gives a read-only child its own process group and kills it at once on
 // cancellation. The command must come from exec.CommandContext.
 func Probe(command *exec.Cmd) {
+	command.Stdout, command.Stderr = Unrecorded(command.Stdout), Unrecorded(command.Stderr)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
 	command.WaitDelay = 2 * time.Second
@@ -103,6 +104,7 @@ type Script struct {
 	ctx     context.Context
 	detach  func() bool
 	unhurry func()
+	record  func()
 
 	mu       sync.Mutex
 	stopped  bool
@@ -139,6 +141,11 @@ func StartScript(ctx context.Context, command *exec.Cmd) (*Script, error) {
 		return nil, err
 	}
 	defer received.Close()
+	recording, recorded, err := record(command)
+	if err != nil {
+		orders.Close()
+		return nil, err
+	}
 	command.Args = append([]string{keeperName, Grace.String(), strconv.Itoa(len(command.ExtraFiles)), command.Path}, command.Args...)
 	command.Path = "/proc/self/exe" // This engine, even if its installed file is replaced.
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -146,11 +153,13 @@ func StartScript(ctx context.Context, command *exec.Cmd) (*Script, error) {
 	command.ExtraFiles = slices.Concat(command.ExtraFiles, []*os.File{received, Notices}, work.held)
 	err = command.Start()
 	work.Unlock()
+	recording()
 	if err != nil {
+		recorded()
 		orders.Close()
 		return nil, err
 	}
-	script := &Script{command: command, orders: orders, ctx: ctx}
+	script := &Script{command: command, orders: orders, ctx: ctx, record: recorded}
 	script.unhurry = onHurry(script, script.hurry)
 	script.detach = context.AfterFunc(ctx, script.Stop)
 	return script, nil
@@ -194,6 +203,16 @@ func (script *Script) hurry() {
 // Wait returns the script's result, or the context's error if it was stopped.
 func (script *Script) Wait() error {
 	err := script.command.Wait()
+	recorded := make(chan struct{})
+	go func() { script.record(); close(recorded) }()
+	select {
+	case <-recorded:
+	case <-script.ctx.Done(): // A stalled output must not hold up a stopped script.
+		select {
+		case <-recorded:
+		case <-time.After(2 * time.Second):
+		}
+	}
 	script.detach()
 	script.unhurry()
 	script.mu.Lock()
