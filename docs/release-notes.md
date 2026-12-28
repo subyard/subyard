@@ -2,9 +2,6 @@
 
 ## Unreleased
 
-- `yard init` of a stopped yard now also applies changes that need the running yard, such as a new preview
-  port or host address: it starts the yard, applies them and stops it again. Before, it failed with
-  "agent did not become ready".
 - Bash completion offers the verbs of resource commands such as `yard emu` after a leading yard selector.
 
 ## 0.43.0
