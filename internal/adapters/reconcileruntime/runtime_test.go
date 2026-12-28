@@ -1173,6 +1173,45 @@ func convergedSSHFixture(t *testing.T) (root string, runtime Runtime, incus *tes
 	return root, runtime, incus
 }
 
+func TestStoppedYardStartsForPendingGuestWork(t *testing.T) {
+	root, runtime, incus := convergedSSHFixture(t)
+	previewLoopbackFixture(t)
+	runtime.RepositoryRoot = "../../.."
+	runtime.HostDeviceRoot, runtime.ProcRoot = root, filepath.Join(root, "proc")
+	writeUIDMap(t, runtime.ProcRoot, identityUIDMap)
+	runtime.Environment = append(runtime.Environment, "CCUSAGE_VERSION=1.2.3")
+	incus.Reconcile.VolumeFound = true
+	instance := &incus.Reconcile.Instance
+	instance.LocalConfig = map[string]string{"security.nesting": "true"}
+	instance.LocalDevices["srv"] = map[string]string{"source": "yard-srv", "path": "/srv", "pool": "default"}
+	helper, err := runtime.previewSourceHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := runtime.previewEndpointHash(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance.Config["user.subyard.disk_tmp"] = "v1"
+	instance.Config["user.subyard.ccusage_version"] = "1.2.3"
+	instance.Config["user.subyard.preview_sha256"] = helper
+	instance.Config[previewroute.EndpointKey] = endpoint
+	assertStageConverged(t, runtime, true, "stopped yard without pending guest work")
+
+	instance.Config[previewroute.EndpointKey] = "pending"
+	assertStageConverged(t, runtime, false, "stopped yard with pending provisioning")
+	instance.Config[previewroute.EndpointKey] = endpoint
+	runtime.Yard.ForwardSSHAgent = true
+	assertStageConverged(t, runtime, false, "stopped yard with pending SSH access")
+	runtime.Yard.ForwardSSHAgent = false
+
+	// A selection that provisioning refuses is refused before the yard starts.
+	runtime.Environment = append(runtime.Environment, "BWRAP_APPARMOR=off", "CODING_TOOL_INTEGRATIONS=codex")
+	if converged, err := runtime.CheckStage(context.Background(), ports.ReconcileStageInstance); converged || err == nil {
+		t.Fatalf("refused selection: converged=%v err=%v", converged, err)
+	}
+}
+
 func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
 	root, runtime, incus := convergedSSHFixture(t)
 	home := runtime.Yard.Paths.OperatorHome
@@ -2424,8 +2463,6 @@ printf '%s\n' "${INCUS_SERVICE_ENV:-}"
 	incus.Reconcile.Instance.Config["user.subyard.initialized"] = "true"
 	incus.Reconcile.Instance.Config["user.subyard.desired_power"] = "running"
 	assertStageConverged(t, runtime, false, "stopped desired-running power fence")
-	incus.Reconcile.Instance.Config["user.subyard.desired_power"] = "stopped"
-	assertStageConverged(t, runtime, true, "intentionally stopped instance")
 	incus.Reconcile.Instance.Status = "Running"
 	incus.Reconcile.Instance.LocalDevices["srv"]["source"] = "wrong"
 	assertStageConverged(t, runtime, false, "drifted volume")

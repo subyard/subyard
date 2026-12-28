@@ -735,6 +735,13 @@ func (runtime Runtime) instanceConverged(ctx context.Context, diagnostics *[]str
 		if !instanceIntentionallyStopped(state.Instance) {
 			return false, nil
 		}
+		// The provision and SSH stages change the guest: pending work in either needs the
+		// same temporary start, which finalize ends.
+		provisioned, provisionErr := runtime.provisionConverged(ctx)
+		connected, sshErr := runtime.sshConverged(ctx, false)
+		if err := domain.CollectRefusals(provisionErr, sshErr); err != nil || !provisioned || !connected {
+			return false, err
+		}
 	default:
 		return false, nil
 	}
