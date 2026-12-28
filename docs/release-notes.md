@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.44.0
 
 - When `yard init` cannot continue a developer rename because of the `git-fetch` or `telemetry` profile,
   it now names the reason, for example that the yard is not running.
