@@ -518,6 +518,8 @@ def requester_identity(pid):
 def acquire(args, token, requester_alive=lambda: True):
     request = {key: value for key in ('device', 'api', 'variant', 'abi')
                if (value := getattr(args, key, None)) is not None}
+    if getattr(args, 'fresh', False):
+        request['fresh'] = True
     owner = attribution(args)
     telemetry_correlation(owner)
     deadline = time.monotonic() + args.wait
@@ -642,6 +644,7 @@ def context(allocation, endpoint, port=None):
                 SUBYARD_EMU_SLOT=allocation['slot_id'], SUBYARD_EMU_GENERATION=str(allocation['generation']),
                 SUBYARD_EMU_DEVICE=allocation['request']['device'], SUBYARD_EMU_API=str(allocation['request']['api']),
                 SUBYARD_EMU_ANDROID_VERSION=allocation['request']['android_version'],
+                SUBYARD_EMU_START=allocation.get('start', 'fresh'),
                 SUBYARD_EMU_VARIANT=allocation['request']['variant'], SUBYARD_EMU_ABI=allocation['request']['abi'])
 
 
@@ -663,6 +666,8 @@ def parser():
         command.add_argument('--api', type=int, choices=(34, 35, 36))
         command.add_argument('--variant', choices=('google_apis', 'google_apis_playstore'))
         command.add_argument('--abi', choices=('x86_64',))
+        command.add_argument('--fresh', action='store_true', help='boot a new device instead of a prepared one; '
+                             'prepared devices share their Android and advertising IDs')
         command.add_argument('--wait', type=int, default=0, metavar='SECONDS')
         command.add_argument('--yard')
         command.add_argument('--project')

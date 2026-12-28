@@ -2,7 +2,8 @@
 
 The Android profile supplies a shared pool with two slots by default ([Pool size](#pool-size)). A slot starts only for a
 lease and returns to the pool after its emulator, compositor, ADB server and connections have
-stopped. Each allocation starts with fresh Android userdata and no snapshots. Existing personal
+stopped. Each allocation starts without data of an earlier one: from a [prepared emulator](#prepared-emulators)
+or with fresh Android userdata. Existing personal
 AVDs are neither imported into the pool nor removed.
 
 Run `yard provision android` on the owner host (use `yard -Y NAME provision android` for a
@@ -193,6 +194,7 @@ should allow a bounded connection retry.
 | `SUBYARD_EMU_SLOT`, `SUBYARD_EMU_GENERATION` | Public slot and generation identifiers |
 | `SUBYARD_EMU_DEVICE`, `SUBYARD_EMU_API`, `SUBYARD_EMU_ANDROID_VERSION` | Resolved device and Android version |
 | `SUBYARD_EMU_VARIANT`, `SUBYARD_EMU_ABI` | Resolved image variant and ABI |
+| `SUBYARD_EMU_START` | `snapshot` or `fresh`: how this emulator started ([prepared emulators](#prepared-emulators)) |
 
 Use `ANDROID_SERIAL` with `ADB_SERVER_SOCKET` or `ANDROID_ADB_SERVER_PORT`; the serial alone is not
 an allocation identity. The `adb` CLI prefers the supplied socket; AGP's ddmlib connects only to
@@ -221,6 +223,32 @@ Renewal also stops when the requesting parent session exits or changes identity.
 wrapper stops its renewal thread; the remaining command or detached ADB relay cannot renew it.
 The server checks expiry every five seconds, independently of the renewal cadence, and removes
 disposable userdata after stopping runtime and network helpers. Shared images and SDK caches remain.
+
+### Prepared emulators
+
+With `EMULATOR_GPU=software-gles`, a lease loads an already booted emulator when the pool has prepared one for its
+device, API and variant. It is ready in seconds and does not download Google's models again. Other
+graphics modes always boot fresh.
+
+The pool prepares by itself. After the second lease of a device and image, once every slot has been free for two minutes,
+it boots the verified image twice, waits until Android's downloads end, saves the emulator and loads it once as a check.
+No lease ever contributes data to it. The work uses one slot and its memory, takes at most 30 minutes, and ends
+as soon as anyone requests an emulator, provisions, prunes or stops the pool. A failed preparation is repeated after
+24 hours at the earliest.
+
+- **Isolation:** the saved emulator is root-owned and mounted read-only. Each lease writes to its own files, which disappear with it.
+- **Shared identity:** all leases of one prepared emulator have the same Android ID and advertising ID. Use `--fresh` with
+  `run`, `acquire` or `view` for a newly booted device, for example to test the first boot, to register with
+  Google Play services, or when two leases must look like different devices to a server.
+- **Failed load:** the lease boots fresh within the same 20 minutes, or fails when a loaded emulator does not become ready in
+  that time. After two such failures in a row the pool removes that prepared emulator.
+- **Disk:** at most three, about 4.3 GB each, in `/var/lib/subyard-android/prepared`. The least recently used goes first, also when
+  a lease or an image download needs the space. One that is older than seven days is replaced after its next use.
+  `yard emu cache prune` removes all that no lease uses.
+
+The allocation reports `start` and, for a fresh boot, `start_reason`. `status` lists `prepared.bases` and, under
+`prepared.missing`, why a requested one does not exist: too few leases, a busy pool, low disk space or memory, or the last failure.
+After a rollback to a release without this feature the directory stays unused; remove it as root if you need the space.
 
 ### Pool size
 
@@ -527,7 +555,8 @@ it and removes its private staging directory.
 Prune only removes verified, reproducible images owned by the pool under
 `/var/lib/subyard-android/images`. It skips images referenced by provisioning, held, draining or
 quarantined slots. Pinning, download and pruning are coordinated; concurrent requests download a
-missing revision once. Dry-run lists candidates without deleting anything. Results list removed
+missing revision once. Prune also removes [prepared emulators](#prepared-emulators) that no lease uses.
+Dry-run lists candidates without deleting anything. Results list removed
 and skipped images and byte counts; an empty result succeeds. A later acquire downloads a removed
 image again. Shared SDK build tools, Gradle caches and personal AVDs are outside this cleanup scope.
 The installed SDK manager handles download integrity and licensing in a private staging SDK;
@@ -614,7 +643,9 @@ repeated `share`, a decoded frame within 60 seconds, at least 4 of 8 clicks on t
 the device's focused window and the page within 5 seconds, a median click-to-frame time of at most
 3 seconds, a refused wrong secret, a reopened link that streams again, no emulator OOM kill, a link
 that stops answering after `unshare` while the lease keeps its device, a pool resize that waits for that lease and then serves a request that
-waited with `--wait`, and an init that withdraws the device when Tailscale stops. Each click waits up to 180 seconds for the Settings homepage to be
+waited with `--wait`, and an init that withdraws the device when Tailscale stops. It then checks [prepared emulators](#prepared-emulators):
+a build that a lease cancels, a completed build, two isolated leases at once and a later one from an unchanged base, and
+a fresh boot when the base is damaged. Each click waits up to 180 seconds for the Settings homepage to be
 focused with a clickable entry in its UI dump and targets that entry; while waiting it presses Wait
 on up to five System UI "isn't responding" dialogs and lists when in `anr_waits`. Scroll frame
 rates are logged. tailscaled's own HTTPS proxy and certificate are not part of the lane. The optional
