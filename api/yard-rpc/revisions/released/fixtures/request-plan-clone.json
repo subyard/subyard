@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-clone",
+  "operationId": "operation-clone",
+  "method": "operation.plan",
+  "params": {
+    "command": "clone",
+    "arguments": [
+      "https://example.invalid/sample.git",
+      "sample"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

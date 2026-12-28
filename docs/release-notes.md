@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bash completion offers the verbs of resource commands such as `yard emu` after a leading yard selector.
+
 ### Isolated yards beside a deleted Incus project
 
 - With network isolation on, a yard whose Incus project was deleted outside Subyard no longer stops the

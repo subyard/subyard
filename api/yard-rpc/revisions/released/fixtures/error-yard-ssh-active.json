@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "execute",
+  "operationId": "operation-stop",
+  "error": {
+    "code": "operation_failed",
+    "message": "adapter failed: an SSH connection into the yard is still active",
+    "data": {
+      "schemaVersion": 1,
+      "refusals": [
+        {
+          "source": "host",
+          "code": "yard-ssh-active",
+          "text": "An SSH connection into the yard is still active.",
+          "next": "close remote clients and shells, then retry",
+          "repair": {
+            "command": "ssh-agent",
+            "arguments": [
+              "lock"
+            ],
+            "yard": "default"
+          }
+        }
+      ]
+    }
+  }
+}

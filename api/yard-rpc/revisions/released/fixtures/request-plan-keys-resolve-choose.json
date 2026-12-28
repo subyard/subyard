@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-keys-resolve-choose",
+  "operationId": "operation-keys-resolve-choose",
+  "method": "operation.plan",
+  "params": {
+    "command": "keys",
+    "arguments": [
+      "resolve",
+      "cred-0123456789abcdef0123456789abcdef",
+      "--choose",
+      "actor-a-000000000001-aaaaaaaa"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

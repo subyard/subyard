@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-config-set-pull",
+  "operationId": "operation-config-set-pull",
+  "method": "operation.plan",
+  "params": {
+    "command": "config",
+    "arguments": [
+      "set",
+      "GIT_USER_NAME",
+      "Sample User",
+      "--scope",
+      "shared",
+      "--git",
+      "--pull"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}
