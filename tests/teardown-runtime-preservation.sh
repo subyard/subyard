@@ -172,6 +172,7 @@ MOCK
     case "$1:${2:-}" in
       info:) return 0 ;;
       query:/1.0/projects) printf '[]\n' ;;
+      query:/1.0/networks) printf '["/1.0/networks/%s"]\n' "${INCUS_BRIDGE:-incusbr0}" ;;
       list:--all-projects) [ "$MOCK_INSTANCES" != unread ] && printf '[]\n' ;;
       list:*) return 0 ;;
       *) return 1 ;;
