@@ -95,7 +95,7 @@ print(output)
 				// Parallel command.Environ calls must not mutate shared spare capacity.
 				runtime.Environment = append(make([]string, 0, 8), runtime.Environment...)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			done := make(chan struct{})
 			var observations map[string]ports.RuntimeObservation
 			var observeErr error
@@ -175,7 +175,7 @@ print(output)
 			}
 			// Each start follows the child's connection handshake. A surviving
 			// child keeps its connection open; process death produces EOF.
-			exitDeadline := time.Now().Add(500 * time.Millisecond)
+			exitDeadline := time.Now().Add(10 * time.Second)
 			if err := listener.SetDeadline(exitDeadline); err != nil {
 				t.Fatal(err)
 			}

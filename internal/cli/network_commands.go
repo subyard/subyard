@@ -85,6 +85,7 @@ func (cli *CLI) networkService(yards []domain.Context) *yardnetwork.Service {
 			return (hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState}).Check(ctx, bridges)
 		}, Egress: networkruntime.EgressFirewall{}, HostFirewallActive: networkruntime.UFWActive}
 	}
+	service.Warn = func(finding error) { fmt.Fprintf(cli.options.Stderr, "warning: %v\n", finding) }
 	if _, keyed := service.Host.(yardnetwork.IDKeyedHost); !keyed {
 		configHome := ""
 		if len(yards) != 0 {
@@ -654,7 +655,12 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *setup.Dr
 		}
 		return result, domain.CollectRefusals(err, egressErr)
 	}
-	prepared.printResult = func(domain.AdapterResult) { fmt.Fprintln(prepared.CLI.options.Stdout, "Network policy converged.") }
+	prepared.printResult = func(domain.AdapterResult) {
+		fmt.Fprintln(prepared.CLI.options.Stdout, "Network policy converged.")
+		for _, binding := range current.Missing {
+			service.Warn(yardnetwork.MissingProject(binding))
+		}
+	}
 	return nil
 }
 

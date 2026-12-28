@@ -390,8 +390,11 @@ func TestSlowIncusRecordsOfALeaseAreTheHoldersOwn(t *testing.T) {
 }
 
 func TestReadinessBudgetExpiryIsATimeout(t *testing.T) {
-	rt := &Runtime{Config: Config{BootTimeout: 50 * time.Millisecond}, Now: time.Now}
+	rt := &Runtime{Config: Config{BootTimeout: 50 * time.Millisecond}}
 	rt.prepareDefaults()
+	now := time.Now()
+	rt.Now = func() time.Time { return now }
+	rt.Sleep = func(_ context.Context, delay time.Duration) error { now = now.Add(delay); return nil }
 	err := rt.waitFor(t.Context(), "fixture readiness", func(context.Context) error { return errors.New("not ready") })
 	if failureStep(err) != "readiness" || failureOutcome(err) != "timeout" {
 		t.Fatalf("step=%s outcome=%s err=%v", failureStep(err), failureOutcome(err), err)

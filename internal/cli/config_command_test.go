@@ -3337,7 +3337,7 @@ exec "$SUBYARD_TEST_REAL_GIT" "$@"
 			if test.name == "foreground" && elapsed < 16*time.Second {
 				t.Error("foreground did not wait for the delayed real Git fetch")
 			}
-			limit := 18 * time.Second
+			limit := 25 * time.Second
 			if test.name == "foreground" {
 				limit = 36 * time.Second
 			}

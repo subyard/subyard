@@ -79,10 +79,10 @@ class MainTests(unittest.TestCase):
 
         def finish():
             stopped.set()
-            thread.join(3)
+            thread.join(10)
             self.assertFalse(thread.is_alive())
             for worker in workers:
-                worker.join(3)
+                worker.join(10)
                 self.assertFalse(worker.is_alive())
             self.assertEqual([], failures)
         self.addCleanup(finish)
@@ -146,7 +146,7 @@ class MainTests(unittest.TestCase):
         fixture = SOURCE.parents[2] / "tests" / "orca-profile-resource.sh"
         # This batch includes multiple observations, drift checks and helper repair.
         result = subprocess.run(["bash", str(fixture), "--source-observer-fixture", str(output)],
-                                env=environment, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+                                env=environment, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
         self.assertFalse(marker.exists(), "source observer executed an untrusted import")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         observations = [json.loads((output / (name + ".json")).read_text())

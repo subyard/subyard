@@ -132,7 +132,7 @@ func newRollbackBoundaryFixture(t *testing.T, patch func(string) string) (*cliFi
 // agent path does, gets the boundary's paths and recovery as its next step.
 func TestRollbackInspectionFailureNamesAgentBoundaryRecovery(t *testing.T) {
 	fixture, root, environment, runtimeRoot := newRollbackBoundaryFixture(t, func(engine string) string {
-		return strings.Replace(engine, `if [ "${UPDATE_CANCEL_INSPECTION:-}" = 1 ]; then exec sleep 30; fi`, `exit 3`, 1)
+		return strings.Replace(engine, `if [ -n "${UPDATE_CANCEL_INSPECTION:-}" ]; then : > "$UPDATE_CANCEL_INSPECTION"; exec sleep 30; fi`, `exit 3`, 1)
 	})
 	var stdout, stderr bytes.Buffer
 	program := fixture.New(Options{RepositoryRoot: root, Program: "yard", Arguments: []string{"update", "--rollback", "--runtime-root", runtimeRoot, "--yes"},
@@ -194,7 +194,7 @@ func TestRollbackInspectionReportsRetainedPublicRefusal(t *testing.T) {
 					strings.Repeat("a", 64), tc.code, tc.message, tc.retry, outcome)
 			}
 			fixture, root, environment, runtimeRoot := newRollbackBoundaryFixture(t, func(engine string) string {
-				return strings.Replace(engine, `if [ "${UPDATE_CANCEL_INSPECTION:-}" = 1 ]; then exec sleep 30; fi`,
+				return strings.Replace(engine, `if [ -n "${UPDATE_CANCEL_INSPECTION:-}" ]; then : > "$UPDATE_CANCEL_INSPECTION"; exec sleep 30; fi`,
 					"cat <<'OUTCOME'\n"+payload+"\nOUTCOME\nexit 0", 1)
 			})
 			var stdout, stderr bytes.Buffer

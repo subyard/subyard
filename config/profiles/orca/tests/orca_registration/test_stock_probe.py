@@ -218,6 +218,22 @@ class StockProbeTests(unittest.TestCase):
                          "(exited with status 1; last: no runtime metadata)", lines[20])
         self.assertNotIn(marker, text)
 
+    def test_stalled_runtime_reports_its_processes_and_newest_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "home").mkdir()
+            (Path(directory) / "home/unpacked.asar").write_text("synthetic-private-payload")
+            # The profile suite has a "sleep" in PATH that ends at once.
+            process = subprocess.Popen(["/usr/bin/sleep", "60"], start_new_session=True)
+            try:
+                with contextlib.redirect_stderr(io.StringIO()) as output:
+                    probe.print_stalled_session(process.pid, Path(directory), "state")
+            finally:
+                process.kill()
+                process.wait()
+        self.assertRegex(output.getvalue(), rf"(?m)^state: +{process.pid} \S.* sleep$")
+        self.assertRegex(output.getvalue(), r"(?m)^state: written \d+s ago: 25 bytes home/unpacked\.asar$")
+        self.assertNotIn("synthetic-private-payload", output.getvalue())
+
     def test_native_failure_does_not_echo_cli_output(self):
         arguments = argparse.Namespace(binary="/synthetic/orca", version="1.4.218",
                                        registration=str(support.COMPONENT))

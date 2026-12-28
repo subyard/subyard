@@ -440,7 +440,7 @@ func TestServeDrainsSealedSpoolAndStopsWithDirectoryLocked(t *testing.T) {
 	defer lock.Close()
 	authFile := filepath.Join(testkit.TempDir(t), "auth.token")
 	testkit.WriteFile(t, authFile, []byte(strings.Repeat("a", 32)), 0600)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
@@ -469,7 +469,7 @@ func TestServeDrainsSealedSpoolAndStopsWithDirectoryLocked(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(4 * time.Second): // Below the five seconds the server may take to shut down.
 		t.Fatal("stalled producer blocked collector shutdown")
 	}
 	if _, err := os.Stat(filepath.Join(spool, fixtureSpoolStream("busy")+".open")); err != nil {

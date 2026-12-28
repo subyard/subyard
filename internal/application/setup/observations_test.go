@@ -39,7 +39,7 @@ func TestInitStageTailBoundsWidthAndDrainsCancellation(t *testing.T) {
 			for range 3 {
 				select {
 				case <-started:
-				case <-time.After(time.Second):
+				case <-time.After(10 * time.Second):
 					t.Fatal("stage collection did not start three independent reads")
 				}
 			}
@@ -55,7 +55,7 @@ func TestInitStageTailBoundsWidthAndDrainsCancellation(t *testing.T) {
 			}
 			select {
 			case <-done:
-			case <-time.After(time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("stage workers did not drain")
 			}
 			if active.Load() != 0 || completed.Load() != 9 {

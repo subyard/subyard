@@ -28,7 +28,7 @@ run_guest() {
           printf '%s\n' "$BASHPID" > "$FIXTURE_PID.tmp"
           mv -- "$FIXTURE_PID.tmp" "$FIXTURE_PID"
           # A real foreground external process models Bash waiting for SSH.
-          python3 -c 'import os,pathlib,time; pid=pathlib.Path(os.environ["FIXTURE_TRANSPORT_PID"]); scratch=pid.with_name(pid.name+".tmp"); scratch.write_text(str(os.getpid())+"\n"); scratch.replace(pid); time.sleep(float(os.environ["FIXTURE_TRANSPORT_SECONDS"]))' ;;
+          python3 -c 'import os,pathlib,time; pid=pathlib.Path(os.environ["FIXTURE_TRANSPORT_PID"]); scratch=pid.with_name(pid.name+".tmp"); scratch.write_text(str(os.getpid())+"\n"); scratch.replace(pid); deadline=time.monotonic()+20; exec("while time.monotonic()<deadline and not pid.with_suffix(\".release\").exists(): time.sleep(.01)")' ;;
       esac ;;
     *' clean '*) printf 'clean\n' >> "$FIXTURE_LOG" ;;
     *) return 99 ;;
@@ -78,7 +78,7 @@ for scenario, signum, expected in (
     external = scenario.endswith(("-external", "-group"))
     group_signal = scenario.endswith("-group")
     environment = dict(os.environ, FIXTURE_LOG=str(log), FIXTURE_SCENARIO=scenario, FIXTURE_PID=str(pid_file),
-                       FIXTURE_TRANSPORT_PID=str(transport_pid_file), FIXTURE_TRANSPORT_SECONDS="20" if group_signal else "1",
+                       FIXTURE_TRANSPORT_PID=str(transport_pid_file),
                        SUBYARD_E2E_VM="")
     process = subprocess.Popen(
         ["bash", str(root / "dev/e2e/proxy-address-boot.sh"), "--slot", "2"],
@@ -103,6 +103,7 @@ for scenario, signum, expected in (
                 # defers the trap, then reaps it before releasing the lease.
                 time.sleep(0.03)
                 assert process.poll() is None, "PID-only signal orphaned the transport"
+                transport_pid_file.with_suffix(".release").touch()
         process.wait(timeout=5)
         assert process.returncode == expected, (scenario, process.returncode)
         output = process.stdout.read().decode()

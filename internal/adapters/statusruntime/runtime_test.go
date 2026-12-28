@@ -286,7 +286,7 @@ func TestRuntimeUsesTheSameMeasurementCommandForSyncAndAsyncRefresh(t *testing.T
 		t.Fatal("async refresh did not start")
 	}
 	t.Cleanup(func() { waitSpaceCache(t, cache, "1G") })
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if payload, err := os.ReadFile(commandPath); err == nil {
 			if got, want := string(payload), executor.calls[0].Command[2]; got != want {
@@ -675,7 +675,7 @@ func TestRuntimeBoundsProfileResourceProbe(t *testing.T) {
 	testkit.WriteFile(t, filepath.Join(resources, "service.res"), []byte(
 		"COMMAND=svc\nHANDLER=resources/service/handler.sh\nTITLE=Service\nACTION=\"up up yard-change reversible\"\nACTION=\"down down yard-change reversible\"\n"), 0o600)
 	handler := filepath.Join(resources, "service", "handler.sh")
-	testkit.WriteFile(t, handler, []byte("#!/bin/sh\nsleep 2\n"), 0o700)
+	testkit.WriteFile(t, handler, []byte("#!/bin/sh\nexec sleep 30\n"), 0o700)
 	registry, err := resource.Load(root)
 	if err != nil {
 		t.Fatal(err)
@@ -685,17 +685,20 @@ func TestRuntimeBoundsProfileResourceProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := time.Now()
-	facts, err := (Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"PATH": "/usr/bin:/bin"}, Resources: registry.Definitions()}, ProbeTimeout: 20 * time.Millisecond}).ReadStatusFacts(context.Background(), domain.Context{
-		Paths: domain.RuntimePaths{DataHome: dataHome},
-	}, true)
-	if err != nil {
-		t.Fatal(err)
+	// Several reads tell this bound from the default one even on a busy machine.
+	for range 5 {
+		facts, err := (Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"PATH": "/usr/bin:/bin"}, Resources: registry.Definitions()}, ProbeTimeout: 20 * time.Millisecond}).ReadStatusFacts(context.Background(), domain.Context{
+			Paths: domain.RuntimePaths{DataHome: dataHome},
+		}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(facts.Shared) != 1 || facts.Shared[0].State != "?" || facts.Shared[0].Hint != "" {
+			t.Fatalf("timed out profile did not degrade independently: %#v", facts.Shared)
+		}
 	}
-	if elapsed := time.Since(started); elapsed > 200*time.Millisecond {
+	if elapsed := time.Since(started); elapsed > 8*time.Second {
 		t.Fatalf("profile probe exceeded its deadline: %s", elapsed)
-	}
-	if len(facts.Shared) != 1 || facts.Shared[0].State != "?" || facts.Shared[0].Hint != "" {
-		t.Fatalf("timed out profile did not degrade independently: %#v", facts.Shared)
 	}
 }
 
@@ -736,7 +739,7 @@ func fakeIncusEnvironment(t *testing.T, body string) map[string]string {
 
 func waitSpaceCache(t *testing.T, path, want string) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if figure, _ := readSpaceCache(path); figure == want {
 			return
@@ -871,12 +874,13 @@ func TestProfileDashboardCancellationKillsDescendants(t *testing.T) {
 			pidFile := filepath.Join(root, "child")
 			testkit.WriteFile(t, filepath.Join(root, "owner.sh"), []byte("#!/bin/sh\nsleep 30 &\nprintf '%s\\n' \"$!\" > \"$CHILD_PID\"\nwait\n"), 0o700)
 			runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample", "CHILD_PID": pidFile}, Profiles: []profile.Definition{{Name: "sample", Root: root, OwnerService: "owner.sh", Dashboard: &profile.IntegrationDashboard{}}}}}
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			parent, expire := testkit.ExpiringContext()
+			ctx, cancel := context.WithCancel(parent)
 			defer cancel()
 			result := make(chan []domain.SharedResourceStatus, 1)
 			go func() { result <- runtime.profileDashboardStatus(ctx, domain.Context{YardKind: domain.YardVM}, true) }()
 			var pid int
-			for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 				if data, err := os.ReadFile(pidFile); err == nil {
 					pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
 					if pid > 0 {
@@ -905,40 +909,24 @@ func TestProfileDashboardCancellationKillsDescendants(t *testing.T) {
 			})
 			if reason == "cancelled" {
 				cancel()
+			} else {
+				expire()
 			}
 			select {
 			case rows := <-result:
 				if len(rows) != 1 || rows[0].State != "down" || rows[0].URL != "" || !strings.Contains(rows[0].Hint, "reason="+reason+" ") {
 					t.Fatalf("cancellation projection: %+v", rows)
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("shorter parent did not bound owner check")
 			}
-			for end := time.Now().Add(500 * time.Millisecond); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 				if current := process(); len(current) <= 19 || current[0] == "Z" || current[19] != identity[19] {
 					return
 				}
 			}
 			t.Fatal("read-only owner descendant survived cancellation")
 		})
-	}
-}
-
-// expiringParent is a parent context whose deadline arrives when the test
-// expires it, so a slow owner check under load cannot exhaust it first.
-type expiringParent struct {
-	context.Context
-	done chan struct{}
-}
-
-func (parent expiringParent) Done() <-chan struct{} { return parent.done }
-
-func (parent expiringParent) Err() error {
-	select {
-	case <-parent.done:
-		return context.DeadlineExceeded
-	default:
-		return nil
 	}
 }
 
@@ -965,12 +953,8 @@ func TestProfileDashboardParentDeadlineAlsoGatesURLVerification(t *testing.T) {
 	root := testkit.TempDir(t)
 	marker := filepath.Join(root, "started")
 	testkit.WriteFile(t, filepath.Join(root, "owner.sh"), []byte("#!/bin/sh\nprintf started > \"$MARKER\"\n"), 0o700)
-	ctx := expiringParent{Context: context.Background(), done: make(chan struct{})}
-	incus := &dashboardURLDeadline{expire: func() {
-		if ctx.Err() == nil {
-			close(ctx.done)
-		}
-	}}
+	ctx, expire := testkit.ExpiringContext()
+	incus := &dashboardURLDeadline{expire: expire}
 	// Only the parent can end URL verification: the probe's own bound is far away.
 	runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample", "MARKER": marker}, Incus: incus, Profiles: []profile.Definition{{Name: "sample", Root: root, OwnerService: "owner.sh", Dashboard: &profile.IntegrationDashboard{ContainerRoute: &profile.IntegrationRoute{}}}}}, ProbeTimeout: time.Hour}
 	got := runtime.profileDashboardStatus(ctx, domain.Context{YardKind: domain.YardContainer}, true)

@@ -53,6 +53,32 @@ type Plan struct {
 	Change      Change
 	Yards       []Yard
 	Snapshot    Snapshot `json:"-"`
+	// Missing are the saved bindings whose Incus project does not exist. Under
+	// isolation the plan leaves them and their addresses reserved.
+	Missing []Binding `json:"-"`
+}
+
+// MissingProject says that the Incus project of a yard with a saved binding
+// does not exist and names the command that removes the binding. A name in the
+// ID form is that of a yard whose registration or instance was not found.
+func MissingProject(b Binding) error {
+	if domain.YardIDShape(b.Yard.Name) {
+		return fmt.Errorf("yard %s is missing its Incus project %s; its network address %s stays reserved until the teardown of the yard with this ID or, "+
+			"if it is not registered any more, yard network isolation off and then on, which restarts running yards",
+			b.Yard.Name, b.Yard.Project, b.IPv4)
+	}
+	return fmt.Errorf("yard %s is missing its Incus project %s; its network address %s stays reserved until yard -Y %s teardown removes it",
+		b.Yard.Name, b.Yard.Project, b.IPv4, b.Yard.Name)
+}
+
+// missingYard refuses work on yard y itself while its project is missing.
+func (plan Plan) missingYard(y Yard) error {
+	for _, b := range plan.Missing {
+		if b.Yard == y {
+			return MissingProject(b)
+		}
+	}
+	return nil
 }
 
 func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, error) {
@@ -144,6 +170,21 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 			return Plan{}, err
 		}
 		if p.Isolation {
+			for _, y := range snapshot.Yards {
+				for _, b := range p.Bindings {
+					if b.Yard == y.Yard && !y.ProjectFound && !slices.Contains(p.Removing, y.Name) {
+						plan.Missing = append(plan.Missing, b)
+					}
+				}
+			}
+			for _, b := range plan.Missing {
+				if change.Link != nil && (change.Link.A == b.Yard.Name || change.Link.B == b.Yard.Name) ||
+					change.Pair != nil && (change.Pair.From == b.Yard.Name || change.Pair.To == b.Yard.Name) {
+					return Plan{}, MissingProject(b)
+				}
+				// Nothing is left to restart.
+				p.PendingStart = slices.DeleteFunc(p.PendingStart, func(name string) bool { return name == b.Yard.Name })
+			}
 			// ACL peers identify sources by IPv4. Across bridges, overlapping
 			// addresses and NAT would make that identity ambiguous.
 			bridge := ""
@@ -160,7 +201,9 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 						(claim.Instance == "" && claim.Profile == "default") ||
 						(claim.Instance == "" && claim.Profile == "" && claim.MAC == b.MAC))
 					if !own || (claim.MAC != "" && claim.MAC != b.MAC) {
-						return Plan{}, fmt.Errorf("yard %s fixed IPv4 is reserved by another network identity", b.Yard.Name)
+						// Rules of other yards may still admit a missing yard's address.
+						return Plan{}, domain.CollectRefusals(
+							fmt.Errorf("yard %s fixed IPv4 is reserved by another network identity", b.Yard.Name), plan.missingYard(b.Yard))
 					}
 				}
 			}
@@ -174,6 +217,9 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 			if !exists {
 				continue
 			}
+			if plan.missingYard(y.Yard) != nil {
+				continue
+			}
 			removing := slices.Contains(p.Removing, y.Name)
 			if err = validateACLOwner(y); err != nil {
 				return Plan{}, err
@@ -181,7 +227,8 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 			if removing && y.InstanceFound {
 				return Plan{}, fmt.Errorf("yard %s teardown is incomplete", y.Name)
 			}
-			if (!y.ProjectFound || !y.ProfileFound) && !removing {
+			// Disabling isolation removes the ACL of a missing yard with the rest.
+			if y.ProjectFound && !y.ProfileFound && !removing {
 				return Plan{}, fmt.Errorf("yard %s is missing its project/profile; restore it or complete teardown", y.Name)
 			}
 			if y.ProfileFound {
@@ -353,8 +400,19 @@ func ownedPublicIngress(y ObservedYard, binding Binding, contract resource.Proxy
 		y.InstanceInfo.LocalConfig[contract.OwnershipKey()] == contract.OwnershipValue(device)
 }
 
+// sameACL ignores the order of the ingress rules: all of them allow, and the
+// boot reconciler, which knows a yard without an instance only by its ID,
+// orders peers differently from the commands.
 func sameACL(a, b ACL) bool {
-	return a.Exists && maps.Equal(a.Config, b.Config) && reflect.DeepEqual(a.Ingress, b.Ingress) && reflect.DeepEqual(a.Egress, b.Egress)
+	return a.Exists && maps.Equal(a.Config, b.Config) && maps.Equal(countRules(a.Ingress), countRules(b.Ingress)) && reflect.DeepEqual(a.Egress, b.Egress)
+}
+
+func countRules(rules []Rule) map[Rule]int {
+	counts := map[Rule]int{}
+	for _, rule := range rules {
+		counts[rule]++
+	}
+	return counts
 }
 
 func planBindings(p *Policy, s Snapshot) error {
@@ -383,8 +441,9 @@ func planBindings(p *Policy, s Snapshot) error {
 				return fmt.Errorf("yard %s identity changed; reconcile its registration before changing isolation", y.Name)
 			}
 			// Teardown retires the approved binding as a whole. Preserve it
-			// until removal completes, even after its live ingress is gone.
-			if removing {
+			// until removal completes, even after its live ingress is gone, and
+			// while the yard's project is missing.
+			if removing || !y.ProjectFound {
 				continue
 			}
 			if p.Isolation {
@@ -530,8 +589,12 @@ func bridgePrefix(n Network) (netip.Prefix, error) {
 // aclYardLabel names the yard that owns a network ACL.
 const aclYardLabel = "user.subyard.yard"
 
+// validateACLOwner requires a managed ACL labelled with the yard. Without the
+// yard's project, its ID may map to no name, so the label may differ from the
+// policy's name for the yard; the ACL name is a hash of that exact project and
+// instance.
 func validateACLOwner(y ObservedYard) error {
-	if y.ACL.Exists && (y.ACL.Config["user.subyard.managed"] != "true" || y.ACL.Config[aclYardLabel] != y.Name) {
+	if y.ACL.Exists && (y.ACL.Config["user.subyard.managed"] != "true" || y.ProjectFound && y.ACL.Config[aclYardLabel] != y.Name) {
 		return fmt.Errorf("yard %s ACL name is owned by another policy", y.Name)
 	}
 	return nil

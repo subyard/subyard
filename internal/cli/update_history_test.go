@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
@@ -419,16 +418,16 @@ func TestPostVerificationPreparationFailureKeepsVerifiedTarget(t *testing.T) {
 
 func TestPostVerificationPreparationCancellationKeepsTargetAndStatus(t *testing.T) {
 	fixture, root, environment, runtimeRoot := newUpdateReleaseFixture(t)
+	inspecting := filepath.Join(root, "inspecting")
 	environment = append(environment,
-		"UPDATE_CANCEL_INSPECTION=1",
+		"UPDATE_CANCEL_INSPECTION="+inspecting,
 		"SUBYARD_OPERATION_ID=op-verified-preparation-cancelled",
 	)
 	program := fixture.New(Options{RepositoryRoot: root, Program: "yard",
 		Arguments:   []string{"update", "--yes", "--version", "1.2.3", "--runtime-root", runtimeRoot},
 		Environment: environment, WorkingDir: root, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
+	ctx := testkit.ContextExpiringWhen(t, func() bool { _, err := os.Stat(inspecting); return err == nil })
 	if code := program.Run(ctx); code != 1 {
 		t.Fatalf("cancelled verified preparation code=%d", code)
 	}

@@ -19,6 +19,10 @@ if len(data) == 65536:
     data = data[:data.rfind(b"\n") + 1]
 sys.stdout.buffer.write(data)
 ' | sed -E \
+    -e 's#([a-z][a-z0-9+.-]*://)[^/[:space:]]*@#\1#Ig' \
+    -e 's/authorization"?[[:space:]]*[=:].*/[redacted]/Ig' \
+    -e 's/\b(bearer|basic)[[:space:]]+[^[:space:]]+/[redacted]/Ig' \
+    -e 's/(token|credential|secret|password|authorization|api[_-]?key)"?[[:space:]]*[=:][[:space:]]*("[^"]*"|[^[:space:]]+)/[redacted]/Ig' \
     -e 's/(token|credential|secret|password|authorization|api[_-]?key)[=: ][^[:space:]]+/[redacted]/Ig' \
     -e 's/\b[0-9a-fA-F]{64}\b/[redacted]/g' \
     -e 's/([0-9]{1,3}\.){3}[0-9]{1,3}/[address]/g' \

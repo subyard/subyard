@@ -2,12 +2,32 @@
 
 ## Unreleased
 
+- When `yard init` cannot continue a developer rename because of the `git-fetch` or `telemetry` profile,
+  it now names the reason, for example that the yard is not running.
+- A test VM request that the broker cancels now says why, for example that no keepalive came
+  from its client for 15 seconds.
+- The journal of the Android emulator service keeps the last lines of a failed SDK or image installation.
 - Bash completion offers the verbs of resource commands such as `yard emu` after a leading yard selector.
+- Subyard now keeps the output of an init or provision that failed or was interrupted. `yard logs --runs`
+  lists the runs and `yard logs --runs RUN` prints the output of one; a failed command prints the
+  command to use. For a remote yard add `-Y NAME`. Runs started from Desktop are kept too.
+- Each yard keeps the last 512 KiB of its ten newest such runs, readable only by you, in
+  `~/.subyard/logs/runs`. **Read an output before you share it:** installers of other
+  projects may print a secret, and Subyard hides only credentials in URLs.
+- Warnings of Subyard's host scripts now go to standard error, except those in a status report.
 - Orca and Herdr find new nested repositories within about a minute and use much less CPU for the search.
   They no longer search directories named `.cache`, `node_modules`, `vendor`, `.venv`, `venv` or
   `__pycache__`; repositories already listed there stay, and `.build` is still searched. `yard orca status`
   no longer shows search progress; the journal of `subyard-orca-discovery.service` names directories
   that cannot be searched.
+
+### Isolated yards beside a deleted Incus project
+
+- With network isolation on, a yard whose Incus project was deleted outside Subyard no longer stops the
+  other yards from starting, also at boot. Before, each start failed with "yard NAME is missing its
+  project/profile". `yard init` of another yard, `yard teardown` and `yard network reconcile` work again too.
+- The saved network address of the missing yard stays reserved. `yard start` and `yard network status` name
+  the yard; run `yard -Y NAME teardown` to remove its saved network settings.
 
 ## 0.43.0
 

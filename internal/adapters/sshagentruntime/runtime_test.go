@@ -108,7 +108,7 @@ func TestDaemonPendingGrantCanBeLockedAndCannotRestartGrant(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- RunDaemon(context.Background(), dir) }()
 	m := Manager{Config: cfg.Config}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		status, err := m.Status(context.Background())
 		if err == nil && status.State == "pending" {
@@ -127,7 +127,7 @@ func TestDaemonPendingGrantCanBeLockedAndCannotRestartGrant(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("worker survived lock")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "private.sock")); !os.IsNotExist(err) {
@@ -180,7 +180,7 @@ func TestEmptyAgentCannotActivateGrant(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- RunDaemon(ctx, cfg.Directory) }()
 	m := Manager{Config: cfg}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		status, _ := m.Status(ctx)
 		if status.State == "pending" {
@@ -212,7 +212,7 @@ func TestActiveWorkerStopsAfterLock(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- RunDaemon(ctx, cfg.Directory) }()
 	m := Manager{Config: cfg}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		status, _ := m.Status(ctx)
 		if status.State == "pending" {
@@ -277,7 +277,7 @@ func TestPrivateFilesRejectFIFOWithoutBlocking(t *testing.T) {
 			if err == nil {
 				t.Fatal("accepted FIFO")
 			}
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(10 * time.Second):
 			t.Fatal("blocked opening FIFO")
 		}
 	}

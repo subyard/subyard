@@ -1189,7 +1189,7 @@ case "${1:-}" in
 	    runtime_root=$(printf '%s' "$request" | jq -r .runtimeRoot)
 	    target_release=$(printf '%s' "$request" | jq -r .target)
 	    if [ "$mode" = inspect ]; then
-	      if [ "${UPDATE_CANCEL_INSPECTION:-}" = 1 ]; then exec sleep 30; fi
+	      if [ -n "${UPDATE_CANCEL_INSPECTION:-}" ]; then : > "$UPDATE_CANCEL_INSPECTION"; exec sleep 30; fi
 	      active=$(readlink "$runtime_root/current")
 	      active_release=${active#releases/}
 	      if [ "$active_release" = "$target_release" ]; then
@@ -1489,7 +1489,7 @@ case "${1:-}" in
     target_release=$(printf '%s' "$request" | jq -r .target)
     if [ -n "${UPDATE_TRANSITION_CAPTURE:-}" ]; then printf '%s\n' "$mode" >> "$UPDATE_TRANSITION_CAPTURE"; fi
     if [ "$mode" = inspect ]; then
-      if [ "${UPDATE_CANCEL_INSPECTION:-}" = 1 ]; then exec sleep 30; fi
+      if [ -n "${UPDATE_CANCEL_INSPECTION:-}" ]; then : > "$UPDATE_CANCEL_INSPECTION"; exec sleep 30; fi
       if [ "${UPDATE_BLOCK_INSPECTION:-}" = 1 ]; then
         printf '%s\n' '{"schemaVersion":1,"inspection":{"plan":"plan-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","assessment":{"action":"release.transition.v2","effect":"mutation","changed":true,"impacts":["local-metadata","persistent-data","yard-runtime"],"recovery":"reversible","consequences":["inspect blocked candidate"]},"blockers":[{"code":"migration-stale","resource":"yard.fixture","message":"the candidate resource changed","retry":"run yard update --check"}],"outcome":{"status":"operator-action-required","reachedGoal":false,"active":"release-old","target":"1.2.3-f16d05ec6b29","code":"migration-stale","message":"the candidate resource changed","retry":"run yard update --check","transaction":"tx-0123456789abcdef"}}}'
         exit 0
@@ -2046,7 +2046,7 @@ exit 90
 				Path: filepath.Join(root, "scripts", "lifecycle-guard.sh"), Direct: true,
 			},
 		}},
-		ContextKeys: contextKeys, Path: bin + ":/usr/sbin:/usr/bin:/sbin:/bin", Timeout: time.Second,
+		ContextKeys: contextKeys, Path: bin + ":/usr/sbin:/usr/bin:/sbin:/bin", Timeout: 30 * time.Second,
 	}
 	power := lifecycleIncus()
 	runner := application.LifecycleRunner{
@@ -2143,7 +2143,7 @@ func TestStructuredStartRunsOverFramedRPCSession(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("RPC server exited %d: %s", code, stderr.String())
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("RPC server did not stop after EOF")
 	}
 }

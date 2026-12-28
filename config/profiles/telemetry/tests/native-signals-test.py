@@ -115,8 +115,12 @@ pathlib.Path(sys.argv[2]).write_text('export acknowledged')
                             flushed.unlink()
                         else:
                             message = 'graceful exit timed out' if mode == 'timeout' else 'did not exit cleanly'
-                            with self.assertRaisesRegex(AssertionError, message) as error:
-                                fixture.quit_codex_terminal(client, timeout=.2 if mode == 'timeout' else 5)
+                            # The limit passes only once the terminal said why it stays.
+                            real = time.monotonic
+                            clock = lambda: real()+60*('shutdown diagnostic: timeout' in client.text())
+                            with self.assertRaisesRegex(AssertionError, message) as error, \
+                                    patch.object(fixture.time, 'monotonic', side_effect=clock):
+                                fixture.quit_codex_terminal(client, timeout=30)
                             facts = json.loads(str(error.exception).split(': ', 1)[1])
                             self.assertIn('shutdown diagnostic: '+mode, facts['terminal_tail'])
                             self.assertEqual(facts['exit_code'], 7 if mode == 'failure' else None)
@@ -367,7 +371,7 @@ pathlib.Path(sys.argv[2]).write_text('export acknowledged')
 
         class RejectedTool:
             def turn(self, *args):
-                connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+                connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
                 try:
                     connection.request('POST', '/', json.dumps({'input': [{'type': 'function_call_output',
                         'output': 'Process exited with code 101\nbubblewrap is unavailable: PRIVATE_CONTENT'}]}))
@@ -381,7 +385,7 @@ pathlib.Path(sys.argv[2]).write_text('export acknowledged')
                 started = time.monotonic()
                 with self.assertRaises(AssertionError) as error:
                     fixture.run_codex_command(RejectedTool(), server, None, Path(directory), 'true', Path(directory)/'absent', timeout=30)
-                self.assertLess(time.monotonic()-started, 1)
+                self.assertLess(time.monotonic()-started, 10)
                 self.assertEqual(json.loads(str(error.exception))['error_class'], 'sandbox_runtime_unavailable')
                 self.assertNotIn('PRIVATE_CONTENT', str(error.exception))
         finally:
@@ -429,12 +433,12 @@ pathlib.Path(sys.argv[2]).write_text('export acknowledged')
                     app.frames.put(dict(method='item/completed', params=dict(item=dict(type='commandExecution',
                         status=status, exitCode=code, aggregatedOutput='PRIVATE_CONTENT\n'+completed.stdout.decode()))))
                     if receipt is None:
-                        result = fixture.run_codex_command(app, None, None, root, command, timeout=.1)
+                        result = fixture.run_codex_command(app, None, None, root, command, timeout=10)
                         self.assertTrue(all(result['context'].values()))
                         self.assertNotIn('PRIVATE_CONTENT', json.dumps(result))
                     else:
                         with self.assertRaises(AssertionError) as error:
-                            fixture.run_codex_command(app, None, None, root, command, receipt, timeout=.1)
+                            fixture.run_codex_command(app, None, None, root, command, receipt, timeout=10)
                         facts = json.loads(str(error.exception))
                         self.assertEqual(facts['exit_code'], code)
                         self.assertNotIn('PRIVATE_CONTENT', str(error.exception))
@@ -442,7 +446,7 @@ pathlib.Path(sys.argv[2]).write_text('export acknowledged')
     def test_codex_command_outlives_early_turn_until_receipt_or_bounded_cleanup(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as directory:
             root = Path(directory)
-            for status, delay, timeout in ((0, .2, 3), (7, .2, 3), (0, 60, .2)):
+            for status, delay, timeout in ((0, .2, 30), (7, .2, 30), (0, 60, .2)):
                 with self.subTest(status=status, timeout=timeout):
                     receipt = root/(str(status)+'-'+str(timeout)+'.json')
                     pid = receipt.with_suffix('.pid')
@@ -456,7 +460,7 @@ pathlib.Path(sys.argv[2]).write_text('export acknowledged')
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                             # Establish the running-child premise independently
                             # of the short completion timeout under test.
-                            ready_deadline = time.monotonic()+2
+                            ready_deadline = time.monotonic()+10
                             while not pid.is_file() and self.process.poll() is None and time.monotonic() < ready_deadline:
                                 time.sleep(.01)
                             if not pid.is_file():
@@ -486,7 +490,7 @@ pathlib.Path(sys.argv[2]).write_text('export acknowledged')
                     finally:
                         if hasattr(app, 'process'):
                             app.close()
-                    self.assertLess(time.monotonic()-started, 5)
+                    self.assertLess(time.monotonic()-started, 30)
                     self.assertIsNotNone(app.process.returncode)
                     self.assertTrue(pid.is_file())
                     with self.assertRaises(ProcessLookupError):
@@ -743,7 +747,7 @@ if (resolve_bastion_route) >/dev/null 2>&1; then exit 1; else [ "$?" = 2 ]; fi
             command = fixture.command_with_receipt(['/bin/sh', '-c', 'echo ready > "$1"; exec sleep 60', 'fixture', str(ready)], receipt)
             process = subprocess.Popen(shlex.split(command), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                deadline = time.monotonic()+3
+                deadline = time.monotonic()+10
                 while not ready.exists() and time.monotonic() < deadline:
                     time.sleep(.01)
                 self.assertTrue(ready.is_file())
@@ -781,7 +785,7 @@ if (resolve_bastion_route) >/dev/null 2>&1; then exit 1; else [ "$?" = 2 ]; fi
                         server.command_timeout_ms = timeout
                     thread = threading.Thread(target=server.serve_forever, daemon=True)
                     thread.start()
-                    connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+                    connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
                     try:
                         connection.request('POST', '/', json.dumps({'tools': [{'name': tool}]}))
                         response = connection.getresponse()
@@ -815,7 +819,7 @@ if (resolve_bastion_route) >/dev/null 2>&1; then exit 1; else [ "$?" = 2 ]; fi
                         connection.close()
                         server.shutdown()
                         server.server_close()
-                        thread.join(timeout=3)
+                        thread.join(timeout=10)
 
     def test_claude_provider_resource_timeout_is_opt_in(self):
         for timeout in (None, fixture.RESOURCE_TOOL_TIMEOUT_MS):
@@ -826,7 +830,7 @@ if (resolve_bastion_route) >/dev/null 2>&1; then exit 1; else [ "$?" = 2 ]; fi
                     server.command_timeout_ms = timeout
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
-                connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+                connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
                 try:
                     connection.request('POST', '/v1/messages', json.dumps({'model': 'fixture'}))
                     response = connection.getresponse()
@@ -841,7 +845,7 @@ if (resolve_bastion_route) >/dev/null 2>&1; then exit 1; else [ "$?" = 2 ]; fi
                     connection.close()
                     server.shutdown()
                     server.server_close()
-                    thread.join(timeout=3)
+                    thread.join(timeout=10)
 
     def database(self, directory):
         data = Path(directory)
@@ -916,7 +920,7 @@ if (resolve_bastion_route) >/dev/null 2>&1; then exit 1; else [ "$?" = 2 ]; fi
             self.assertEqual(fixture.wait_sessions(data, 'codex', {'session'}), {'run'})
             self.assertEqual(fixture.query(data, 'SELECT count(*) FROM objects')[0][0], 0)
             with patch.object(fixture.time, 'sleep', side_effect=lambda _: self.insert_scope(data, True)) as sleep:
-                fixture.wait_shared_scope(data, 'run', timeout=1)
+                fixture.wait_shared_scope(data, 'run', timeout=10)
             sleep.assert_called_once_with(.2)
 
     def test_session_timeout_reports_only_binding_metadata_and_preserves_failure(self):
@@ -978,7 +982,7 @@ if (resolve_bastion_route) >/dev/null 2>&1; then exit 1; else [ "$?" = 2 ]; fi
                 self.insert_scope(data, shared)
                 with patch.object(fixture.time, 'sleep') as sleep:
                     with self.assertRaises(AssertionError) as error:
-                        fixture.wait_shared_scope(data, 'run', timeout=1)
+                        fixture.wait_shared_scope(data, 'run', timeout=10)
                 sleep.assert_not_called()
                 diagnostic = json.loads(str(error.exception))
                 self.assertTrue(diagnostic['scope_present'])

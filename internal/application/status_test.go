@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -79,23 +80,25 @@ func TestStatusReportsContainerSSHOnlyWithTransportDevice(t *testing.T) {
 }
 
 func TestStatusBoundsEachOptionalProbe(t *testing.T) {
-	yard := domain.Context{IncusProject: "subyard", YardInstanceName: "yard"}
-	incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"subyard/yard": {
-		Status: "Running", Config: map[string]string{}, Devices: map[string]map[string]string{},
-	}}}
-	executor := &blockingStatusExecutor{}
-	started := time.Now()
-	status, err := (StatusService{
-		Incus: incus, Executor: executor, Store: testkit.NewMemoryState(), Facts: statusFacts{},
-		ProbeTimeout: 20 * time.Millisecond,
-	}).Read(context.Background(), yard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if elapsed := time.Since(started); elapsed > 200*time.Millisecond {
-		t.Fatalf("optional probes exceeded their deadlines: %s", elapsed)
-	}
-	if executor.calls != 2 || status.IP != "?" || status.Services != "?" || status.VSCode != "?" {
-		t.Fatalf("optional timeout did not degrade fields: status=%#v calls=%d", status, executor.calls)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		yard := domain.Context{IncusProject: "subyard", YardInstanceName: "yard"}
+		incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"subyard/yard": {
+			Status: "Running", Config: map[string]string{}, Devices: map[string]map[string]string{},
+		}}}
+		executor := &blockingStatusExecutor{}
+		started := time.Now()
+		status, err := (StatusService{
+			Incus: incus, Executor: executor, Store: testkit.NewMemoryState(), Facts: statusFacts{},
+			ProbeTimeout: 20 * time.Millisecond,
+		}).Read(context.Background(), yard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(started); elapsed > 200*time.Millisecond {
+			t.Fatalf("optional probes exceeded their deadlines: %s", elapsed)
+		}
+		if executor.calls != 2 || status.IP != "?" || status.Services != "?" || status.VSCode != "?" {
+			t.Fatalf("optional timeout did not degrade fields: status=%#v calls=%d", status, executor.calls)
+		}
+	})
 }

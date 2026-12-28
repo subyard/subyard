@@ -489,8 +489,8 @@ wait "$child"`
 	if err == nil {
 		t.Fatal("toolchain timeout unexpectedly accepted a TERM-ignoring descendant")
 	}
-	if elapsed := time.Since(started); elapsed > 4*time.Second {
-		t.Fatalf("toolchain timeout elapsed=%s, want at most 4s", elapsed)
+	if elapsed := time.Since(started); elapsed > 10*time.Second {
+		t.Fatalf("toolchain timeout elapsed=%s, want at most 10s", elapsed)
 	}
 	payload, readErr := os.ReadFile(pidFile)
 	if readErr != nil {

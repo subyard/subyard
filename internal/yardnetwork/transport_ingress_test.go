@@ -118,6 +118,8 @@ func TestPublicIngressTransportLifecycleAndBoot(t *testing.T) {
 				}
 				target.ACL.Ingress = before
 			}
+			// The order of the rules is no drift, so closure accepts any.
+			slices.Reverse(target.ACL.Ingress)
 			// Closure needs no live endpoint configuration, even for host-port.
 			down, err := service.PreviewResourceIngress(ctx, fixtureYards(host), target.Yard, contract, "invalid", 0, false)
 			if err != nil {

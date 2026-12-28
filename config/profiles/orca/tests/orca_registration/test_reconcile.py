@@ -1673,7 +1673,7 @@ class ReconcileTests(unittest.TestCase):
         def run():
             try:
                 scan = self.discover(self.workspaces)
-                barrier.wait(timeout=2)
+                barrier.wait(timeout=10)
                 results.append(self.reconcile(scan, self.rpc, self.state))
             except Exception as exc:
                 failures.append(exc)
@@ -1681,7 +1681,7 @@ class ReconcileTests(unittest.TestCase):
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(3)
+            thread.join(30)
             self.assertFalse(thread.is_alive())
         self.assertEqual([], failures)
         self.assertEqual(2, len(results))
@@ -2671,9 +2671,9 @@ class StateLockTests(unittest.TestCase):
                 with State(directory, True, time.monotonic() + 0.2):
                     pass
             release = threading.Timer(0.3, fcntl.flock, (holder, fcntl.LOCK_UN))
+            started = time.monotonic()
             release.start()
             self.addCleanup(release.join)
-            started = time.monotonic()
             with State(directory, True, time.monotonic() + 5):
                 self.assertGreaterEqual(time.monotonic() - started, 0.25)
 

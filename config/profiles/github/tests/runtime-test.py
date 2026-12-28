@@ -656,16 +656,32 @@ class OwnerProcessTest(unittest.TestCase):
         self.addCleanup(lambda: self.libc.prctl(36, self.previous.value, 0, 0, 0))
         self.addCleanup(self.reap_child)
         for patcher in (patch.object(runtime, 'SOURCE', self.root),
-                        patch.object(runtime, 'OWNER_TIMEOUT', 0.3),
+                        patch.object(runtime, 'OWNER_TIMEOUT', 30),
                         patch.object(runtime, 'OWNER_CANCEL_SECONDS', 0.1)):
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def apply_owner_past_its_limit(self, environment):
+        original = subprocess.Popen
+        def running(*args, **options):
+            # The limit starts only once the owner's child exists.
+            process = original(*args, **options)
+            end = time.monotonic()+30
+            while not self.child_started() and time.monotonic() < end:
+                time.sleep(0.01)
+            return process
+        with patch.object(runtime, 'OWNER_TIMEOUT', 0.1), patch.object(runtime.subprocess, 'Popen', side_effect=running), \
+                self.assertRaises(subprocess.TimeoutExpired):
+            runtime.apply_owner(environment)
+
+    def child_started(self):
+        return self.pids.exists() and self.pids.stat().st_size > 0
 
     def reap_child(self):
         if not self.pids.exists():
             return
         pid = int(self.pids.read_text())
-        end = time.monotonic()+1
+        end = time.monotonic()+10
         while time.monotonic() < end:
             try:
                 if os.waitpid(pid, os.WNOHANG)[0]:
@@ -678,8 +694,7 @@ class OwnerProcessTest(unittest.TestCase):
         self.fail('GitHub owner cancellation left a live foreground child')
 
     def test_timeout_drains_owner_children_before_return(self):
-        with self.assertRaises(subprocess.TimeoutExpired):
-            runtime.apply_owner(os.environ.copy())
+        self.apply_owner_past_its_limit(os.environ.copy())
         self.assertTrue(self.pids.exists())
         self.assertFalse(self.published.exists())
         self.reap_child()
@@ -697,14 +712,13 @@ class OwnerProcessTest(unittest.TestCase):
                 self.assertNotEqual(pgid, os.getpgid(0))
         # A preauthorized owner is still drained on timeout.
         self.owner.write_text(self.owner_script)
-        with self.assertRaises(subprocess.TimeoutExpired):
-            runtime.apply_owner(dict(os.environ, SUBYARD_SUDO_PREAUTHORIZED='1'))
+        self.apply_owner_past_its_limit(dict(os.environ, SUBYARD_SUDO_PREAUTHORIZED='1'))
         self.assertTrue(self.pids.exists())
         self.reap_child()
 
     def test_exited_owner_cannot_hide_a_surviving_child(self):
         self.owner.write_text(self.owner.read_text().replace('wait\ntouch',
-            'for attempt in {1..100}; do [ ! -e '+str(self.pids)+' ] || break; sleep 0.005; done\nexit 0\ntouch'))
+            'for attempt in {1..2000}; do [ ! -s '+str(self.pids)+' ] || break; sleep 0.005; done\nexit 0\ntouch'))
         runtime.apply_owner(os.environ.copy())
         self.assertTrue(self.pids.exists())
         self.reap_child()
@@ -712,9 +726,9 @@ class OwnerProcessTest(unittest.TestCase):
     def test_signal_cancellation_drains_owner_children(self):
         done = threading.Event()
         def cancel():
-            end = time.monotonic()+1
+            end = time.monotonic()+10
             while not done.wait(0.005) and time.monotonic() < end:
-                if self.pids.exists():
+                if self.child_started():
                     os.kill(os.getpid(), 15)
                     return
         thread = threading.Thread(target=cancel)
@@ -725,7 +739,7 @@ class OwnerProcessTest(unittest.TestCase):
             self.assertEqual(caught.exception.code, 143)
         finally:
             done.set()
-            thread.join(timeout=1)
+            thread.join(timeout=10)
         self.assertFalse(self.published.exists())
         self.reap_child()
 

@@ -248,7 +248,7 @@ with lock:
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX)
                     subprocess.run([sys.executable, '-Bc', producer, str(Path(records.__file__).parent), root, name],
-                                   check=True, capture_output=True, timeout=3)
+                                   check=True, capture_output=True, timeout=5)
                 finally:
                     os.close(lock)
 
@@ -380,9 +380,14 @@ with lock:
             self.assertTrue(launcher.admit_manifest(root, fixture_run()))
             with (root/'runs-v5/.lock').open('rb') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                started = time.monotonic()
-                self.assertFalse(launcher.admit_manifest(root, fixture_run()))
-                self.assertLess(time.monotonic()-started, .5)
+                now = [time.monotonic()]
+                started = now[0]
+                def sleep(seconds):
+                    now[0] += seconds
+                # Only the launcher's own clock: waiting for the collector process sleeps too.
+                with patch.object(launcher, 'time', types.SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)):
+                    self.assertFalse(launcher.admit_manifest(root, fixture_run()))
+                self.assertLess(now[0]-started, .5)
             self.assertEqual(len(list((root/'runs-v5').glob('*.json'))), 1)
 
     def test_manager_identity_does_not_require_namespace_permission(self):
