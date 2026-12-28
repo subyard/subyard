@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- With the Android profile, Gradle 8.0 and newer now cleans the yard's shared cache of build outputs unused for 3 days
-  instead of 7. `GRADLE_CACHE_RETENTION_DAYS` changes it. After a rollback the setting stays in effect until you delete
-  `/srv/cache/gradle/init.d/subyard-cache-retention.gradle` in the yard.
+- With the Android profile, Gradle 8.0 and newer keeps unused build outputs in the yard's shared cache for 3 days
+  instead of 7; `GRADLE_CACHE_RETENTION_DAYS` changes it. In an existing yard this starts after
+  `yard -Y NAME provision android`, which an interactive `yard migrate` also offers. After a rollback it stays in effect
+  until you delete `/srv/cache/gradle/init.d/00-subyard-cache-retention.gradle` in the yard.
 
 ## 0.44.0
 

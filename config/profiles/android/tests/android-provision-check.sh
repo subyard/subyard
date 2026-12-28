@@ -107,16 +107,12 @@ MemoryMax=2G
 MemorySwapMax=2G
 Slice=system.slice
 UNIT
-# Run provision's own installation lines; the developer's other init scripts stay as they are.
+# The developer's other init scripts stay as they are.
 gradle_home="$test_root/srv/cache/gradle"
 mkdir "$gradle_home/init.d"
 printf 'println "mine"\n' > "$gradle_home/init.d/mine.gradle"
-install_gradle_retention() (
-  GRADLE_USER_HOME="$gradle_home" GRADLE_CACHE_RETENTION_DAYS="$1"
-  eval "$(grep '^GRADLE_RETENTION_INIT=' "$HOOK")"
-  eval "$(sed -n '/^android_gradle_retention_script /,/install -D/p' "$HOOK")"
-)
-install_gradle_retention 3
+DEV_USER="$(id -un)"
+android_install_gradle_retention "$gradle_home" 3
 for source in pool.py client.py web.py viewer.html runtime.sh toolchain.json toolchain-metadata.xml; do
   cp "$ROOT/config/profiles/android/$source" "$test_root/usr/local/lib/subyard-android/$source"
 done
@@ -210,21 +206,31 @@ after="$(find "$tmp" -type f -exec sha256sum {} + | sort | sha256sum)"
 [ "$before" = "$after" ] || { printf 'FAIL: Android check mutated state\n' >&2; exit 1; }
 
 # A missing, outdated, foreign or linked Gradle init script is drift, and installing it again converges.
-gradle_init="$gradle_home/init.d/subyard-cache-retention.gradle"
+gradle_init="$gradle_home/$ANDROID_GRADLE_RETENTION_INIT"
 cp "$gradle_init" "$tmp/gradle-init"
 expect_check 10 GRADLE_CACHE_RETENTION_DAYS=5
 rm "$gradle_init"
 expect_check 10
 ln -s "$tmp/gradle-init" "$gradle_init"
 expect_check 10
-install_gradle_retention 5
+android_install_gradle_retention "$gradle_home" 5
 expect_check 10
 expect_check 0 GRADLE_CACHE_RETENTION_DAYS=5
-install_gradle_retention 3
+android_install_gradle_retention "$gradle_home" 3
 expect_check 0
 cmp "$tmp/gradle-init" "$gradle_init"
 [ "$(stat -c '%F %a' "$gradle_init")" = 'regular file 644' ]
 [ "$(cat "$gradle_home/init.d/mine.gradle")" = 'println "mine"' ]
+[ "$(find "$gradle_home/init.d" -type f | wc -l)" = 2 ] # no temporary file stays
+# An unusable init.d is refused with one record.
+mkdir "$tmp/linked-gradle"
+ln -s missing "$tmp/linked-gradle/init.d"
+status=0
+refusal="$(android_install_gradle_retention "$tmp/linked-gradle" 3 2>&1)" || status=$?
+if [ "$status" != 78 ] || [[ "$refusal" != 'subyard-adapter-refusal-v1 '*"$tmp/linked-gradle/init.d"* || "$refusal" = *$'\n'* ]]; then
+  printf 'FAIL: unusable init.d returned status=%s, stderr=%s\n' "$status" "$refusal" >&2
+  exit 1
+fi
 
 # Static content drift belongs to common config refresh, not SDK/pool provisioning.
 printf '\nChanged guidance.\n' >> "$test_root/usr/local/share/subyard/skills/subyard-android/SKILL.md"
