@@ -121,7 +121,8 @@ and visible in this journal; they do not trigger automatic retries. Failure to r
 inventory within its readiness timeout also remains retryable.
 
 Use two synthetic credential peers to exercise pinned SOPS/age tooling and the real SSH path:
-reciprocal trust, a shared record, an exclusive assignment move, sync, materialization and revoke.
+reciprocal trust, a shared record, an exclusive record deleted and added on the other peer, sync,
+materialization and revoke.
 Also exercise a disposable remote yard through its real SSH identity and RPC transport. Repeat cold
 CLI startup, idle RPC RSS/CPU, snapshot latency and package-size measurements; compare them with the
 host-free baseline in `docs/development.md`. Record results outside the public repository without
@@ -138,7 +139,7 @@ The entrypoint creates a complete temporary engine context, installs the version
 pinned in `config/host.env`, and removes its operator/config/data roots on exit. Its fixtures create
 only temporary synthetic peer ledgers, check that plaintext never enters them, decrypt through the
 second peer and verify revoke materialization. They do not replace the real SSH
-peer/exclusive-handoff check.
+peer check.
 
 The post-quantum peers check (`--check pq-credential-peers`) also downloads the published v0.35.0
 bundle at its pinned checksum and runs it as a peer over
@@ -152,14 +153,14 @@ system daemon. It also dispatches a native owner `settings.list` query and check
 yard against a distinct persisted setting. The existing adapter registry IDs are local T1 checks.
 
 This closes the OpenSSH transport implementation itself; the two-E2E-VM run remains responsible
-for routing, disconnect and exclusive-handoff behavior across a real host boundary.
+for routing, disconnect and exclusive-credential behavior across a real host boundary.
 
 The same ephemeral server also exercises real credential Git/SSH exchange together with the pinned
 age/SOPS binaries.
 
 It verifies reciprocal trust roles, the retained SSH route, signed encrypted sync, remote decrypt,
 plaintext isolation and revoke. The two-E2E-VM lane still verifies host identity separation,
-failure/reconnect and an exclusive handoff with real consumers.
+failure/reconnect and exclusive credentials with real consumers.
 
 ## GitHub broker
 

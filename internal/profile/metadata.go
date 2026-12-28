@@ -13,47 +13,69 @@ import (
 // Metadata and IntegrationMetadata contain validated declarations without native
 // roots or executable bindings. Data returns an independent semantic snapshot.
 type MetadataData struct {
-	SchemaVersion              int                            `json:"schema_version"`
-	Name                       string                         `json:"-"`
-	DefaultYards               []string                       `json:"default_yards,omitempty"`
-	Disabled                   bool                           `json:"disabled,omitempty"`
-	DisabledWhen               map[string]string              `json:"disabled_when,omitempty"`
-	SelectedProvisionOnly      bool                           `json:"selected_provision_only,omitempty"`
-	OwnerService               string                         `json:"owner_service,omitempty"`
-	OwnerServiceRoot           bool                           `json:"owner_service_root,omitempty"`
-	InitRefresh                bool                           `json:"init_refresh,omitempty"`
-	StartupReadiness           string                         `json:"startup_readiness,omitempty"`
-	InfrastructureService      *InfrastructureService         `json:"infrastructure_service,omitempty"`
-	InstancePublication        *RevisionedSettingsPublication `json:"instance_publication,omitempty"`
-	LifecycleOnly              bool                           `json:"lifecycle_only,omitempty"`
-	FullCleanup                string                         `json:"full_cleanup,omitempty"`
-	FullCleanupEnvironment     []string                       `json:"full_cleanup_environment,omitempty"`
-	Native                     []Native                       `json:"native,omitempty"`
-	Consumers                  []Consumer                     `json:"consumers,omitempty"`
-	CredentialImportExclusions [][]string                     `json:"credential_import_exclusions,omitempty"`
-	ManagedPaths               []ManagedPath                  `json:"managed_paths,omitempty"`
-	Setup                      *Setup                         `json:"setup,omitempty"`
-	Settings                   []Setting                      `json:"settings,omitempty"`
-	Runtime                    *RuntimeHook                   `json:"runtime,omitempty"`
-	GuestEnvironment           *GuestEnvironmentHook          `json:"guest_environment,omitempty"`
-	Dashboard                  *IntegrationDashboard          `json:"dashboard,omitempty"`
-	UnmanagedIntegrations      []UnmanagedIntegration         `json:"unmanaged_integrations,omitempty"`
-	Advisories                 map[string]string              `json:"advisories,omitempty"`
+	SchemaVersion          int                            `json:"schema_version"`
+	Name                   string                         `json:"-"`
+	DefaultYards           []string                       `json:"default_yards,omitempty"`
+	Disabled               bool                           `json:"disabled,omitempty"`
+	DisabledWhen           map[string]string              `json:"disabled_when,omitempty"`
+	SelectedProvisionOnly  bool                           `json:"selected_provision_only,omitempty"`
+	OwnerService           string                         `json:"owner_service,omitempty"`
+	OwnerServiceRoot       bool                           `json:"owner_service_root,omitempty"`
+	InitRefresh            bool                           `json:"init_refresh,omitempty"`
+	StartupReadiness       string                         `json:"startup_readiness,omitempty"`
+	InfrastructureService  *InfrastructureService         `json:"infrastructure_service,omitempty"`
+	InstancePublication    *RevisionedSettingsPublication `json:"instance_publication,omitempty"`
+	LifecycleOnly          bool                           `json:"lifecycle_only,omitempty"`
+	FullCleanup            string                         `json:"full_cleanup,omitempty"`
+	FullCleanupEnvironment []string                       `json:"full_cleanup_environment,omitempty"`
+	Native                 []Native                       `json:"native,omitempty"`
+	Consumers              []Consumer                     `json:"consumers,omitempty"`
+	ManagedPaths           []ManagedPath                  `json:"managed_paths,omitempty"`
+	Setup                  *Setup                         `json:"setup,omitempty"`
+	Settings               []Setting                      `json:"settings,omitempty"`
+	Runtime                *RuntimeHook                   `json:"runtime,omitempty"`
+	GuestEnvironment       *GuestEnvironmentHook          `json:"guest_environment,omitempty"`
+	Dashboard              *IntegrationDashboard          `json:"dashboard,omitempty"`
+	UnmanagedIntegrations  []UnmanagedIntegration         `json:"unmanaged_integrations,omitempty"`
+	Advisories             map[string]string              `json:"advisories,omitempty"`
 }
 type Metadata struct {
 	data  MetadataData
 	valid bool
 }
 
+// publishedOpenclaw reads the declaration of the removed openclaw profile that
+// releases through 0.42.1 ship. An update or a rollback still loads their
+// packages; the two credential fields only it used are ignored.
+type publishedOpenclaw struct {
+	Definition
+	CredentialImportExclusions json.RawMessage `json:"credential_import_exclusions"`
+	Consumers                  []struct {
+		Consumer
+		StopHandler json.RawMessage `json:"stop_handler"`
+	} `json:"consumers"`
+}
+
 func Decode(name string, content []byte) (Metadata, error) {
 	var declaration Definition
+	var published publishedOpenclaw
+	var target any = &declaration
+	if name == "openclaw" {
+		target = &published
+	}
 	decoder := json.NewDecoder(bytes.NewReader(content))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&declaration); err != nil {
+	if err := decoder.Decode(target); err != nil {
 		return Metadata{}, err
 	}
 	if decoder.Decode(new(any)) != io.EOF {
 		return Metadata{}, errors.New("profile declaration has trailing data")
+	}
+	if name == "openclaw" {
+		declaration = published.Definition
+		for _, consumer := range published.Consumers {
+			declaration.Consumers = append(declaration.Consumers, consumer.Consumer)
+		}
 	}
 	declaration.Name = name
 	return declaration.Metadata()
@@ -72,7 +94,7 @@ func (metadata Metadata) Data() (MetadataData, error) {
 }
 func (metadata Metadata) definition() Definition {
 	data := cloneMetadataData(metadata.data)
-	return Definition{SchemaVersion: data.SchemaVersion, Name: data.Name, DefaultYards: data.DefaultYards, Disabled: data.Disabled, DisabledWhen: data.DisabledWhen, SelectedProvisionOnly: data.SelectedProvisionOnly, OwnerService: data.OwnerService, OwnerServiceRoot: data.OwnerServiceRoot, InitRefresh: data.InitRefresh, StartupReadiness: data.StartupReadiness, LifecycleOnly: data.LifecycleOnly, InfrastructureService: data.InfrastructureService, InstancePublication: data.InstancePublication, FullCleanup: data.FullCleanup, FullCleanupEnvironment: data.FullCleanupEnvironment, Native: data.Native, Consumers: data.Consumers, CredentialImportExclusions: data.CredentialImportExclusions, ManagedPaths: data.ManagedPaths, Setup: data.Setup, Settings: data.Settings, Runtime: data.Runtime, GuestEnvironment: data.GuestEnvironment, Dashboard: data.Dashboard, UnmanagedIntegrations: data.UnmanagedIntegrations, Advisories: data.Advisories}
+	return Definition{SchemaVersion: data.SchemaVersion, Name: data.Name, DefaultYards: data.DefaultYards, Disabled: data.Disabled, DisabledWhen: data.DisabledWhen, SelectedProvisionOnly: data.SelectedProvisionOnly, OwnerService: data.OwnerService, OwnerServiceRoot: data.OwnerServiceRoot, InitRefresh: data.InitRefresh, StartupReadiness: data.StartupReadiness, LifecycleOnly: data.LifecycleOnly, InfrastructureService: data.InfrastructureService, InstancePublication: data.InstancePublication, FullCleanup: data.FullCleanup, FullCleanupEnvironment: data.FullCleanupEnvironment, Native: data.Native, Consumers: data.Consumers, ManagedPaths: data.ManagedPaths, Setup: data.Setup, Settings: data.Settings, Runtime: data.Runtime, GuestEnvironment: data.GuestEnvironment, Dashboard: data.Dashboard, UnmanagedIntegrations: data.UnmanagedIntegrations, Advisories: data.Advisories}
 }
 func cloneMetadataData(data MetadataData) MetadataData {
 	data.UnmanagedIntegrations = slices.Clone(data.UnmanagedIntegrations)
@@ -104,10 +126,6 @@ func cloneMetadataData(data MetadataData) MetadataData {
 	data.Advisories = maps.Clone(data.Advisories)
 	data.Consumers = slices.Clone(data.Consumers)
 	data.ManagedPaths = slices.Clone(data.ManagedPaths)
-	data.CredentialImportExclusions = slices.Clone(data.CredentialImportExclusions)
-	for i, fragments := range data.CredentialImportExclusions {
-		data.CredentialImportExclusions[i] = slices.Clone(fragments)
-	}
 	if data.Setup != nil {
 		value := *data.Setup
 		value.Instructions = slices.Clone(value.Instructions)
@@ -316,7 +334,7 @@ func ValidateMetadata(profiles []Metadata, integrations []IntegrationMetadata) e
 }
 
 func (declaration Definition) metadataData() MetadataData {
-	return MetadataData{SchemaVersion: declaration.SchemaVersion, Name: declaration.Name, DefaultYards: declaration.DefaultYards, Disabled: declaration.Disabled, DisabledWhen: declaration.DisabledWhen, SelectedProvisionOnly: declaration.SelectedProvisionOnly, OwnerService: declaration.OwnerService, OwnerServiceRoot: declaration.OwnerServiceRoot, InitRefresh: declaration.InitRefresh, StartupReadiness: declaration.StartupReadiness, LifecycleOnly: declaration.LifecycleOnly, InfrastructureService: declaration.InfrastructureService, InstancePublication: declaration.InstancePublication, FullCleanup: declaration.FullCleanup, FullCleanupEnvironment: declaration.FullCleanupEnvironment, Native: declaration.Native, Consumers: declaration.Consumers, CredentialImportExclusions: declaration.CredentialImportExclusions, ManagedPaths: declaration.ManagedPaths, Setup: declaration.Setup, Settings: declaration.Settings, Runtime: declaration.Runtime, GuestEnvironment: declaration.GuestEnvironment, Dashboard: declaration.Dashboard, UnmanagedIntegrations: declaration.UnmanagedIntegrations, Advisories: declaration.Advisories}
+	return MetadataData{SchemaVersion: declaration.SchemaVersion, Name: declaration.Name, DefaultYards: declaration.DefaultYards, Disabled: declaration.Disabled, DisabledWhen: declaration.DisabledWhen, SelectedProvisionOnly: declaration.SelectedProvisionOnly, OwnerService: declaration.OwnerService, OwnerServiceRoot: declaration.OwnerServiceRoot, InitRefresh: declaration.InitRefresh, StartupReadiness: declaration.StartupReadiness, LifecycleOnly: declaration.LifecycleOnly, InfrastructureService: declaration.InfrastructureService, InstancePublication: declaration.InstancePublication, FullCleanup: declaration.FullCleanup, FullCleanupEnvironment: declaration.FullCleanupEnvironment, Native: declaration.Native, Consumers: declaration.Consumers, ManagedPaths: declaration.ManagedPaths, Setup: declaration.Setup, Settings: declaration.Settings, Runtime: declaration.Runtime, GuestEnvironment: declaration.GuestEnvironment, Dashboard: declaration.Dashboard, UnmanagedIntegrations: declaration.UnmanagedIntegrations, Advisories: declaration.Advisories}
 }
 
 // Clone returns an independent declaration, preserving its inspected package binding.

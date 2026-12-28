@@ -732,7 +732,7 @@ func TestConfigProspectiveDiagnosticsDoNotDiscloseInvalidNeighborValue(t *testin
 }
 
 func TestConfigProspectiveBindsValidatedPackageInputs(t *testing.T) {
-	for _, input := range []string{"comment-only template", "owner service", "runtime handler", "guest handler", "credential stop handler", "resource handler", "integration declaration", "integration provision", "integration lifecycle handler", "integration source"} {
+	for _, input := range []string{"comment-only template", "owner service", "runtime handler", "guest handler", "resource handler", "integration declaration", "integration provision", "integration lifecycle handler", "integration source"} {
 		for _, change := range []string{"bytes", "mode", "same bytes inode"} {
 			t.Run(input+"/"+change, func(t *testing.T) {
 				fixture := newFixture(t)
@@ -756,8 +756,6 @@ func TestConfigProspectiveBindsValidatedPackageInputs(t *testing.T) {
 					declaration = `{"schema_version":1,"runtime":{"activation_id":"sample-runtime","handler":"handler.sh"}}`
 				case "guest handler":
 					declaration = `{"schema_version":1,"guest_environment":{"handler":"handler.sh"}}`
-				case "credential stop handler":
-					declaration = `{"schema_version":1,"consumers":[{"id":"sample","zone":"global","path":"sample/key","format":"file","stop_handler":"handler.sh"}]}`
 				case "resource handler":
 					initial += "ENVIRONMENT_PROFILES=sample\n"
 					writeConfigCommandFile(t, filepath.Join(root, "config/profiles/sample/resources/relay.res"), "COMMAND=relay\nHANDLER=handler.sh\nTITLE='Sample relay'\nACTION='up up public-ingress-change reversible'\nACTION='down down public-ingress-change reversible'\nBRINGUP=up\nSHUTDOWN=down\n")

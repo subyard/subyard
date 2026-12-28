@@ -8,6 +8,10 @@
   from its client for 15 seconds.
 - The journal of the Android emulator service keeps the last lines of a failed SDK or image installation.
 - Bash completion offers the verbs of resource commands such as `yard emu` after a leading yard selector.
+- `yard keys move` is removed; since 0.43.0 no shipped profile could use it. To give an exclusive credential to another
+  yard, [delete it and add it there](keys.md#automatic-synchronization).
+- A deleted credential no longer removes the consumer file of the credential that replaced it, and no longer
+  stops a yard rename.
 - Subyard now keeps the output of an init or provision that failed or was interrupted. `yard logs --runs`
   lists the runs and `yard logs --runs RUN` prints the output of one; a failed command prints the
   command to use. For a remote yard add `-Y NAME`. Runs started from Desktop are kept too.

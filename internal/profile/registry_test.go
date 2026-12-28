@@ -48,7 +48,7 @@ func TestRegistryRejectsUnsafeDeclarations(t *testing.T) {
 		`{"schema_version":1,"consumers":[{"id":"fixture","zone":"*","path":"{zone}/key","format":"file"}]}`,
 		`{"schema_version":1,"consumers":[{"id":"fixture","zone":"*","path":"fixture/{unknown}.env","format":"file"}]}`,
 		`{"schema_version":1,"consumers":[{"id":"fixture","zone":"*","path":"fixture/{zone}-{zone}.env","format":"file"}]}`,
-		`{"schema_version":1,"consumers":[{"id":"fixture","zone":"*","path":"fixture/{zone}.env","format":"file","stop_handler":"../escape"}]}`,
+		`{"schema_version":1,"consumers":[{"id":"fixture","zone":"*","path":"fixture/{zone}.env","format":"file","stop_handler":"stop.sh"}]}`,
 	} {
 		t.Run(data, func(t *testing.T) {
 			if _, err := Decode("fixture", []byte(data)); err == nil {

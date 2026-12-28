@@ -214,8 +214,8 @@ on the Incus client, `os/exec`, SSH or the host filesystem. Production packages 
   values. Secret-bearing add/import/rotate accept payloads only locally on the owner-host through
   protected stdin/FD/file handles; initial RPC neither carries secret payloads nor exposes remote
   ingestion APIs.
-- The local-only ledger is physically separate and never exported. Exclusive handoff and staging
-  start retain fail-closed authority/freshness checks; `remote add` or project sync do not implicitly
+- The local-only ledger is physically separate and never exported. Exclusive
+  credentials retain fail-closed authority/freshness checks; `remote add` or project sync do not implicitly
   establish peer trust.
 
 ### Adapter and safety boundary

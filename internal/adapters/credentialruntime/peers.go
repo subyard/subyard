@@ -222,19 +222,6 @@ func peerRole(peer domain.CredentialPeer) (string, error) {
 	}
 }
 
-func peerAssignment(peer domain.CredentialPeer) (string, error) {
-	contextName := peer.Name
-	if peer.Transport == "ssh" {
-		contextName = firstNonEmpty(peer.OwnerYardName, "default")
-	} else if peer.Transport != "local" {
-		return "", errors.New("passive peer has no assignment route")
-	}
-	if !domain.SafeName(contextName) || !domain.SafeID(peer.ActorID) {
-		return "", errors.New("peer assignment is invalid")
-	}
-	return peer.ActorID + "/" + contextName, nil
-}
-
 func (runtime *Runtime) callTarget(
 	ctx context.Context,
 	target Target,
@@ -313,26 +300,6 @@ func (runtime *Runtime) activeTarget(peer domain.CredentialPeer) (Target, error)
 		return Target{}, fmt.Errorf("peer %q has no reverse transport; sync it from its controller", peer.Name)
 	}
 	return runtime.peerTarget(peer)
-}
-
-func (runtime *Runtime) callPeerContext(
-	ctx context.Context,
-	peer domain.CredentialPeer,
-	contextName string,
-	arguments []string,
-) ([]byte, error) {
-	if !domain.SafeName(contextName) {
-		return nil, errors.New("invalid yard context")
-	}
-	target, err := runtime.peerTarget(peer)
-	if err != nil {
-		return nil, err
-	}
-	target.Name, target.OwnerYardName = contextName, ""
-	if peer.Transport == "ssh" && contextName != "default" {
-		target.OwnerYardName = contextName
-	}
-	return runtime.callTarget(ctx, target, arguments, nil)
 }
 
 func (runtime *Runtime) resolveTarget(ctx context.Context, name string) (Target, error) {
