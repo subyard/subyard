@@ -314,7 +314,7 @@ func inspectRegistration(socket, workspaces string, hook bool) (string, bool, er
 		// A running Core is reconciled under the project lock, which scans again
 		// unless the state is unreadable.
 		if core == nil || coreErr != nil || stateErr != nil {
-			inventory, err := scanCheckouts(workspaces, dir, slices.Sorted(maps.Keys(state)))
+			inventory, err := scanCheckouts(workspaces, slices.Sorted(maps.Keys(state)))
 			inventoryErr = domain.CollectRefusals(err, inventory.refusal())
 		}
 	}
@@ -328,7 +328,8 @@ func ensureStateDir(dir string) error {
 	return safefs.EnsurePrivateDir(dir)
 }
 
-func syncProjects(socket, workspaces string, restore, hook bool) error {
+// syncProjects reconciles the spaces with the known checkouts and those just found.
+func syncProjects(socket, workspaces string, restore, hook bool, found ...string) error {
 	dir, running, err := inspectRegistration(socket, workspaces, hook)
 	if err != nil || !running {
 		return err
@@ -350,20 +351,14 @@ func syncProjects(socket, workspaces string, restore, hook bool) error {
 	if err != nil {
 		return err
 	}
-	return syncLayout(socket, workspaces, dir, state, restore)
+	return syncLayout(socket, workspaces, dir, state, restore, found...)
 }
 
-// discoverCheckouts advances the periodic nested checkout scan, then reconciles
-// spaces as a project hook does.
+// discoverCheckouts searches for nested checkouts, then reconciles spaces as a
+// project hook does. A failed search still reconciles the known checkouts.
 func discoverCheckouts(socket, workspaces string) error {
-	dir, err := stateDir()
-	if err != nil {
-		return err
-	}
-	if err := ensureStateDir(dir); err != nil {
-		return err
-	}
-	return domain.CollectRefusals(advanceDiscovery(workspaces, dir), syncProjects(socket, workspaces, false, true))
+	found, err := nestedCheckouts(workspaces)
+	return domain.CollectRefusals(err, syncProjects(socket, workspaces, false, true, found...))
 }
 
 func openProjectLock(dir string) (*safefs.LockFile, error) {
@@ -418,12 +413,12 @@ type registrationPlan struct {
 // planRegistration scans the checkouts and plans the layout. Owned spaces that the
 // state does not list, such as after a rollback dropped checkout records, are
 // scanned once more as known checkouts so their absence can be proven. Readiness
-// leaves unregistered nested checkouts to the discovery timer, which adds them
-// right after its scan caches them.
-func planRegistration(socket, workspaces, dir string, state map[string]registration, restore, readiness bool) (registrationPlan, error) {
-	known := slices.Sorted(maps.Keys(state))
+// leaves unregistered checkouts to the discovery timer, which adds them.
+func planRegistration(socket, workspaces string, state map[string]registration, restore, readiness bool, found ...string) (registrationPlan, error) {
+	known := slices.AppendSeq(slices.Clone(found), maps.Keys(state))
+	slices.Sort(known)
 	for pass := 0; ; pass++ {
-		inventory, err := scanCheckouts(workspaces, dir, known)
+		inventory, err := scanCheckouts(workspaces, known)
 		if err != nil {
 			return registrationPlan{}, err
 		}
@@ -474,10 +469,10 @@ func registrationReady(socket, workspaces string) error {
 	}
 	state, err := loadRegistrations(dir)
 	if err != nil {
-		inventory, inventoryErr := scanCheckouts(workspaces, dir, nil)
+		inventory, inventoryErr := scanCheckouts(workspaces, nil)
 		return domain.CollectRefusals(err, inventoryErr, inventory.refusal())
 	}
-	plan, err := planRegistration(socket, workspaces, dir, state, false, true)
+	plan, err := planRegistration(socket, workspaces, state, false, true)
 	if err != nil {
 		return err
 	}
@@ -488,13 +483,13 @@ func registrationReady(socket, workspaces string) error {
 	return domain.CollectRefusals(pending, plan.inventory.refusal())
 }
 
-func syncLayout(socket, workspaces, dir string, state map[string]registration, restore bool) error {
+func syncLayout(socket, workspaces, dir string, state map[string]registration, restore bool, found ...string) error {
 	for range 4 {
-		plan, err := planRegistration(socket, workspaces, dir, state, restore, false)
+		plan, err := planRegistration(socket, workspaces, state, restore, false, found...)
 		if err != nil {
 			return err
 		}
-		fresh, err := scanCheckouts(workspaces, dir, plan.known)
+		fresh, err := scanCheckouts(workspaces, plan.known)
 		if err != nil {
 			return err
 		}

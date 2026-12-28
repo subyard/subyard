@@ -482,12 +482,12 @@ stage "checking that Orca's Claude launches kept one Claude"
 guest_root test ! -e /srv/agents/orca/config/orca/agent-runtimes/claude \
   || die 'Orca downloaded its own Claude runtime'
 # Provisioning above reinstalled the developer's Claude in the developer's home, so Orca's copy
-# goes once no Claude runs from it or with Orca's data home; discovery runs every 15 s.
+# goes once no Claude runs from it or with Orca's data home; discovery runs every minute.
 case "$(guest_root readlink -e /home/dev/.local/bin/claude)" in
   /home/dev/.local/share/claude/versions/*) ;;
   *) die "the developer's Claude is not in the developer's home" ;;
 esac
-deadline=$((SECONDS + 60))
+deadline=$((SECONDS + 150))
 while guest_root test -e "$orca_xdg/claude"; do
   ((SECONDS < deadline)) || die "Orca's earlier Claude copy was not removed"
   sleep 2

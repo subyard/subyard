@@ -54,7 +54,7 @@ func TestScanCheckoutsRefusalsAndProvenAbsence(t *testing.T) {
 		project, w("bare/src"), w("gone"), w("kept/src/old"))
 	input := fakeDiscovery(t, report)
 	known := []string{"bare", "file", "gone", "gone/wt-y", "kept/src/old", "kept/wt-x", "lost"}
-	result, err := scanCheckouts(workspaces, "/state", known)
+	result, err := scanCheckouts(workspaces, known)
 	want := `invalid project metadata for "lost"; project "bare" has no canonical checkout directory; workspace "file" is no longer a directory`
 	if err != nil || result.refusal() == nil || result.refusal().Error() != want {
 		t.Fatalf("refusals: %v, %v", err, result.refusal())
@@ -79,7 +79,7 @@ func TestScanCheckoutsRefusalsAndProvenAbsence(t *testing.T) {
 	// Scan errors keep present checkouts but prove no absence and forget no record.
 	fakeDiscovery(t, fmt.Sprintf(`{"projects":[{"projectId":"kept","name":"Kept","root":%q,"roots":[{"path":%q,"kind":"folder"},{"path":%q,"kind":"unknown"},{"path":%q,"kind":"git"}]}],"errors":["b failed","a failed"],"absent":[%q]}`,
 		w("kept/src"), w("kept/src"), w("kept/wt-stale"), w("kept/wt-x"), w("gone")))
-	result, err = scanCheckouts(workspaces, "/state", known)
+	result, err = scanCheckouts(workspaces, known)
 	if err != nil || result.refusal() == nil || result.refusal().Error() != "checkout discovery: a failed; checkout discovery: b failed" {
 		t.Fatalf("scan errors: %v, %v", err, result.refusal())
 	}
@@ -92,7 +92,7 @@ func TestScanCheckoutsRefusalsAndProvenAbsence(t *testing.T) {
 	}
 	for _, invalid := range []string{`not json`, `{}`} {
 		fakeDiscovery(t, invalid)
-		if _, err := scanCheckouts(workspaces, "/state", nil); err == nil || !strings.Contains(err.Error(), "invalid") {
+		if _, err := scanCheckouts(workspaces, nil); err == nil || !strings.Contains(err.Error(), "invalid") {
 			t.Fatalf("invalid report %s: %v", invalid, err)
 		}
 	}
@@ -101,7 +101,7 @@ func TestScanCheckoutsRefusalsAndProvenAbsence(t *testing.T) {
 		invalidRoot(w("kept/src/a"), "folder"), invalidRoot(w("kept/src/a"), "unknown"), invalidRoot(w("other/src/a"), "git"),
 	} {
 		fakeDiscovery(t, invalid)
-		result, err := scanCheckouts(workspaces, "/state", nil)
+		result, err := scanCheckouts(workspaces, nil)
 		if err != nil || result.refusal() == nil || !strings.Contains(result.refusal().Error(), "invalid root") || !result.Kept["kept"] {
 			t.Fatalf("invalid root %s: %v, %+v", invalid, err, result)
 		}
@@ -111,7 +111,7 @@ func TestScanCheckoutsRefusalsAndProvenAbsence(t *testing.T) {
 // A cut report must not be read as a complete one, even if the rest of it was padding.
 func TestDiscoveryRefusesAReportOverTheLimit(t *testing.T) {
 	fakeDiscovery(t, `{"errors":[]}`+strings.Repeat("\n", discoveryReportLimit))
-	if err := advanceDiscovery("/workspaces", "/state"); err == nil || err.Error() != "checkout discovery failed: output limit exceeded" {
+	if _, err := nestedCheckouts("/workspaces"); err == nil || err.Error() != "checkout discovery failed: output limit exceeded" {
 		t.Fatalf("oversized report: %v", err)
 	}
 }
@@ -349,6 +349,48 @@ func TestNestedCheckoutsAndWorktreesFollowTheirFolders(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// An unreadable directory proves nothing: its known checkouts keep their spaces.
+	closed := filepath.Join(src, "closed")
+	if err := os.MkdirAll(filepath.Join(closed, "inner"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, filepath.Join(closed, "inner"), "init", "-q")
+	if err := discoverCheckouts(socket, workspaces); err != nil {
+		t.Fatal(err)
+	}
+	want["example/src/closed/inner"] = "Example/closed/inner []"
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(closed, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(closed, 0o755) })
+		if err := discoverCheckouts(socket, workspaces); err == nil || !strings.Contains(err.Error(), "could not be verified: "+closed) {
+			t.Fatalf("unreadable directory: %v", err)
+		}
+		if got := herdr.spaces(t); fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("after an unreadable directory: %v", got)
+		}
+		if err := os.Chmod(closed, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.RemoveAll(closed); err != nil {
+		t.Fatal(err)
+	}
+	// A broken new .git below src does not stop the removal.
+	broken := filepath.Join(src, "broken")
+	if err := os.MkdirAll(broken, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(broken, ".git"), []byte("gitdir: /nonexistent\n"), 0o644)
+	if err := discoverCheckouts(socket, workspaces); err != nil {
+		t.Fatal(err)
+	}
+	delete(want, "example/src/closed/inner")
+	if got := herdr.spaces(t); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("after its removal: %v", got)
+	}
+
 	// An unverifiable sibling leaves the other checkouts reconciled and retires nothing.
 	stale := filepath.Join(project, "wt-stale")
 	if err := os.MkdirAll(stale, 0o755); err != nil {
@@ -378,23 +420,6 @@ func TestNestedCheckoutsAndWorktreesFollowTheirFolders(t *testing.T) {
 	delete(want, "example/src/linked")
 	if got := herdr.spaces(t); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("after the stale sibling went: %v", got)
-	}
-
-	// An unsafe discovery state refuses and changes nothing.
-	if err := os.RemoveAll(filepath.Join(dir, "discovery")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(workspaces, filepath.Join(dir, "discovery")); err != nil {
-		t.Fatal(err)
-	}
-	if err := syncProjects(socket, workspaces, false, true); err == nil || !strings.Contains(err.Error(), "Discovery state") {
-		t.Fatalf("unsafe state: %v", err)
-	}
-	if got := herdr.spaces(t); fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("after refusal: %v", got)
-	}
-	if err := os.Remove(filepath.Join(dir, "discovery")); err != nil {
-		t.Fatal(err)
 	}
 
 	// A rollback that dropped checkout records still retires a removed checkout in one sync.
@@ -460,8 +485,7 @@ func TestNestedCheckoutsAndWorktreesFollowTheirFolders(t *testing.T) {
 	}
 }
 
-// Readiness right after up must not race the timer, which adds nested checkouts
-// once its scan caches them.
+// Readiness right after up must not race the timer, which adds new checkouts.
 func TestReadinessLeavesNewNestedCheckoutsToTheTimer(t *testing.T) {
 	t.Setenv("HOME", testkit.TempDir(t))
 	workspaces := testkit.TempDir(t)

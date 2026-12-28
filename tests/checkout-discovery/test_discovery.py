@@ -1,14 +1,13 @@
 from pathlib import Path
 import json
-from contextlib import contextmanager
-from itertools import chain
-from types import SimpleNamespace
+import os
+import shutil
 import tempfile
 import time
 import unittest
 from unittest import mock
 
-from support import git, init_git, project
+from support import git, init_git, project, search
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -42,15 +41,75 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(actual.projects, self.discover(self.workspaces).projects)
 
     def test_folder_root_and_nested_checkout_names_include_ignored_hidden_deep_directories(self):
-        init_git(self.root / "private")
-        init_git(self.root / "private/vendor/fixtures/deep")
-        init_git(self.root / ".hidden")
-        (self.root / ".gitignore").write_text("private/\n.hidden/\n")
-        scan = self.discover(self.workspaces)
-        self.assertEqual([], scan.errors)
-        self.assertEqual([("Sample", "folder"), (".hidden", "git"),
-                          ("private", "git"), ("private/vendor/fixtures/deep", "git")],
+        for name in ("private", "private/fixtures/deep", ".hidden", ".build/lane/checkout"):
+            init_git(self.root / name)
+        (self.root / ".gitignore").write_text("private/\n.hidden/\n.build/\n")
+        scan = search(self.workspaces)
+        self.assertEqual([], scan.errors + scan.warnings)
+        self.assertEqual([("Sample", "folder"), (".build/lane/checkout", "git"), (".hidden", "git"),
+                          ("private", "git"), ("private/fixtures/deep", "git")],
                          [(r.name, r.kind) for r in scan.projects[0].roots])
+
+    def test_dependency_directories_are_not_searched_but_known_checkouts_there_stay(self):
+        from discovery import include_known
+        inside = self.root / "app/node_modules/package"
+        init_git(inside)
+        scan = search(self.workspaces)
+        self.assertEqual(["Sample"], [r.name for r in scan.projects[0].roots])
+        include_known(scan, [str(inside)], time.monotonic() + 20)
+        self.assertEqual([str(self.root), str(inside)], [r.path for r in scan.projects[0].roots])
+
+    def test_cut_off_search_only_warns_and_later_runs_reach_every_project(self):
+        import discovery
+        init_git(self.root / "nested")
+        init_git(project(self.workspaces, "other-id", "Other") / "nested")
+        scan = self.discover(self.workspaces)
+        reached = set()
+        for _ in range(60):
+            # Time for one project: its src, the nested directory and the Git probe there.
+            clock = iter([0, 0, 0])
+            with mock.patch.object(discovery.time, "monotonic", side_effect=lambda: next(clock, 100)):
+                found, warnings = discovery.nested_repositories(scan, 50)
+            self.assertEqual((1, 1), (len(found), len(warnings)))
+            self.assertIn("time limit", warnings[0])
+            reached.update(found)
+        self.assertEqual(2, len(reached))
+        self.assertEqual([], scan.errors)
+
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses directory permissions")
+    def test_unreadable_directory_warns_and_is_not_absence_but_a_deleted_one_is(self):
+        from discovery import absence, include_known
+        closed, nested = self.root / "closed", self.root / "closed/nested"
+        init_git(nested)
+        init_git(self.root / "healthy")
+        closed.chmod(0)
+        self.addCleanup(lambda: closed.exists() and closed.chmod(0o755))
+        scan = search(self.workspaces)
+        self.assertEqual([], scan.errors)
+        self.assertEqual(["Directories that cannot be searched for repositories: 1, such as " + str(closed)], scan.warnings)
+        self.assertEqual(["Sample", "healthy"], [r.name for r in scan.projects[0].roots])
+        self.assertIsNone(absence(scan, str(nested)))
+        include_known(scan, [str(nested)], time.monotonic() + 20)
+        self.assertEqual(["Known Git root could not be verified: " + str(nested)], scan.errors)
+        closed.chmod(0o755)
+        shutil.rmtree(closed)
+        self.assertTrue(absence(scan, str(nested)))
+
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses directory permissions")
+    def test_many_unusable_directories_give_one_warning_of_each_kind(self):
+        for index in range(20):
+            broken = self.root / f"broken-{index:02}"
+            broken.mkdir()
+            (broken / ".git").write_text("gitdir: /nonexistent\n")
+            closed = self.root / f"closed-{index:02}"
+            closed.mkdir(mode=0)
+            self.addCleanup(closed.chmod, 0o755)
+        init_git(self.root / "healthy")
+        scan = search(self.workspaces)
+        self.assertEqual(([], ["Sample", "healthy"]), (scan.errors, [r.name for r in scan.projects[0].roots]))
+        first = lambda kind: ", ".join(str(self.root / f"{kind}-0{index}") for index in range(3))
+        self.assertEqual(["Directories that cannot be searched for repositories: 20, such as " + first("closed"),
+                          "Repositories that Git could not verify: 20, such as " + first("broken")], scan.warnings)
 
     def test_git_root_does_not_stop_scan_and_symlink_targets_are_not_discovered(self):
         init_git(self.root)
@@ -60,32 +119,10 @@ class DiscoveryTests(unittest.TestCase):
         (self.root / "alias").symlink_to(self.root / "nested", target_is_directory=True)
         (self.root / "outside").symlink_to(Path(self.tmp.name) / "outside", target_is_directory=True)
         init_git(self.root / ".git/hidden-repo")
-        scan = self.discover(self.workspaces)
+        scan = search(self.workspaces)
         self.assertEqual([], scan.errors)
         self.assertEqual([("Sample", "git"), ("nested", "git")],
                          [(r.name, r.kind) for r in scan.projects[0].roots])
-
-    def test_large_build_directory_keeps_nested_checkouts_discoverable(self):
-        import discovery
-        build = self.root / ".build"
-        init_git(build / "checkout")
-        (self.root / ".gitignore").write_text(".build/\n")
-        original = discovery.os.scandir
-
-        @contextmanager
-        def crowded(fd):
-            with original(fd) as iterator:
-                if Path("/proc/self/fd/" + str(fd)).resolve() == build:
-                    artifacts = (SimpleNamespace(name=f"artifact-{index}", is_dir=lambda **_: False)
-                                 for index in range(100001))
-                    yield chain(iterator, artifacts)
-                else:
-                    yield iterator
-
-        with mock.patch.object(discovery.os, "scandir", side_effect=crowded):
-            scan = self.discover(self.workspaces)
-        self.assertEqual([], scan.errors)
-        self.assertEqual(["Sample", ".build/checkout"], [r.name for r in scan.projects[0].roots])
 
     def test_git_files_for_submodule_and_two_worktrees_are_distinct(self):
         init_git(self.root, commit=True)
@@ -95,24 +132,11 @@ class DiscoveryTests(unittest.TestCase):
             str(upstream), "module")
         git(upstream, "worktree", "add", "-q", "--detach", str(self.root / "checkout-one"))
         git(upstream, "worktree", "add", "-q", "--detach", str(self.root / "checkout-two"))
-        scan = self.discover(self.workspaces)
+        scan = search(self.workspaces)
         self.assertEqual([], scan.errors)
         self.assertEqual(["Sample", "checkout-one", "checkout-two", "module"],
                          [r.name for r in scan.projects[0].roots])
         self.assertNotIn(str(upstream), [r.path for r in scan.projects[0].roots])
-
-    def test_nested_build_repositories_are_discovered_with_default_budget(self):
-        upstream = Path(self.tmp.name) / "upstream"
-        init_git(upstream)
-        for index in range(3):
-            checkout = self.root / ".build" / f"checkout-{index:04d}"
-            checkout.mkdir(parents=True)
-            # Keep native Git probes without duplicating Git directories.
-            (checkout / ".git").write_text(f"gitdir: {upstream / '.git'}\n")
-        scan = self.discover(self.workspaces)
-        self.assertEqual([], scan.errors)
-        self.assertEqual(4, len(scan.projects[0].roots))
-        self.assertEqual(3, sum(root.kind == "git" for root in scan.projects[0].roots))
 
     def test_broken_git_is_error_and_not_folder_transition(self):
         (self.root / ".git").write_text("gitdir: /nonexistent/checkout-fixture\n")
@@ -123,7 +147,7 @@ class DiscoveryTests(unittest.TestCase):
     def test_checkout_path_preserves_whitespace_and_unicode(self):
         name = "packages/checkout café\n"
         init_git(self.root / name)
-        scan = self.discover(self.workspaces)
+        scan = search(self.workspaces)
         self.assertEqual([], scan.errors)
         self.assertEqual([("Sample", "folder"), (name, "git")],
                          [(root.name, root.kind) for root in scan.projects[0].roots])
@@ -170,20 +194,7 @@ class DiscoveryTests(unittest.TestCase):
         with mock.patch.object(discovery, "_open_dir", side_effect=replace):
             self.assertFalse(discovery.verify_missing(scan, str(self.root / "gone")))
 
-    def test_scan_error_and_budget_exhaustion_keep_known_root_but_fail_closed(self):
-        (self.root / "blocked").mkdir()
-        import discovery
-        original = discovery.os.scandir
-
-        def denied(path):
-            if isinstance(path, int) and Path("/proc/self/fd/" + str(path)).resolve().name == "blocked":
-                raise PermissionError("fixture")
-            return original(path)
-
-        with mock.patch.object(discovery.os, "scandir", side_effect=denied):
-            scan = self.discover(self.workspaces)
-        self.assertTrue(scan.errors)
-        self.assertEqual("Sample", scan.projects[0].roots[0].name)
+    def test_exhausted_budget_fails_closed(self):
         limited = self.discover(self.workspaces, max_entries=1)
         self.assertEqual(["Workspace discovery entry limit reached; expected repository set is incomplete"], limited.errors)
         expired = self.discover(self.workspaces, deadline=time.monotonic() - 1)

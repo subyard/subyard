@@ -744,7 +744,7 @@ if [ "${SUBYARD_E2E_ORCA_CLEANUP_ONLY:-}" = 1 ]; then
   exit 0
 fi
 
-stage 'discovering ignored, hidden, vendor, fixture, deep, submodule, and linked worktrees'
+stage 'discovering ignored, hidden, fixture, deep, submodule, and linked worktrees'
 guest_dev bash -se -- "$clone_root" "$guest_seed" <<'YARD'
 set -euo pipefail
 root=$1
@@ -794,14 +794,13 @@ ln -s . "$root/cycle"
 mkdir -p "$root/plain/deep/directory"
 printf 'root-dirty\n' > "$root/fixture.txt"
 YARD
-# Project events register mandatory roots; nested roots arrive in periodic portions.
+# Project events register mandatory roots; the periodic search finds nested ones.
 yard sync "$folder_source" --name folder-discovery-event --yes >/dev/null
 
 expected_paths=(
   "$clone_root"
   "$clone_root/.hidden/repo"
   "$clone_root/ignored/repo"
-  "$clone_root/vendor/repo"
   "$clone_root/fixtures/repo"
   "$clone_root/deep/one/two/repo"
   "$clone_root/modules/submodule"
@@ -816,6 +815,7 @@ for path in "${expected_paths[@]}"; do
   await_repo "$path"
   assert_repo "$path" git "$clone_group" "$name"
 done
+assert_absent_repo "$clone_root/vendor/repo" # a skipped directory
 assert_absent_repo "$clone_root/link-outside"
 assert_absent_repo "$clone_root/link-inside/repo"
 assert_absent_repo "$clone_root/cycle"
@@ -828,7 +828,6 @@ assert_no_managed_duplicates
 assert_git_checkout "$clone_root" root
 assert_git_checkout "$clone_root/.hidden/repo" hidden
 assert_git_checkout "$clone_root/ignored/repo" ignored
-assert_git_checkout "$clone_root/vendor/repo" vendor
 assert_git_checkout "$clone_root/fixtures/repo" fixtures
 assert_git_checkout "$clone_root/deep/one/two/repo" deep
 assert_git_checkout "$clone_root/modules/submodule" submodule
@@ -853,9 +852,8 @@ resume_discovery
 assert_repo "$clone_root/new/nested" git "$clone_group" new/nested
 assert_git_checkout "$clone_root/new/nested" new-nested
 
-stage 'keeping known-root readiness during an incomplete or inaccessible background scan'
+stage 'keeping known-root readiness while a nested directory cannot be searched'
 guest_dev git init -q "$clone_root/partial-good"
-guest_root install -d -m 0444 "$clone_root/partial-aaa-unsearchable"
 guest_root install -d -m 000 "$clone_root/partial-unreadable"
 yard sync "$folder_source" --name folder-partial-event --yes >/dev/null
 await_repo "$clone_root/partial-good"
@@ -864,14 +862,17 @@ pause_discovery
 yard orca sync --yes >/dev/null
 resume_discovery
 yard orca status >"$STATE/partial-status.out" 2>&1
-grep -Fq "$clone_root/partial-aaa-unsearchable" "$STATE/partial-status.out" \
-  || die 'status did not diagnose the unsearchable discovery path'
-grep -Fq "$clone_root/partial-unreadable" "$STATE/partial-status.out" \
-  || die 'status did not diagnose the unreadable discovery path'
 grep -Fq 'project groups and kinds verified' "$STATE/partial-status.out" \
-  || die 'unfinished discovery blocked known-root readiness'
+  || die 'an unreadable directory blocked known-root readiness'
+for _ in $(seq 1 60); do
+  guest_root journalctl -u subyard-orca-discovery.service --no-pager >"$STATE/partial-journal.out"
+  if grep -q "searched for repositories: .*$clone_root/partial-unreadable" "$STATE/partial-journal.out"; then break; fi
+  sleep 2
+done
+grep -q "searched for repositories: .*$clone_root/partial-unreadable" "$STATE/partial-journal.out" \
+  || die 'the discovery journal does not name the unreadable directory'
 pause_discovery
-guest_root chmod 0755 "$clone_root/partial-aaa-unsearchable" "$clone_root/partial-unreadable"
+guest_root chmod 0755 "$clone_root/partial-unreadable"
 yard orca sync --yes >/dev/null
 
 stage 'preserving manual presentation while repairing owned membership only'
@@ -1168,7 +1169,7 @@ import hashlib, json, sys
 from pathlib import Path
 root = Path(sys.argv[1]) / 'config/profiles/orca/resources/orca/registration'
 library = Path(sys.argv[1]) / 'scripts/lib/checkout-discovery'
-sources = [*root.glob('*.py'), library / 'discovery.py', library / 'inventory.py']
+sources = [*root.glob('*.py'), library / 'discovery.py']
 print(json.dumps({path.name: hashlib.sha256(path.read_bytes()).hexdigest()
                   for path in sources}, sort_keys=True))
 PY

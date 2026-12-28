@@ -328,7 +328,7 @@ case "${1:-}" in
         if [[ "${command[0]}" = /tmp/subyard-orca.* ]]; then
           for index in 0 1 2 3 4; do mapped+=("$guest${command[$index]}"); done
           mapped+=("${command[5]}" "$guest${command[6]}" "$guest${command[7]}")
-          mapped+=("$guest${command[8]}" "$guest${command[9]}" "$guest${command[10]}")
+          mapped+=("$guest${command[8]}" "$guest${command[9]}" "$guest${command[10]}" "$guest${command[11]}")
         else
           mapped+=("${command[0]}")
           for index in 1 2 3 4 5 6 7 8 9 10 11; do mapped+=("$guest${command[$index]}"); done
@@ -954,6 +954,12 @@ rm -f "$TMP/fail-linger"
 touch "$TMP/missing-dbus"
 run_orca up --yes >/dev/null
 [ -e "$TMP/linger" ] && [ ! -e "$TMP/missing-dbus" ] || fail 'up did not repair linger and the user bus dependency'
+# Reinstalling the registration removes the search database of earlier releases, nothing else.
+for name in sqlite3 sqlite3-wal sqlite3-shm lock; do
+  : >"$ORCA_TEST_GUEST/srv/agents/orca/subyard-discovery.$name"
+done
+: >"$ORCA_TEST_GUEST/srv/agents/orca/subyard-registration.lock"
+printf 'legacy-contract\n' >"$ORCA_TEST_GUEST/usr/local/libexec/subyard/orca-registration.sha256"
 # An existing service without manager ordering must be replaced and restarted.
 restart_count="$(count_log 'systemctl restart subyard-orca.service')"
 sed -i 's/ user@1234.service//' "$ORCA_TEST_GUEST/etc/systemd/system/subyard-orca.service"
@@ -963,6 +969,10 @@ run_orca up --yes >/dev/null
   || fail 'up did not restart the existing service after ordering repair'
 cmp -s "$ORCA_TEST_CAPTURE/subyard-orca.service" "$ORCA_TEST_GUEST/etc/systemd/system/subyard-orca.service" \
   || fail 'up did not replace the stale installed service unit'
+if compgen -G "$ORCA_TEST_GUEST/srv/agents/orca/subyard-discovery.*" >/dev/null; then
+  fail 'up kept the search database of an earlier release'
+fi
+[ -e "$ORCA_TEST_GUEST/srv/agents/orca/subyard-registration.lock" ] || fail 'up removed the registration lock'
 python3 - "$ORCA_TEST_CAPTURE/subyard-orca.service" <<'PY'
 from pathlib import Path
 import sys
@@ -1059,7 +1069,7 @@ cmp -s "$ORCA_TEST_CAPTURE/subyard-orca.service" \
   "$ORCA_TEST_GUEST/etc/systemd/system/subyard-orca.service" \
   || fail 'service candidate was not installed at the canonical guest path'
 for source in "$ROOT"/config/profiles/orca/resources/orca/registration/*.py \
-  "$ROOT"/scripts/lib/checkout-discovery/discovery.py "$ROOT"/scripts/lib/checkout-discovery/inventory.py; do
+  "$ROOT"/scripts/lib/checkout-discovery/discovery.py; do
   cmp -s "$source" "$ORCA_TEST_GUEST/usr/local/libexec/subyard/orca-registration/${source##*/}" \
     || fail 'registration component was not installed intact'
 done
@@ -1130,8 +1140,23 @@ mkdir -p "$hook_dir/registration" "$hook_dir/bin"
 printf '#!/bin/sh\nexit 0\n' >"$hook_dir/bin/systemctl"
 chmod 0755 "$hook_dir/bin/systemctl"
 cat >"$hook_dir/registration/main.py" <<'PY'
-import os, sys
+import fcntl, os, sys
+if sys.argv[1] == "search":
+    # An installation can take its exclusive lock while the search runs.
+    with open(os.environ["ORCA_TEST_HOOK_DIR"] + "/lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if os.environ.get("ORCA_TEST_HOOK_REPLACE"):
+        open(os.environ["ORCA_TEST_HOOK_DIR"] + "/digest", "w").write("newer")
+    if os.environ.get("ORCA_TEST_HOOK_SEARCH_FAIL"):
+        raise SystemExit(3)
+    print("found-by-search")
+    raise SystemExit()
 assert sys.argv[sys.argv.index("--deadline") + 1]
+found = sys.stdin.read().strip()
+if os.environ.get("ORCA_TEST_HOOK_SEARCH_FAIL"):
+    assert "Search for nested repositories failed" in found, found
+else:
+    assert found == ("found-by-search" if sys.argv[1] == "discover" else ""), found
 open(os.environ["ORCA_TEST_HOOK_SETTINGS"], "a").write("registration\n")
 print(os.environ["ORCA_TEST_HOOK_REPORT"])
 raise SystemExit(int(os.environ["ORCA_TEST_HOOK_EXIT"]))
@@ -1160,19 +1185,18 @@ chmod 0755 "$hook_dir/sync" "$hook_dir/discover"
   layout="$hook_dir/layout/config/profiles/orca/resources/orca"
   mkdir -p "$layout/registration" "$hook_dir/layout/scripts/lib/checkout-discovery"
   cp "$ROOT"/config/profiles/orca/resources/orca/registration/*.py "$layout/registration/"
-  cp "$ROOT/scripts/lib/checkout-discovery/discovery.py" "$hook_dir/layout/scripts/lib/checkout-discovery/"
   RESOURCE_DIR="$layout" ORCA_CONTRACT_VERSION=7
   # shellcheck source=config/profiles/orca/resources/orca/registration-contract.sh
   . "$ROOT/config/profiles/orca/resources/orca/registration-contract.sh"
-  if registration_contract_version >/dev/null; then fail 'contract digest accepted a missing inventory.py'; fi
-  cp "$ROOT/scripts/lib/checkout-discovery/inventory.py" "$hook_dir/layout/scripts/lib/checkout-discovery/"
+  if registration_contract_version >/dev/null; then fail 'contract digest accepted a missing discovery.py'; fi
+  cp "$ROOT/scripts/lib/checkout-discovery/discovery.py" "$hook_dir/layout/scripts/lib/checkout-discovery/"
   [ "$(registration_contract_version)" = "$(cat "$hook_dir/digest")" ] || fail 'copied layout changed the contract digest'
 )
 run_hook() {
   local mode="$1" report="$2" exit_code="$3"
   rm -f "$hook_dir/settings-ran"
   PATH="$hook_dir/bin:$PATH" ORCA_TEST_HOOK_REPORT="$report" ORCA_TEST_HOOK_EXIT="$exit_code" \
-    ORCA_TEST_HOOK_SETTINGS="$hook_dir/settings-ran" "$hook_dir/$mode" \
+    ORCA_TEST_HOOK_SETTINGS="$hook_dir/settings-ran" ORCA_TEST_HOOK_DIR="$hook_dir" "$hook_dir/$mode" \
     >"$hook_dir/out" 2>"$hook_dir/err" </dev/null
 }
 protected='{"ready":false,"settled":true,"registered":1,"total":1,"errors":[],"warnings":[],"cleanup":[{"path":"/srv/workspaces/removed/src","reason":"repository belongs to another execution host","nextAction":"Inspect the exact repository in Orca; Subyard retains it","removedProject":true,"retention":"protected"}]}'
@@ -1183,6 +1207,13 @@ grep -Fq 'Orca cleanup pending: /srv/workspaces/removed/src: repository belongs 
   "$hook_dir/err" || fail 'settled hook omitted the pending cleanup line'
 run_hook discover "$protected" 1 || fail 'discovery failed for settled protected cleanup'
 [ "$(cat "$hook_dir/settings-ran")" = registration ] || fail 'discovery ran settings'
+if ORCA_TEST_HOOK_SEARCH_FAIL=1 run_hook discover "$protected" 1; then fail 'discovery hid a failed search'; fi
+[ "$(cat "$hook_dir/settings-ran")" = registration ] || fail 'a failed search kept known repositories from being reconciled'
+cp "$hook_dir/digest" "$hook_dir/digest.saved"
+ORCA_TEST_HOOK_REPLACE=1 run_hook discover "$protected" 1 || fail 'discovery failed because its helper was replaced during the search'
+[ ! -e "$hook_dir/settings-ran" ] || fail 'replaced discovery helper still ran the registration'
+if run_hook sync "$protected" 1; then fail 'sync accepted a stale helper'; fi
+mv "$hook_dir/digest.saved" "$hook_dir/digest"
 if ORCA_TEST_HOOK_LAUNCH_FAIL=1 run_hook sync "$protected" 1; then
   fail 'hook succeeded although required launch defaults failed'
 fi

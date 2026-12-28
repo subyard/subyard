@@ -777,11 +777,18 @@ names/colors/order. Subyard owns membership through stable IDs and moves only re
 out of mixed manual groups. Folder/Git type changes in place preserve ID/path/group/session and
 never initialize/delete Git.
 
-Known-root maintenance is separate from bounded periodic discovery. Support at least 1,000 roots
-without billion-file caches blocking status/hooks/activation. One profile timer persists batched
-FIFO/directory-cookie traversal; finished trees rescan while other caches continue.
-Ignored/hidden/dependency/fixture directories remain discoverable; ordinary files are not
-read/watched individually, directory symlinks and Git internals are not traversed.
+Known-root maintenance is separate from periodic discovery. Support at least 1,000 roots without
+large caches blocking status/hooks/activation, which never search. One profile timer walks each
+project's src once a minute and keeps no search state: Orca's catalog and the registration record
+hold the known roots. The earlier resumable SQLite queue cost several CPU-hours a day, rarely
+finished a pass and delayed deep clones by minutes. One walk has 45 seconds and random order, so a cut-off
+reaches other directories next time; one directory is always listed whole. The timer counts from
+the end of a run, so runs never overlap. Ignored/hidden/`.build`/fixture directories remain
+discoverable; the dependency and cache names git-fetch skips are not searched, except `.build`.
+Ordinary files are not read/watched individually, directory symlinks and Git internals are not
+traversed. A cut-off, an unreadable directory or a new repository Git could not verify only warns, in
+one line per kind; known roots stay strictly verified. Orca searches before it takes the
+registration lock, so an installation does not wait for the search.
 Submodule/worktree Git files work. Lifecycle/explicit commands immediately add canonical root
 and reconcile known roots without full scan. No automatic sessions/diff aggregator.
 
@@ -827,8 +834,9 @@ native CPU/RPC/worktree costs remain upstream limitation; admission is no claim 
 ## Herdr project spaces
 
 Checkout discovery is one shared library, `scripts/lib/checkout-discovery`, with synthetic core
-contract tests; Orca and Herdr each install a copy and keep their own timer and state. There is no
-shared inventory service. Herdr gives each checkout Orca finds below `src` a space, and also each
+contract tests; Orca and Herdr each install a copy and keep their own timer and records. There is no
+shared inventory service. Installation removes the search database of releases up to 0.43; such a
+release creates it again after a rollback and searches from the start. Herdr gives each checkout Orca finds below `src` a space, and also each
 Git root directly in the project directory beside `src`; repositories inside such a sibling get
 none. The `src` space keeps its project ID; other IDs derive from the project ID and the path
 relative to the project directory. Checkout records live in a `checkouts` map of the project's
