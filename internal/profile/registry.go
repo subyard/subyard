@@ -15,12 +15,11 @@ type Native struct {
 	Path    string `json:"path"`
 }
 type Consumer struct {
-	ID          string `json:"id"`
-	Zone        string `json:"zone"`
-	Path        string `json:"path"`
-	Format      string `json:"format"`
-	LegacyPath  string `json:"legacy_path,omitempty"`
-	StopHandler string `json:"stop_handler,omitempty"`
+	ID         string `json:"id"`
+	Zone       string `json:"zone"`
+	Path       string `json:"path"`
+	Format     string `json:"format"`
+	LegacyPath string `json:"legacy_path,omitempty"`
 }
 type ManagedPath struct {
 	Root string `json:"root"`
@@ -44,29 +43,28 @@ type Setup struct {
 	SyncFields       bool     `json:"sync_fields,omitempty"`
 }
 type Definition struct {
-	SchemaVersion              int                            `json:"schema_version"`
-	Name                       string                         `json:"-"`
-	Root                       string                         `json:"-"`
-	DefaultYards               []string                       `json:"default_yards,omitempty"`
-	Disabled                   bool                           `json:"disabled,omitempty"`
-	DisabledWhen               map[string]string              `json:"disabled_when,omitempty"`
-	SelectedProvisionOnly      bool                           `json:"selected_provision_only,omitempty"`
-	OwnerService               string                         `json:"owner_service,omitempty"`
-	OwnerServiceRoot           bool                           `json:"owner_service_root,omitempty"`
-	InitRefresh                bool                           `json:"init_refresh,omitempty"`
-	StartupReadiness           string                         `json:"startup_readiness,omitempty"`
-	InfrastructureService      *InfrastructureService         `json:"infrastructure_service,omitempty"`
-	InstancePublication        *RevisionedSettingsPublication `json:"instance_publication,omitempty"`
-	LifecycleOnly              bool                           `json:"lifecycle_only,omitempty"`
-	FullCleanup                string                         `json:"full_cleanup,omitempty"`
-	FullCleanupEnvironment     []string                       `json:"full_cleanup_environment,omitempty"`
-	Native                     []Native                       `json:"native,omitempty"`
-	Consumers                  []Consumer                     `json:"consumers,omitempty"`
-	CredentialImportExclusions [][]string                     `json:"credential_import_exclusions,omitempty"`
-	ManagedPaths               []ManagedPath                  `json:"managed_paths,omitempty"`
-	Setup                      *Setup                         `json:"setup,omitempty"`
-	Dashboard                  *IntegrationDashboard          `json:"dashboard,omitempty"`
-	UnmanagedIntegrations      []UnmanagedIntegration         `json:"unmanaged_integrations,omitempty"`
+	SchemaVersion          int                            `json:"schema_version"`
+	Name                   string                         `json:"-"`
+	Root                   string                         `json:"-"`
+	DefaultYards           []string                       `json:"default_yards,omitempty"`
+	Disabled               bool                           `json:"disabled,omitempty"`
+	DisabledWhen           map[string]string              `json:"disabled_when,omitempty"`
+	SelectedProvisionOnly  bool                           `json:"selected_provision_only,omitempty"`
+	OwnerService           string                         `json:"owner_service,omitempty"`
+	OwnerServiceRoot       bool                           `json:"owner_service_root,omitempty"`
+	InitRefresh            bool                           `json:"init_refresh,omitempty"`
+	StartupReadiness       string                         `json:"startup_readiness,omitempty"`
+	InfrastructureService  *InfrastructureService         `json:"infrastructure_service,omitempty"`
+	InstancePublication    *RevisionedSettingsPublication `json:"instance_publication,omitempty"`
+	LifecycleOnly          bool                           `json:"lifecycle_only,omitempty"`
+	FullCleanup            string                         `json:"full_cleanup,omitempty"`
+	FullCleanupEnvironment []string                       `json:"full_cleanup_environment,omitempty"`
+	Native                 []Native                       `json:"native,omitempty"`
+	Consumers              []Consumer                     `json:"consumers,omitempty"`
+	ManagedPaths           []ManagedPath                  `json:"managed_paths,omitempty"`
+	Setup                  *Setup                         `json:"setup,omitempty"`
+	Dashboard              *IntegrationDashboard          `json:"dashboard,omitempty"`
+	UnmanagedIntegrations  []UnmanagedIntegration         `json:"unmanaged_integrations,omitempty"`
 	// Advisories map each advisory code the owner service may report to its remediation.
 	Advisories       map[string]string     `json:"advisories,omitempty"`
 	Settings         []Setting             `json:"settings,omitempty"`
@@ -173,13 +171,6 @@ func (definition *Definition) validatePackage() error {
 			return errors.New("full cleanup assessment must not traverse symlinks")
 		}
 		definition.validationInputs = append(definition.validationInputs, resolved)
-	}
-	for _, consumer := range definition.Consumers {
-		if consumer.StopHandler != "" {
-			if err := definition.validateExecutable(consumer.StopHandler); err != nil {
-				return fmt.Errorf("credential stop handler: %w", err)
-			}
-		}
 	}
 	if definition.Runtime != nil {
 		if err := definition.validateExecutable(definition.Runtime.Handler); err != nil {

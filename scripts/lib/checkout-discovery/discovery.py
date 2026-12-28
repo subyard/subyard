@@ -1,16 +1,24 @@
-"""Discover the mandatory project folder and every nested Git working-tree root.
+"""Discover the mandatory project folder and the nested Git working-tree roots.
 
-Traversal uses open directory descriptors and O_NOFOLLOW, including for project
-metadata. Git runs in that held directory; directory symlinks and .git contents
-are never traversed. Ignore files and repository nesting do not prune the scan.
+discover reads project metadata and probes each project's src through open directory
+descriptors and O_NOFOLLOW; Git runs in that held directory. nested_repositories
+walks below src and only suggests paths: include_known verifies them. Directory
+symlinks and .git contents are never traversed. Ignore files and repository
+nesting do not prune the walk; only the SKIPPED directory names do.
 """
 
 from dataclasses import dataclass, field
 import json
 import os
+import random
 import stat
 import subprocess
 import time
+
+# Dependencies and caches. A repository inside them is not found.
+SKIPPED = {".git", ".cache", "node_modules", "vendor", ".venv", "venv", "__pycache__"}
+# Seconds for project discovery and the walk of one periodic run.
+NESTED_BUDGET = 45
 
 
 @dataclass
@@ -62,10 +70,6 @@ def _same_directory(path, fd):
                 and (expected.st_dev, expected.st_ino) == (actual.st_dev, actual.st_ino))
     except OSError:
         return False
-
-
-def _git_kind(path, fd, marker, deadline):
-    return _git_probe(path, fd, marker, deadline)[0]
 
 
 def _git_probe(path, fd, marker, deadline):
@@ -176,7 +180,8 @@ def absence(scan, path):
             os.close(fd)
 
 
-def discover(workspaces, deadline=None, max_entries=1000000, recursive=True):
+def discover(workspaces, deadline=None, max_entries=1000000):
+    """Report each registered project with its src root; nested repositories are not searched."""
     workspaces = os.path.abspath(workspaces)
     projected = {}
     if metadata_projection is not None:
@@ -205,59 +210,25 @@ def discover(workspaces, deadline=None, max_entries=1000000, recursive=True):
                 check()
                 yield item.name, item.is_dir(follow_symlinks=False)
 
-    def walk(project, root_fd):
-        # Iterators hold at most one descriptor per depth, without Python recursion.
-        stack = [(project.root, root_fd, None)]
+    def add_root(project, fd):
+        path = project.root
         try:
-            while stack:
-                path, fd, children = stack[-1]
-                if children is None:
-                    check()
-                    if not _same_directory(path, fd):
-                        raise OSError("directory changed")
-                    try:
-                        os.stat(".git", dir_fd=fd, follow_symlinks=False)
-                        marker = True
-                    except FileNotFoundError:
-                        marker = False
-                    except OSError:
-                        scan.errors.append("Directory scan failed: " + path)
-                        os.close(fd)
-                        stack.pop()
-                        continue
-                    if path == project.root or marker:
-                        kind, git_dir, common_dir = _git_probe(path, fd, marker, deadline)
-                        name = project.name if path == project.root else os.path.relpath(path, project.root)
-                        if path == project.root or kind in ("git", "unknown"):
-                            project.roots.append(Root(path, name, kind, git_dir, common_dir))
-                        if kind == "unknown":
-                            scan.errors.append("Git root could not be verified: " + path)
-                    try:
-                        children = iter(entries(fd)) if recursive else iter(())
-                    except OSError:
-                        scan.errors.append("Directory scan failed: " + path)
-                        children = iter(())
-                    stack[-1] = (path, fd, children)
-                try:
-                    name, is_directory = next(children)
-                except StopIteration:
-                    os.close(fd)
-                    stack.pop()
-                    continue
-                if name == ".git" or not is_directory:
-                    continue
-                child = os.path.join(path, name)
-                try:
-                    child_fd = _open_dir(name, fd)
-                except OSError:
-                    scan.errors.append("Directory scan failed: " + child)
-                    continue
-                stack.append((child, child_fd, None))
+            check()
+            if not _same_directory(path, fd):
+                raise OSError("directory changed")
+            try:
+                os.stat(".git", dir_fd=fd, follow_symlinks=False)
+                marker = True
+            except FileNotFoundError:
+                marker = False
+            kind, git_dir, common_dir = _git_probe(path, fd, marker, deadline)
+            project.roots.append(Root(path, project.name, kind, git_dir, common_dir))
+            if kind == "unknown":
+                scan.errors.append("Git root could not be verified: " + path)
         except OSError:
-            scan.errors.append("Workspace changed during discovery: " + project.root)
+            scan.errors.append("Project root changed or cannot be read: " + path)
         finally:
-            for _, fd, _ in stack:
-                os.close(fd)
+            os.close(fd)
 
     try:
         check()
@@ -310,8 +281,7 @@ def discover(workspaces, deadline=None, max_entries=1000000, recursive=True):
                     except OSError:
                         scan.errors.append("Project root is inaccessible or a symlink: " + root)
                         continue
-                    walk(project, root_fd)
-                    project.roots.sort(key=lambda item: (item.path != root, item.path))
+                    add_root(project, root_fd)
                 except OSError:
                     scan.errors.append("Project scan failed: " + project_id)
                 finally:
@@ -323,6 +293,40 @@ def discover(workspaces, deadline=None, max_entries=1000000, recursive=True):
     except OSError:
         scan.errors.append("Workspace directory is unavailable or changed during discovery")
     return scan
+
+
+def path_warning(text, paths):
+    """One line for all paths: a container storage directory can hold hundreds of unreadable ones."""
+    return [f"{text}: {len(paths)}, such as {', '.join(sorted(paths)[:3])}"] if paths else []
+
+
+def nested_repositories(scan, deadline):
+    """Walk below each project's src; returns the repository paths found and warnings.
+
+    The order is random, so a walk cut off at the deadline reaches other directories in the
+    next run. A path that is missing here was not proven absent: only absence() decides that.
+    A repository that Git could not verify only warns, so it does not stop the cleanup of others.
+    """
+    found, unreadable, broken, warnings = [], [], [], []
+
+    def failed(error):
+        # A directory deleted during the walk needs no attention.
+        if not isinstance(error, FileNotFoundError):
+            unreadable.append(error.filename)
+
+    roots = [project.root for project in random.sample(scan.projects, len(scan.projects)) if project.roots]
+    for root, (path, names, files) in ((root, item) for root in roots for item in os.walk(root, onerror=failed)):
+        if time.monotonic() >= deadline:
+            warnings.append("Search for nested repositories reached its time limit; the next run searches again")
+            break
+        if path != root and (".git" in names or ".git" in files):
+            kind = observe_root(path, deadline)[0]
+            if kind != "folder":
+                (found if kind == "git" else broken).append(path)
+        names[:] = [name for name in names if name not in SKIPPED]
+        random.shuffle(names)
+    return found, (warnings + path_warning("Directories that cannot be searched for repositories", unreadable)
+                   + path_warning("Repositories that Git could not verify", broken))
 
 
 def include_known(scan, paths, deadline):

@@ -8,14 +8,13 @@ import (
 )
 
 func TestMetadataOwnsNestedSemanticValues(t *testing.T) {
-	declaration := Definition{SchemaVersion: 1, Name: "synthetic", Disabled: true, DisabledWhen: map[string]string{"OFF": "1"}, CredentialImportExclusions: [][]string{{"/keys/"}}, Settings: []Setting{{Name: "SYNTHETIC", Type: "string", Scopes: []string{"shipped"}, Application: "yard-init", Default: stringPointer("original")}}, Runtime: &RuntimeHook{ActivationID: "synthetic", Handler: "runtime.sh"}}
+	declaration := Definition{SchemaVersion: 1, Name: "synthetic", Disabled: true, DisabledWhen: map[string]string{"OFF": "1"}, Settings: []Setting{{Name: "SYNTHETIC", Type: "string", Scopes: []string{"shipped"}, Application: "yard-init", Default: stringPointer("original")}}, Runtime: &RuntimeHook{ActivationID: "synthetic", Handler: "runtime.sh"}}
 	metadata, err := declaration.Metadata()
 	if err != nil {
 		t.Fatal(err)
 	}
 	declaration.Disabled = false
 	declaration.DisabledWhen["OFF"] = "2"
-	declaration.CredentialImportExclusions[0][0] = "/changed/"
 	declaration.Settings[0].Scopes[0] = "yard"
 	*declaration.Settings[0].Default = "changed"
 	declaration.Runtime.Handler = "../escape"
@@ -23,7 +22,7 @@ func TestMetadataOwnsNestedSemanticValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !data.Disabled || !metadata.definition().Clone().Disabled || data.DisabledWhen["OFF"] != "1" || data.CredentialImportExclusions[0][0] != "/keys/" || *data.Settings[0].Default != "original" || data.Runtime.Handler != "runtime.sh" {
+	if !data.Disabled || !metadata.definition().Clone().Disabled || data.DisabledWhen["OFF"] != "1" || *data.Settings[0].Default != "original" || data.Runtime.Handler != "runtime.sh" {
 		t.Fatal("metadata aliases package data")
 	}
 	data.Disabled = false
@@ -300,5 +299,32 @@ func TestRuntimeFormatsDeclareOnePreparedEarlierFormat(t *testing.T) {
 		if _, err := Decode("synthetic", runtime(fields)); err == nil {
 			t.Fatalf("invalid runtime formats were accepted: %s", fields)
 		}
+	}
+}
+
+// The openclaw declaration of 0.36.0-0.42.1. An update or a rollback loads it
+// with the current code.
+func TestPublishedOpenclawDeclarationIsRead(t *testing.T) {
+	published := `{
+  "schema_version": 1,
+  "credential_import_exclusions": [["/srv/staging/", "/creds/"]],
+  "consumers": [
+    {"id": "staging-env", "zone": "*", "path": "staging/{zone}.env", "format": "file", "stop_handler": "consumer-stop.sh"},
+    {"id": "qa-secrets", "zone": "*", "path": "qa-pool/secrets.env", "format": "file", "stop_handler": "consumer-stop.sh"}
+  ]
+}`
+	metadata, err := Decode("openclaw", []byte(published))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Consumer{{ID: "staging-env", Zone: "*", Path: "staging/{zone}.env", Format: "file"}, {ID: "qa-secrets", Zone: "*", Path: "qa-pool/secrets.env", Format: "file"}}
+	if definition := metadata.definition(); definition.Name != "openclaw" || !reflect.DeepEqual(definition.Consumers, want) {
+		t.Fatalf("definition = %+v", definition)
+	}
+	if _, err := Decode("private", []byte(published)); err == nil || !strings.Contains(err.Error(), "credential_import_exclusions") {
+		t.Fatalf("another profile with a removed field: %v", err)
+	}
+	if _, err := Decode("openclaw", []byte(`{"schema_version":1,"unknown":true}`)); err == nil {
+		t.Fatal("an unknown openclaw field was accepted")
 	}
 }

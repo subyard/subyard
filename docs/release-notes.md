@@ -8,6 +8,10 @@
   from its client for 15 seconds.
 - The journal of the Android emulator service keeps the last lines of a failed SDK or image installation.
 - Bash completion offers the verbs of resource commands such as `yard emu` after a leading yard selector.
+- `yard keys move` is removed; since 0.43.0 no shipped profile could use it. To give an exclusive credential to another
+  yard, [delete it and add it there](keys.md#automatic-synchronization).
+- A deleted credential no longer removes the consumer file of the credential that replaced it, and no longer
+  stops a yard rename.
 - Subyard now keeps the output of an init or provision that failed or was interrupted. `yard logs --runs`
   lists the runs and `yard logs --runs RUN` prints the output of one; a failed command prints the
   command to use. For a remote yard add `-Y NAME`. Runs started from Desktop are kept too.
@@ -18,6 +22,11 @@
 - Android emulators with the default `software-gles` graphics start in seconds from a prepared state after the second lease
   of a device and image. Such leases share the Android and advertising IDs; `--fresh` boots a new device. See
   [prepared emulators](android.md#prepared-emulators).
+- Orca and Herdr find new nested repositories within about a minute and use much less CPU for the search.
+  They no longer search directories named `.cache`, `node_modules`, `vendor`, `.venv`, `venv` or
+  `__pycache__`; repositories already listed there stay, and `.build` is still searched. `yard orca status`
+  no longer shows search progress; the journal of `subyard-orca-discovery.service` reports directories
+  that cannot be searched.
 
 ### Isolated yards beside a deleted Incus project
 
@@ -26,6 +35,12 @@
   project/profile". `yard init` of another yard, `yard teardown` and `yard network reconcile` work again too.
 - The saved network address of the missing yard stays reserved. `yard start` and `yard network status` name
   the yard; run `yard -Y NAME teardown` to remove its saved network settings.
+
+### Init of a stopped yard
+
+- `yard init` of a stopped yard now also applies changes that need the running yard, such as a new preview
+  port or host address: it starts the yard, applies them and stops it again. Before, it failed with
+  "agent did not become ready".
 
 ## 0.43.0
 

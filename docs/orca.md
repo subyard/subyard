@@ -369,19 +369,20 @@ enable [`GITHUB_GIT_MODE=broker-first` or `broker-last`](github.md#ordinary-git-
 on the owner host (`broker-last` tries existing Git/SSH access first); enabling the `github`
 profile alone leaves ordinary Git routing off.
 
-Repository discovery runs periodically in the yard, including ignored directories and
+Repository discovery runs once a minute in the yard, including ignored directories and
 `.build`. Status, project hooks and release activation validate known repository roots
 without scanning their files. Ordinary cache files do not consume a readiness budget;
 there is no per-file watcher or global file-count limit. New registrations follow the
 [repository admission limit](#repository-admission-safety).
 
-The profile's systemd timer runs bounded discovery portions. A durable SQLite queue and
-Linux directory cookies resume across invocations and restarts, rotating between directories
-so a large cache does not starve other workspace trees. No ordinary file contents are read
-or sorted. Project roots become eligible for another pass after one minute even while
-another tree's scan continues; a changing directory can defer a new checkout until a later
-pass. A huge full traversal can take time while known roots remain
-usable. `status` reports discovery progress separately from registration readiness.
+The profile's systemd timer searches below each project's `src` again 60
+seconds after the previous run ended, so runs never overlap and a longer run only delays the
+next one. No file contents are read and no search state is kept. A search stops after 45
+seconds with a warning; found and known repositories are still reconciled, nothing is removed
+because of it, and the next run searches in another random order. The journal of
+`subyard-orca-discovery.service` gives the number of directories that cannot be searched and of
+new repositories that Git could not verify, with the first three paths. Neither stops registration
+or cleanup.
 
 Subyard replaces Orca's stock Codex YOLO launch default with an explicit empty
 argument setting. With the default account, Codex then reads the yard's
@@ -466,9 +467,11 @@ group initially uses `<project> / <owner-host>` with the owner's Subyard HostID;
 the root uses the Subyard project's name. Nested checkouts use paths
 relative to the root, such as `private` or `packages/backend`.
 
-Discovery includes ignored, hidden, vendor and fixture directories, nested repositories
+Discovery includes ignored, hidden, `.build` and fixture directories, nested repositories
 inside other repositories, initialized submodules and linked worktrees. It skips directory
-symlinks and Git's internal directories. Distinct linked-worktree paths remain separate
+symlinks, Git's internal directories and directories named `.cache`, `node_modules`,
+`vendor`, `.venv`, `venv` or `__pycache__`. A repository in one of these is not added, but an
+already registered one stays. Distinct linked-worktree paths remain separate
 entries even when they share a repository or remote. Use Orca's native Git diff for each
 checkout; Subyard does not create sessions automatically.
 
@@ -488,8 +491,8 @@ path and specific corrective action.
 These hooks do not start a stopped Orca service. Run `orca up` to install or repair the
 Orca component and register projects accumulated while it was stopped.
 
-An ordinary nested `git clone` becomes visible after a subsequent background portion.
-Explicit sync repairs known registrations without waiting for a full traversal:
+An ordinary nested `git clone` becomes visible after the next periodic run, usually within
+about a minute. Explicit sync repairs known registrations without searching for new ones:
 
 ```sh
 yard orca sync
@@ -569,7 +572,7 @@ or native Orca folder workspaces. These rules apply to project hooks as well as 
 Repository ownership survives partial cleanup and is retired only after native readback
 confirms removal. Removing an empty group does not discard outstanding repository identities
 or unconfirmed creation intents. A failed project hook leaves enough state for the next sync
-or discovery portion to retry; the original project action is not rolled back.
+or periodic run to retry; the original project action is not rolled back.
 
 `status` and `sync` include pending cleanup for removed projects, with the path, retention
 reason and next action. Ordinary missing-record drift is reported as cleanup state. Each
@@ -592,10 +595,10 @@ helper lock wait ends after 10 seconds. The required launch defaults converge fi
 Registration and session cleanup follow, ending at 95 seconds or after 85 seconds of their
 own. The saved Claude chat reset uses the rest; an interrupted reset warns and resumes on the
 next apply. Waits for another registration invocation stay within the same budget. A pass interrupted by the budget keeps its
-confirmed progress but never settles, and the next hook, sync or discovery portion continues.
+confirmed progress but never settles, and the next hook, sync or periodic run continues.
 
-Cleanup is skipped on registration or workspace-boundary errors. An unfinished background
-pass never proves absence: cleanup requires an independent filesystem check below the same
+Cleanup is skipped on registration or workspace-boundary errors. An unfinished search or
+an unreadable directory never proves absence: cleanup requires an independent filesystem check below the same
 workspace identity. A registered project whose root is missing keeps its own records: its mount may
 be temporarily unavailable. Other projects, including removed ones, are still cleaned. Missing paths are checked again before removal. Existing directories
 that lose Git metadata retain their old records with a warning. Sync does not restore files or Git history.
@@ -640,10 +643,10 @@ removal after the same checks. This manual action is separate from automatic rec
 An individual registration failure does not undo a successful Subyard project action;
 the command displays a warning and other checkouts are still attempted. Explicit `orca sync`
 fails when known-root registration is incomplete. `status` reports missing entries, kind
-mismatches and incorrect membership as registration failures. Unreadable discovery directories
-are reported separately and retried by later passes; an unfinished portion is ordinary progress.
-RPC and registration calls remain bounded and report real failures. `down` stops discovery work
-and preserves its queue; `up` resumes it without starting another watcher.
+mismatches and incorrect membership as registration failures. Unreadable directories
+and a search that reached its time limit are warnings in the discovery journal, not in `status`.
+RPC and registration calls remain bounded and report real failures. `down` stops periodic
+discovery and `up` starts it again.
 
 If a creation request has an unknown result, sync first checks the catalog. It avoids
 sending another create while the first request could still finish. If the pending result

@@ -185,51 +185,43 @@ func TestPeerStorePreservesActiveRouteAndRejectsIdentityRotation(t *testing.T) {
 	}
 }
 
-func TestPeerRoutesAssignmentsAndSyncState(t *testing.T) {
+func TestDynamicConsumerDetectionRejectsNestedOrEmptyZones(t *testing.T) {
+	runtime := credentialFixture(t)
+	for _, path := range []string{"mapped/.env", "mapped/nested/demo.env", "mapped/../outside.env"} {
+		if consumer := runtime.detectConsumer(filepath.Join(runtime.config.ConsumerRoot, path)); consumer != "none" {
+			t.Fatalf("detected unsafe consumer %s for %s", consumer, path)
+		}
+	}
+}
+
+func TestPeerRoutesAndSyncState(t *testing.T) {
 	runtime := credentialFixture(t)
 	for _, test := range []struct {
-		peer       domain.CredentialPeer
-		role       string
-		assignment string
+		peer domain.CredentialPeer
+		role string
 	}{
 		{
 			peer: domain.CredentialPeer{
 				Name: "local", ActorID: "actor-local", Transport: "local",
 			},
-			role: "active", assignment: "actor-local/local",
+			role: "active",
 		},
 		{
 			peer: domain.CredentialPeer{
 				Name: "remote", ActorID: "actor-remote", Transport: "ssh", OwnerYardName: "inner",
 			},
-			role: "active", assignment: "actor-remote/inner",
+			role: "active",
 		},
 	} {
 		role, err := peerRole(test.peer)
 		if err != nil || role != test.role {
 			t.Fatalf("peer role drifted: peer=%#v role=%q err=%v", test.peer, role, err)
 		}
-		assignment, err := peerAssignment(test.peer)
-		if err != nil || assignment != test.assignment {
-			t.Fatalf("peer assignment drifted: peer=%#v assignment=%q err=%v",
-				test.peer, assignment, err)
-		}
 	}
 	passive := domain.CredentialPeer{Name: "passive", ActorID: "actor-passive", Transport: "inbound"}
 	if role, err := peerRole(passive); err != nil || role != "passive" {
 		t.Fatalf("passive role drifted: %q err=%v", role, err)
 	}
-	if _, err := peerAssignment(passive); err == nil {
-		t.Fatal("passive peer received an assignment route")
-	}
-	if actor, yard, err := splitAssignment("actor-peer/inner"); err != nil ||
-		actor != "actor-peer" || yard != "inner" {
-		t.Fatalf("assignment parsing drifted: actor=%q yard=%q err=%v", actor, yard, err)
-	}
-	if _, _, err := splitAssignment("../bad"); err == nil {
-		t.Fatal("unsafe assignment was accepted")
-	}
-
 	if err := runtime.writeState("remote", false, "offline\nretry", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -741,7 +733,6 @@ func TestPreparedCredentialMutationsAssessReadOnlyStateBeforeExecution(t *testin
 			{"resolve", credentialID, "--rotate"},
 			{"materialize", "--all"},
 			{"untrust", "@peer"},
-			{"move", credentialID, "@peer"},
 		} {
 			runtime := credentialFixture(t)
 			if _, err := runtime.Prepare(context.Background(), "", arguments); err == nil ||
@@ -861,53 +852,6 @@ func TestPreparedCredentialMutationsAssessReadOnlyStateBeforeExecution(t *testin
 		}
 	})
 
-	t.Run("move resume rejects head or target route drift", func(t *testing.T) {
-		for _, drift := range []string{"head", "peer"} {
-			t.Run(drift, func(t *testing.T) {
-				runtime := credentialFixture(t)
-				local := installCredentialIdentity(t, runtime)
-				peerIdentity := credentialPeerIdentity("actor-peer")
-				if _, err := runtime.storePeer("peer", peerIdentity, "local", "", "", false); err != nil {
-					t.Fatal(err)
-				}
-				head := credentialMetadata("host-fixture-000000000001-aaaaaaaa", local.ActorID, 1)
-				head.Exclusive = true
-				head.AuthorityHost = local.ActorID
-				head.AssignedYard = peerIdentity.ActorID + "/peer"
-				head.AssignmentEpoch = 1
-				head.RecipientActors = []string{local.ActorID, peerIdentity.ActorID}
-				writeCredentialRecord(t, runtime, sharedLedger, head)
-				prepared, err := runtime.Prepare(context.Background(), "", []string{"move", credentialID, "@peer"})
-				if err != nil {
-					t.Fatal(err)
-				}
-				switch drift {
-				case "head":
-					second := head
-					second.RevisionID = "host-fixture-000000000002-bbbbbbbb"
-					second.ActorCounter = 2
-					second.Parents = []string{head.RevisionID}
-					writeCredentialRecord(t, runtime, sharedLedger, second)
-				case "peer":
-					peer, err := runtime.peer("peer")
-					if err != nil {
-						t.Fatal(err)
-					}
-					peer.ManualOnly = true
-					payload, err := json.Marshal(peer)
-					if err != nil {
-						t.Fatal(err)
-					}
-					path, _ := runtime.peerPath("peer")
-					writeCredentialFile(t, path, string(payload), 0o600)
-				}
-				if err := prepared.Execute(context.Background()); !errors.Is(err, domain.ErrPlanStale) {
-					t.Fatalf("move resume %s drift error=%v", drift, err)
-				}
-			})
-		}
-	})
-
 	t.Run("reciprocal peer removal is rejected as stale before apply", func(t *testing.T) {
 		runtime := credentialFixture(t)
 		installCredentialIdentity(t, runtime)
@@ -1003,8 +947,7 @@ func credentialFixture(t *testing.T) *Runtime {
 		writeCredentialFile(t, filepath.Join(tools, "bin", name), "#!/bin/sh\nexit 0\n", 0o700)
 	}
 	git := testkit.CredentialLedgerGit(t, filepath.Join(tools, "bin"))
-	writeCredentialFile(t, filepath.Join(root, "checkout", "config", "profiles", "mapping", "stop.sh"), "#!/bin/sh\nexit 0\n", 0o700)
-	writeCredentialFile(t, filepath.Join(root, "checkout", "config", "profiles", "mapping", "profile.json"), `{"schema_version":1,"consumers":[{"id":"fixture-env","zone":"*","path":"mapped/{zone}.env","format":"file","stop_handler":"stop.sh"}]}`, 0o600)
+	writeCredentialFile(t, filepath.Join(root, "checkout", "config", "profiles", "mapping", "profile.json"), `{"schema_version":1,"consumers":[{"id":"fixture-env","zone":"*","path":"mapped/{zone}.env","format":"file"}]}`, 0o600)
 	runtime, err := New(Config{
 		RepositoryRoot: filepath.Join(root, "checkout"),
 		Root:           filepath.Join(root, "credentials"),

@@ -55,6 +55,7 @@ type Platform interface {
 	ExtrasDetachPlanned(context.Context) (ExtrasDetach, error)
 	RouteMountsRemoved(context.Context) ([]string, error)
 	CoreKVMDetached(context.Context) bool
+	IntentionallyStopped(context.Context) bool
 	IncusStagePackages() ([]string, error)
 	BridgeFirewallConversion(context.Context) (BridgeConversion, error)
 

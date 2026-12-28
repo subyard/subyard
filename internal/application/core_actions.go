@@ -404,10 +404,6 @@ func credentialActionDefinitions() []domain.ActionDefinition {
 		}, domain.RecoveryReversible),
 		mutation("keys.trust", "Trust credential peer", peers, domain.RecoveryReversible),
 		mutation("keys.untrust", "Remove credential peer trust", peers, domain.RecoveryReversible),
-		mutation("keys.move", "Move exclusive credential assignment", []domain.ActionImpact{
-			domain.ImpactAccess, domain.ImpactExternalSystem, domain.ImpactPersistentData,
-			domain.ImpactSecurity, domain.ImpactTrust, domain.ImpactYardRuntime,
-		}, domain.RecoveryReversible),
 		{
 			Action: "keys.revoke", Summary: "Revoke encrypted credential", Effect: domain.ActionDestruction,
 			Impacts: []domain.ActionImpact{
@@ -425,9 +421,6 @@ func credentialActionDefinitions() []domain.ActionDefinition {
 		mutation("keys.exchange.untrust-import", "Remove reciprocal credential trust", peers, domain.RecoveryReversible),
 		mutation("keys.exchange.pq-statements-import", "Import post-quantum recipient statements", []domain.ActionImpact{
 			domain.ImpactLocalMetadata, domain.ImpactSecurity, domain.ImpactTrust,
-		}, domain.RecoveryReversible),
-		mutation("keys.exchange.stop-consumer", "Stop assigned credential consumer", []domain.ActionImpact{
-			domain.ImpactSecurity, domain.ImpactYardRuntime,
 		}, domain.RecoveryReversible),
 		mutation("keys.exchange.refresh", "Refresh exchanged credentials", []domain.ActionImpact{
 			domain.ImpactExternalSystem, domain.ImpactLocalMetadata, domain.ImpactPersistentData,

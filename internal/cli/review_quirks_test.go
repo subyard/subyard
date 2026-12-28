@@ -63,7 +63,7 @@ func TestReviewedUsageErrors(t *testing.T) {
 		"integration", "integration bogus", "integration enable", "profile", "profile bogus", "profile enable",
 		"keys import", "keys import a b", "keys rollback", "keys revoke", "keys delete", "keys rotate",
 		"keys resolve", "keys resolve x --bogus", "keys auto-sync bogus", "keys auto-sync status extra",
-		"keys trust", "keys untrust", "keys move", "keys materialize --bogus", "keys history --bogus",
+		"keys trust", "keys untrust", "keys materialize --bogus", "keys history --bogus",
 		"keys add x --kind --zone", "keys add x --file --kind",
 	} {
 		t.Run(invocation, func(t *testing.T) {

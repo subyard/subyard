@@ -98,6 +98,8 @@ type Execution struct {
 	routeRemoval []string
 	// kvmDetach reports that the instance stage detaches the core kvm device.
 	kvmDetach bool
+	// temporaryStart reports that the instance stage starts a stopped yard that finalize stops.
+	temporaryStart bool
 	// networkPairs are the declared pairs the network-policy stage saves
 	// and removes under isolation.
 	NetworkPairs [2][]yardnetwork.Pair

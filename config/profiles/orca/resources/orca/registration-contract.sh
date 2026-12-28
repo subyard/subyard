@@ -3,7 +3,7 @@
 # directory. Sources are listed in installed-name order.
 registration_sources() {
   local library="$RESOURCE_DIR/../../../../../scripts/lib/checkout-discovery" source
-  for source in "$RESOURCE_DIR"/registration/*.py "$library/discovery.py" "$library/inventory.py"; do
+  for source in "$RESOURCE_DIR"/registration/*.py "$library/discovery.py"; do
     [ -f "$source" ] || return 1
     printf '%s\t%s\n' "${source##*/}" "$source"
   done | LC_ALL=C sort | cut -f 2
@@ -12,7 +12,7 @@ registration_sources() {
 # Process substitution drops registration_sources' status; callers check the set.
 registration_sources_complete() {
   local library="$RESOURCE_DIR/../../../../../scripts/lib/checkout-discovery"
-  [ -f "$library/discovery.py" ] && [ -f "$library/inventory.py" ] &&
+  [ -f "$library/discovery.py" ] &&
     compgen -G "$RESOURCE_DIR/registration/*.py" >/dev/null
 }
 
@@ -55,16 +55,27 @@ registration_host_name() {
 }
 
 render_registration_hook() {
-  local version host_name mode="${1:-sync}" launch_command=':' reset_command=':'
+  local version host_name mode="${1:-sync}" launch_command=':' reset_command=':' search_command='found= search_status=0' replaced_command=':'
   version="$(registration_contract_version)" || return 1
   host_name="$(registration_host_name)" || return 1
   if [ "$mode" != discover ]; then
     launch_command="/usr/bin/python3 -B $ORCA_REGISTRATION/settings.py --launch-defaults --deadline \"\$launch_deadline\""
     reset_command="/usr/bin/python3 -B $ORCA_REGISTRATION/settings.py --reset-chats --deadline \"\$deadline\""
+  else
+    search_command="systemctl is-active --quiet $ORCA_UNIT || exit 0
+search_status=0
+# The search only suggests paths. It runs before the lock, so an installation need not wait for it.
+found=\"\$(timeout 60 /usr/bin/python3 -B $ORCA_REGISTRATION/main.py search)\" || {
+  # Known repositories are still reconciled; the run then ends with an error.
+  search_status=1 found='{\"paths\":[],\"warnings\":[\"Search for nested repositories failed\"]}'
+}"
+    # An installation during the search is no failure; the next run uses the new helper.
+    replaced_command="[ ! -s $ORCA_REGISTRATION_DIGEST ] || exit 0"
   fi
   cat <<SYNC_HEAD
 #!/usr/bin/env bash
 set -euo pipefail
+$search_command
 # One budget below the dispatcher's 120 seconds: lock wait up to 10 s, required launch
 # defaults until 40 s, registration and cleanup until 95 s, the resumable chat reset until 110 s.
 read -r launch_deadline registration_deadline deadline < <(/usr/bin/python3 -c 'import time; now = time.monotonic(); print(now + 40, now + 95, now + 110)')
@@ -74,6 +85,7 @@ flock -s -w 10 9 || {
   exit 1
 }
 [ "\$(cat $ORCA_REGISTRATION_DIGEST 2>/dev/null)" = "$version" ] || {
+  $replaced_command
   printf "Orca project helper is stale or incomplete; run 'yard init' first\n" >&2
   exit 1
 }
@@ -85,7 +97,7 @@ launch_status=0
 $launch_command || launch_status=1
 /usr/bin/python3 -B $ORCA_REGISTRATION/claude_copy.py || true
 # main.py exits with strict readiness; the hook succeeds from the validated settlement.
-report="\$(/usr/bin/python3 -B $ORCA_REGISTRATION/main.py $mode --host-name '$host_name' --deadline "\$registration_deadline")" || true
+report="\$(/usr/bin/python3 -B $ORCA_REGISTRATION/main.py $mode --host-name '$host_name' --deadline "\$registration_deadline" <<<"\$found")" || true
 if ! jq -e '(.ready | type == "boolean") and (.settled | type == "boolean") and (.errors | type == "array") and (.warnings | type == "array")' <<<"\$report" >/dev/null; then
   printf 'Orca project registration failed; run yard orca status\n' >&2
   exit 1
@@ -96,7 +108,7 @@ jq -r '"Orca checkouts registered: \(.registered)/\(.total)"' <<<"\$report"
 status=0
 jq -e '.settled' <<<"\$report" >/dev/null || status=1
 [ "\$status" -ne 0 ] || [ "\$launch_status" -ne 0 ] || $reset_command
-[ "\$launch_status" -eq 0 ] || status=1
+[ "\$launch_status" -eq 0 ] && [ "\$search_status" -eq 0 ] || status=1
 exit "\$status"
 SYNC_HEAD
 }
@@ -104,7 +116,7 @@ SYNC_HEAD
 render_discovery_service() {
   cat <<UNIT
 [Unit]
-Description=Subyard Orca repository discovery portion
+Description=Discover Subyard Orca repositories
 After=$ORCA_UNIT
 PartOf=$ORCA_UNIT
 
@@ -114,7 +126,8 @@ User=${DEV_USER:-dev}
 Group=${DEV_USER:-dev}
 Environment=HOME=/home/${DEV_USER:-dev}
 ExecStart=$ORCA_REGISTRATION/discover
-TimeoutStartSec=100
+# The search may take 60 s and the registration after it 95 s.
+TimeoutStartSec=170
 UMask=0077
 Nice=10
 UNIT
@@ -128,7 +141,7 @@ PartOf=$ORCA_UNIT
 
 [Timer]
 OnBootSec=15s
-OnUnitInactiveSec=15s
+OnUnitInactiveSec=60s
 AccuracySec=1s
 Unit=$ORCA_DISCOVERY_UNIT
 

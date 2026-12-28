@@ -11,7 +11,13 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
-// AssignedToYard lists the exclusive credentials whose current head is
+// activeAssignment reports an active exclusive head assigned to assignment. A
+// deleted or revoked credential has no holder, so no rename depends on it.
+func activeAssignment(head domain.CredentialMetadata, assignment string) bool {
+	return head.State == "active" && head.Exclusive && head.AssignedYard == assignment
+}
+
+// AssignedToYard lists the active exclusive credentials whose current head is
 // assigned to a yard of this host. Records are only read.
 func (runtime *Runtime) AssignedToYard(ctx context.Context, yard string) ([]domain.CredentialYardAssignment, error) {
 	if !runtime.Initialized() {
@@ -36,7 +42,7 @@ func (runtime *Runtime) AssignedToYard(ctx context.Context, yard string) ([]doma
 			}
 			seen[record.CredentialID] = true
 			heads := credential.Heads(records, record.CredentialID)
-			if !slices.ContainsFunc(heads, func(head domain.CredentialMetadata) bool { return head.Exclusive && head.AssignedYard == assignment }) {
+			if !slices.ContainsFunc(heads, func(head domain.CredentialMetadata) bool { return activeAssignment(head, assignment) }) {
 				continue
 			}
 			entry := domain.CredentialYardAssignment{CredentialID: record.CredentialID, Epoch: heads[0].AssignmentEpoch}
@@ -44,7 +50,7 @@ func (runtime *Runtime) AssignedToYard(ctx context.Context, yard string) ([]doma
 			case len(heads) != 1:
 				entry.Refusal = "has conflicting revisions; resolve them with yard keys first"
 			case heads[0].AuthorityHost != identity.ActorID:
-				entry.Refusal = "is governed by another authority host; move it there first"
+				entry.Refusal = "is governed by another authority host; delete it with yard keys delete and add it again in this yard"
 			default:
 				// The rename publishes the next revision before its commit
 				// point; everything that could refuse it is checked now.
@@ -92,7 +98,7 @@ func (runtime *Runtime) KeyYardByID(ctx context.Context, yard, id string) error 
 			records := scopes[scope]
 			for _, credentialID := range credentialIDs(records) {
 				heads := credential.Heads(records, credentialID)
-				if !slices.ContainsFunc(heads, func(head domain.CredentialMetadata) bool { return head.Exclusive && head.AssignedYard == named }) {
+				if !slices.ContainsFunc(heads, func(head domain.CredentialMetadata) bool { return activeAssignment(head, named) }) {
 					continue
 				}
 				if len(heads) != 1 || heads[0].AuthorityHost != identity.ActorID {

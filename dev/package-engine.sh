@@ -198,7 +198,6 @@ for required in config/installation-capabilities.json \
   scripts/refresh-agent-skills.sh \
   scripts/lib/checkout-discovery/checkouts.py \
   scripts/lib/checkout-discovery/discovery.py \
-  scripts/lib/checkout-discovery/inventory.py \
   config/skills/package.py \
   config/skills/refresh.sh \
   scripts/prepare-preview-route.sh \
