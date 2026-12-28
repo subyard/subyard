@@ -27,12 +27,7 @@ device_exists() {
 }
 
 # The live route device as JSON, or null without one. A failed read fails.
-route_device() {
-  local body
-  body="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT")" &&
-    jq -cn --arg device "$HERMES_DEVICE" 'input.devices | if type == "object" then .[$device] else error("no device map") end' <<<"$body" ||
-    die "could not read the devices of instance '$YARD_INSTANCE_NAME' (project $INCUS_PROJECT)"
-}
+route_device() { incus_device "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$HERMES_DEVICE"; }
 
 require_runtime_settings() {
   [ -n "${HERMES_DASHBOARD_ADVERTISE_HOST:-}" ] \

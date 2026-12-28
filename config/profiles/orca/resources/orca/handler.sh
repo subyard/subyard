@@ -155,12 +155,7 @@ clear_mobile_request() {
 }
 
 # The live orca-server device as JSON with sorted keys, or null without one. A failed read fails.
-orca_device() {
-  local body
-  body="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT")" &&
-    jq -cnS --arg device "$ORCA_DEVICE" 'input.devices | if type == "object" then .[$device] else error("no device map") end' <<<"$body" ||
-    die "could not read the devices of instance '$YARD_INSTANCE_NAME' (project $INCUS_PROJECT)"
-}
+orca_device() { incus_device "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$ORCA_DEVICE"; }
 
 # Set ORCA_YARD_POWER, which is empty for a yard that does not exist. Before init its project does
 # not exist either, so the read covers all projects. A failed read ends the script.

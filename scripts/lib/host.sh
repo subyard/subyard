@@ -137,23 +137,28 @@ incus_device_names() { # <instance|profile> <name> <project>
 # call this in the script's own shell, never in a command substitution.
 incus_has_device() { # <instance|profile> <name> <project> <device>
   local names
-  names="$(incus_device_names "$1" "$2" "$3")" || die "could not read the devices of $1 '$2' (project $3)"
+  names="$(incus_device_names "$1" "$2" "$3")" || incus_unread "the devices of $1 '$2' (project $3)"
   grep -Fxq -- "$4" <<<"$names"
+}
+
+# One attached device as JSON with sorted keys, or null. A failed read says so and fails; inside a
+# command substitution the caller must act on that status.
+incus_device() { # <instance> <project> <device>
+  local body
+  body="$(incus query "/1.0/instances/$1?project=$2")" &&
+    jq -cnS --arg device "$3" 'input.devices | if type == "object" then .[$device] else error("no device map") end' <<<"$body" ||
+    incus_unread "the devices of instance '$1' (project $2)"
 }
 
 # Whether the yard has this device with these properties. "", "false" and an unset property are
 # equal. A failed read ends the script, so the rule of incus_has_device applies here and below.
 yard_device_is() { # <device> <property=value>...
-  local device="$1" body rc=0
+  local live
+  live="$(incus_device "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$1")" || exit 1
   shift
-  body="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT")" \
-    || incus_unread "device '$device' of the yard"
-  jq -en --arg device "$device" 'def set: if . == null or . == "false" then "" else . end;
-    (input.devices | if type == "object" then .[$device] else error("no device map") end) as $live
-    | $live != null and all($ARGS.positional[]; index("=") as $at | .[$at + 1:] as $want
-      | .[:$at] as $key | ($live[$key] | set) == ($want | set))' --args "$@" <<<"$body" >/dev/null || rc=$?
-  [ "$rc" -le 1 ] || incus_unread "device '$device' of the yard"
-  return "$rc"
+  jq -e 'def set: if . == null or . == "false" then "" else . end;
+    . as $live | $live != null and all($ARGS.positional[]; index("=") as $at | .[$at + 1:] as $want
+      | .[:$at] as $key | ($live[$key] | set) == ($want | set))' --args "$@" <<<"$live" >/dev/null
 }
 
 yard_config_is() { # <key> <value, empty for unset>

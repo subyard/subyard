@@ -93,9 +93,8 @@ if [ "${YARD_KIND:-container}" = vm ]; then
   fi
   previous_proxy=0
   # Read every field before the removal: the restore needs them.
-  proxy_fields="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" |
-    jq -r '.devices | if type == "object" then .ssh else error("no device map") end
-      | select(.type? == "proxy") | (.listen, .connect, .bind, .nat) | . // ""')" || incus_unread 'the previous SSH proxy'
+  proxy_fields="$(incus_device "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" ssh)" || exit 1
+  proxy_fields="$(jq -r 'select(.type? == "proxy") | (.listen, .connect, .bind, .nat) | . // ""' <<<"$proxy_fields")"
   if [ -n "$proxy_fields" ]; then
     previous_proxy=1
     mapfile -t proxy_fields <<<"$proxy_fields"
