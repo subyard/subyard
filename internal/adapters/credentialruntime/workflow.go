@@ -763,17 +763,19 @@ func (runtime *Runtime) prepareTerminal(
 			if err != nil {
 				return err
 			}
-			if ownerScope, owner, err := runtime.pathOwner(ctx, path); err != nil {
-				return err
-			} else if owner != "" {
-				if err := runtime.materializeCredential(ctx, ownerScope, owner, true); err != nil {
-					return err
+			if _, statErr := os.Lstat(path); statErr == nil {
+				ownerScope, owner, err := runtime.pathOwner(ctx, path)
+				if err == nil && owner != "" {
+					err = runtime.materializeCredential(ctx, ownerScope, owner, true)
+				}
+				if err != nil {
+					return fmt.Errorf("credential %q is %s, but %s may still hold its value; fix the cause, then run yard keys materialize --all: %w", credentialID, state, path, err)
 				}
 			}
 			fmt.Fprintf(runtime.config.Stderr, "  [ ok ] credential %q is %s\n", credentialID, state)
 			return nil
 		})
-	}).withPlan("credential/"+credentialID, "heads "+strings.Join(expectedHeadIDs, ","), "publish "+state+" successor and remove mapped consumer", "ledger head is "+state+" and mapped consumer is absent", []any{expectedScope, expectedHeads, state}), nil
+	}).withPlan("credential/"+credentialID, "heads "+strings.Join(expectedHeadIDs, ","), "publish "+state+" successor and remove mapped consumer", "ledger head is "+state+" and mapped consumer is absent or holds the remaining key's value", []any{expectedScope, expectedHeads, state}), nil
 }
 
 func parseResolve(arguments []string) (string, string, string, string, error) {

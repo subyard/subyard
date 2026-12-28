@@ -389,14 +389,17 @@ func TestDeleteWritesTheRemainingKeysValue(t *testing.T) {
 	ctx := context.Background()
 	runtime, self := pqLedgerFixture(t)
 	var ids []string
-	for _, value := range []string{"one", "two"} {
-		head, err := runtime.publish(ctx, sharedLedger, revisionSpec{Label: value, Kind: "token", Zone: "demo", Consumer: "fixture-env", State: "active",
+	add := func(value, id string) {
+		t.Helper()
+		head, err := runtime.publish(ctx, sharedLedger, revisionSpec{CredentialID: id, Label: value, Kind: "token", Zone: "demo", Consumer: "fixture-env", State: "active",
 			RecipientActors: []string{self.identity.ActorID}, Syncable: true}, []byte("TOKEN="+value+"\n"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		ids = append(ids, head.CredentialID)
 	}
+	add("one", "")
+	add("two", "")
 	if err := runtime.materializeCredential(ctx, sharedLedger, ids[0], true); err != nil {
 		t.Fatal(err)
 	}
@@ -407,6 +410,44 @@ func TestDeleteWritesTheRemainingKeysValue(t *testing.T) {
 	}
 	if content, err := os.ReadFile(file); err != nil || string(content) != "TOKEN=two\n" {
 		t.Fatalf("file = %q, %v", content, err)
+	}
+
+	// A conflict of the remaining key leaves the file; the error names it.
+	add("three", "")
+	if err := runtime.materializeCredential(ctx, sharedLedger, ids[2], true); err != nil {
+		t.Fatal(err)
+	}
+	add("other two", ids[1])
+	prepared, err := runtime.Prepare(ctx, "", []string{"delete", ids[2]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prepared.Execute(ctx); err == nil || !strings.Contains(err.Error(), file+" may still hold its value") {
+		t.Fatalf("delete beside a conflict: %v", err)
+	}
+}
+
+// Deleting a key without a file does not create the file of another key.
+func TestDeleteCreatesNoFile(t *testing.T) {
+	runtime, self := pqLedgerFixture(t)
+	var first string
+	for _, value := range []string{"one", "two"} {
+		head, err := runtime.publish(t.Context(), sharedLedger, revisionSpec{Label: value, Kind: "token", Zone: "demo", Consumer: "fixture-env", State: "active",
+			RecipientActors: []string{self.identity.ActorID}, Syncable: true}, []byte("TOKEN="+value+"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first == "" {
+			first = head.CredentialID
+		}
+	}
+	runKeys(t, runtime, "delete", first)
+	file, err := runtime.ConsumerPath("fixture-env", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(file); !os.IsNotExist(err) {
+		t.Fatalf("file exists: %v", err)
 	}
 }
 
