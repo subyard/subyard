@@ -26,7 +26,8 @@ case "${1:-apply}" in
     exec "${SUBYARD_DISPATCHER_PATH:?}" _network-lock ensure ;;
   check-sessions)
     teardown_guard guard-all "$INCUS_PROJECT"
-    PROJ=(--project "$INCUS_PROJECT"); have_incus=1
+    PROJ=(--project "$INCUS_PROJECT"); have_incus=0
+    ! command -v incus >/dev/null 2>&1 || have_incus=1
     # shellcheck source=scripts/lib/teardown-session.sh
     . "$SCRIPT_DIR/lib/teardown-session.sh"
     teardown_session_guard "$YARD_INSTANCE_NAME"
@@ -93,7 +94,7 @@ if command -v incus >/dev/null 2>&1 && ! incus info >/dev/null 2>&1; then
 fi
 
 have_incus=0
-if command -v incus >/dev/null 2>&1 && incus info >/dev/null 2>&1; then have_incus=1; fi
+! command -v incus >/dev/null 2>&1 || have_incus=1
 PROJ=(--project "$INCUS_PROJECT")
 bridge_gone=0; pool_gone=0
 [ "$have_incus" = 1 ] || { bridge_gone=1; pool_gone=1; }
@@ -116,7 +117,9 @@ fi
 teardown_remove_profiles
 
 echo "Instance:"
-if [ "$have_incus" = 1 ] && incus project show "$INCUS_PROJECT" >/dev/null 2>&1; then
+project_exists=0
+if [ "$have_incus" = 1 ] && incus_has_object project /1.0/projects "$INCUS_PROJECT"; then project_exists=1; fi
+if [ "$project_exists" = 1 ]; then
   while IFS= read -r inst; do
     [ -n "$inst" ] || continue
     guard_resource instance "$inst"
@@ -127,12 +130,12 @@ if [ "$have_incus" = 1 ] && incus project show "$INCUS_PROJECT" >/dev/null 2>&1;
   done < <(approved_names instance)
   ok "no instances left in '$INCUS_PROJECT'"
 else
-  ok "Incus not reachable or project '$INCUS_PROJECT' absent — nothing to delete"
+  ok "Incus not installed or project '$INCUS_PROJECT' absent — nothing to delete"
 fi
 
 if [ "$KEEP_DATA" = 0 ]; then
   echo "Project + volume:"
-  if [ "$have_incus" = 1 ] && incus project show "$INCUS_PROJECT" >/dev/null 2>&1; then
+  if [ "$project_exists" = 1 ]; then
     while IFS=$'\t' read -r approved_pool approved_volume; do
       [ -n "$approved_volume" ] || continue
       guard_resource volume "$approved_volume" "$approved_pool"
@@ -171,7 +174,7 @@ if [ "$KEEP_DATA" = 0 ]; then
 
   echo "Bridge + storage pool:"
   if [ "$have_incus" = 1 ]; then
-    others="$(incus list --all-projects -c n -f csv 2>/dev/null | grep -v '^$' || true)"
+    others="$(incus list --all-projects --format json | jq -r 'map(.name)[]')" || incus_unread 'the remaining Incus instances'
     if [ "$KEEP_SHARED" = 1 ]; then
       warn "other registered local yards exist — keeping shared bridge '$BRIDGE' and pool '$STORAGE_POOL'"
     elif [ -n "$others" ]; then
@@ -182,7 +185,7 @@ if [ "$KEEP_DATA" = 0 ]; then
       while IFS= read -r removed_bridge; do
         [ "$removed_bridge" != "$BRIDGE" ] || bridge_gone=1
       done <<< "$removed_bridges"
-      incus storage show "$STORAGE_POOL" --project default >/dev/null 2>&1 || pool_gone=1
+      incus_has_object 'storage pool' /1.0/storage-pools "$STORAGE_POOL" || pool_gone=1
     fi
   fi
 fi

@@ -40,6 +40,48 @@ incus_instance_columns() { # <project> <instance> <columns> [timeout]
 
 power_state() { incus_instance_columns "$1" "$2" s; } # <project> <instance>
 
+# The helpers below tell absence from a failed read: only a successful list without the object
+# means that it is absent. Those that name die or incus_unread end the script, so call them in
+# the script's own shell, never in $(...) or a pipeline.
+incus_unread() { die "could not read $1 from Incus; once Incus answers, run the same command again"; }
+
+# Whether an API collection such as /1.0/projects lists <name>: 0 yes, 1 no, 2 unread.
+incus_lists() { # <collection> <name> [timeout]
+  local body rc=0
+  body="$(${3:+timeout "$3"} incus query "$1")" || return 2
+  jq -en --arg name "$2" 'input | if type == "array" then . else error("not a list") end
+    | any(.[]; (split("?")[0] | split("/")[-1]) == ($name | @uri))' <<<"$body" >/dev/null || rc=$?
+  [ "$rc" -le 1 ] || return 2
+  return "$rc"
+}
+
+# Dies when the collection cannot be read.
+incus_has_object() { # <kind> <collection> <name>
+  local rc=0
+  incus_lists "$2" "$3" || rc=$?
+  [ "$rc" != 2 ] || incus_unread "whether $1 '$3' exists"
+  return "$rc"
+}
+
+# power_state that is also empty when the whole project is absent.
+incus_instance_state() { # <project> <instance> [timeout]
+  local rc=0
+  incus_instance_columns "$1" "$2" s "${3:-}" && return 0 # plain return keeps the old status in a trap
+  incus_lists /1.0/projects "$1" "${3:-}" || rc=$?
+  [ "$rc" = 1 ]
+}
+
+# Set YARD_STATE, empty when the yard does not exist. Dies when it cannot be read.
+incus_read_yard_state() {
+  YARD_STATE="$(incus_instance_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" \
+    || incus_unread "the state of yard instance '$YARD_INSTANCE_NAME'"
+}
+yard_is_running() { incus_read_yard_state; [ "$YARD_STATE" = RUNNING ]; }
+incus_require_yard() { # <what to run first>
+  incus_read_yard_state
+  [ -n "$YARD_STATE" ] || die "instance '$YARD_INSTANCE_NAME' missing — run $1 first"
+}
+
 # Succeeds only for a managed instance whose init has never finished:
 # initialized=false without the completion mark. A yard from a release before
 # the mark has initialized=true. Any failed read is not never-initialized.
@@ -432,7 +474,8 @@ power_start_guarded() { # <project> <instance> <bridge...>
       printf 'Optional owner publication waiting for address: %s\n' "$publication_wait"
     fi
   fi
-  current="$(power_state "$project" "$instance")"
+  current="$(power_state "$project" "$instance")" \
+    || { power_fail "could not read the power state of $project/$instance from Incus; it was not started, retry"; return 1; }
   if [ "$current" != RUNNING ]; then
     # QEMU reads raw.qemu.conf only when it starts, and Incus refuses to change
     # it on a running VM: the engine writes the owner value of a stopped VM here.

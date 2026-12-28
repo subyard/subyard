@@ -50,8 +50,7 @@ svc_usage_error() {
 
 svc_require_yard_running() {
   incus_preflight
-  incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1 \
-    || die "instance '$YARD_INSTANCE_NAME' missing — run '$(yard_cmd_hint) init' first"
-  [ "$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" = RUNNING ] \
+  incus_require_yard "'$(yard_cmd_hint) init'"
+  [ "$YARD_STATE" = RUNNING ] \
     || die "yard is not running — start it: $(yard_cmd_hint) start"
 }

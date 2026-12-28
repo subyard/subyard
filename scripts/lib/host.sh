@@ -141,6 +141,27 @@ incus_has_device() { # <instance|profile> <name> <project> <device>
   grep -Fxq -- "$4" <<<"$names"
 }
 
+# Whether the yard has this device with these properties. "", "false" and an unset property are
+# equal. A failed read ends the script, so the rule of incus_has_device applies here and below.
+yard_device_is() { # <device> <property=value>...
+  local device="$1" body rc=0
+  shift
+  body="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT")" \
+    || incus_unread "device '$device' of the yard"
+  jq -en --arg device "$device" 'def set: if . == null or . == "false" then "" else . end;
+    (input.devices | if type == "object" then .[$device] else error("no device map") end) as $live
+    | $live != null and all($ARGS.positional[]; index("=") as $at | .[$at + 1:] as $want
+      | .[:$at] as $key | ($live[$key] | set) == ($want | set))' --args "$@" <<<"$body" >/dev/null || rc=$?
+  [ "$rc" -le 1 ] || incus_unread "device '$device' of the yard"
+  return "$rc"
+}
+
+yard_config_is() { # <key> <value, empty for unset>
+  local value
+  value="$(incus config get "$YARD_INSTANCE_NAME" "$1" --project "$INCUS_PROJECT")" || incus_unread "yard setting $1"
+  [ "$value" = "$2" ]
+}
+
 # Detach a published route. Succeeds only after a read shows that it is gone.
 incus_detach_route() { # <instance> <project> <device>
   local names
@@ -212,7 +233,9 @@ incus_wait_yard_agent() { # <message> [hint]
 }
 
 incus_project_has_isolated_images() {
-  [ "$(incus project get "$1" features.images 2>/dev/null)" != false ]
+  local images
+  images="$(incus project get "$1" features.images)" || incus_unread "the image settings of project '$1'"
+  [ "$images" != false ]
 }
 
 # --- NetworkManager guard --------------------------------------------------------------------
@@ -886,8 +909,10 @@ ufw_yard_rules_remove() {
   local bridge="${1:?bridge is required}" rules="${SUBYARD_UFW_RULES_FILE:-/etc/ufw/user.rules}" status
   command -v ufw >/dev/null 2>&1 || return 0
   [[ "$bridge" =~ ^[A-Za-z0-9_.:-]+$ ]] || return 2
-  incus network list --project default -f json | jq -e --arg bridge "$bridge" \
-    'all(.[]; .name != $bridge)' >/dev/null || return 1
+  # Without incus no Incus bridge can exist.
+  ! command -v incus >/dev/null 2>&1 \
+    || incus network list --project default -f json | jq -e --arg bridge "$bridge" \
+      'all(.[]; .name != $bridge)' >/dev/null || return 1
   ufw --force delete allow in on "$bridge" to any port 67 proto udp || return
   ufw --force delete allow in on "$bridge" to any port 53 || return
   ufw --force route delete allow in on "$bridge" || return

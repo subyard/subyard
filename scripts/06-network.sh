@@ -57,15 +57,12 @@ if [ "$mode" != apply ]; then
   # A released guard, a missing bridge or a guard NetworkManager has not read is drift for the apply below.
   nm_guard_file_current "$NM_GUARD_CONF" "$BRIDGE" || exit 1
   [ "$ufw_active" = 0 ] || ufw_yard_rules_present "$BRIDGE" || exit 1
-  instance_exists=0
-  incus info "$YARD_INSTANCE_NAME" --project "$INCUS_PROJECT" >/dev/null 2>&1 && instance_exists=1
-  [ "$mode" != verify ] || [ "$instance_exists" = 1 ] || exit 0
-  [ "$instance_exists" = 1 ] || exit 1
-  instance_state="$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")"
+  incus_read_yard_state
+  [ "$mode" != verify ] || [ -n "$YARD_STATE" ] || exit 0
   # Desired power is restored by init's finalizer. A stopped instance is already safe for this
   # stage: network convergence owns the host NM/UFW/route guards, not physical lifecycle state.
   # A live instance still has to expose an address before the network stage can be considered ready.
-  case "$instance_state" in
+  case "$YARD_STATE" in
     STOPPED) exit 0 ;;
     RUNNING) ;;
     *) exit 1 ;;

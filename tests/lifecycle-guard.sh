@@ -29,7 +29,10 @@ session_state() {
 }
 case "${1:-}" in
   info) exit 0 ;;
-  list) [ "${*: -1}" != ns ] || printf '%s,' "$2"; cat "$MOCK_INCUS_STATE" ;;
+  query) exit 1 ;;
+  list)
+    if [ "${MOCK_UNREAD_AFTER_FENCE:-0}" = 1 ] && grep -Fxq ssh-quiesce "$MOCK_INCUS_LOG"; then exit 1; fi
+    [ "${*: -1}" != ns ] || printf '%s,' "$2"; cat "$MOCK_INCUS_STATE" ;;
   exec)
     case "$*" in
       *'systemctl is-active'*)
@@ -208,6 +211,14 @@ profile_start_line="$(grep -nFx profile-start "$MOCK_INCUS_LOG" | cut -d: -f1)"
 restore_line="$(grep -nFx ssh-restore "$MOCK_INCUS_LOG" | cut -d: -f1)"
 [ "$restore_line" -lt "$profile_start_line" ] \
   || fail "active-window refusal resumed the profile before restoring SSH"
+# A cancelled stop starts the listener again when it can no longer read the yard state.
+reset_case
+MOCK_VSCODE_STATE=active
+rc=0
+MOCK_UNREAD_AFTER_FENCE=1 "$ROOT/scripts/lifecycle-guard.sh" stop > "$TMP/out" 2>&1 || rc=$?
+[ "$rc" = 79 ] || fail "an unreadable state changed the refusal of a cancelled stop: $rc"
+grep -Fxq ssh-restore "$MOCK_INCUS_LOG" || fail 'an unreadable state left the SSH listener stopped'
+grep -Fxq profile-start "$MOCK_INCUS_LOG" || fail 'an unreadable state left the profile paused'
 reset_case
 MOCK_VSCODE_STATE=active
 export MOCK_DIAGNOSTICS_RC=1

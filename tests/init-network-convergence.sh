@@ -82,11 +82,10 @@ case "$*" in
   info) exit 0 ;;
   "network list local: --project default --format json") printf '[{"name":"incusbr0","type":"bridge","managed":true}]\n' ;;
   "project list local: --format json"|"list local: --all-projects --format json") printf '[]\n' ;;
-  "info yard --project subyard")
-    [ "${MOCK_INSTANCE_EXISTS:-1}" = 1 ]
-    ;;
+  "query /1.0/projects") exit 1 ;;
   "list yard --project subyard -f csv -c ns")
-    printf 'yard,%s\n' "${MOCK_INSTANCE_STATE:-STOPPED}"
+    [ "$MOCK_INSTANCE_EXISTS" != unread ] || exit 1
+    [ "$MOCK_INSTANCE_EXISTS" = 0 ] || printf 'yard,%s\n' "${MOCK_INSTANCE_STATE:-STOPPED}"
     ;;
   "list yard --project subyard -f csv -c n4")
     # A prefix-matched neighbour's address never stands in for the yard's.
@@ -170,6 +169,9 @@ if MOCK_INSTANCE_EXISTS=0 bash "$ROOT/scripts/06-network.sh" --check; then
 fi
 MOCK_INSTANCE_EXISTS=0 bash "$ROOT/scripts/06-network.sh" --verify \
   || fail "fresh-init network verify rejected an instance created by a later stage"
+if MOCK_INSTANCE_EXISTS=unread bash "$ROOT/scripts/06-network.sh" --verify; then
+  fail "network verify took an unreadable instance for an absent one"
+fi
 
 # Planning treats a released guard, a missing bridge or a guard NetworkManager has not read as
 # drift, even while NetworkManager's configuration passes the guard rule, so init repairs it.

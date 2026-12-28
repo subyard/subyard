@@ -15,6 +15,11 @@ export PATH="$TMP/bin:$PATH" MOCK_ROWS="$TMP/rows"
 cat > "$TMP/bin/incus" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "$1 ${2:-}" = 'query /1.0/projects' ]; then
+  [ -s "$MOCK_ROWS.projects" ] || exit 1
+  cat "$MOCK_ROWS.projects"; exit
+fi
+[ "$1" != info ] || exit 0
 [ "$1 $3 $4 $5 $6 $7" = 'list --project subyard -f csv -c' ] || { printf 'unexpected incus call: %s\n' "$*" >&2; exit 90; }
 [ -s "$MOCK_ROWS.fail" ] && exit 1
 cat "$MOCK_ROWS.$8"
@@ -37,7 +42,26 @@ printf x > "$MOCK_ROWS.fail"
 rc=0
 power_state subyard yard >/dev/null || rc=$?
 [ "$rc" != 0 ] || fail 'a failed Incus read became an absent instance'
+# A failed state read means an absent yard only when the project list proves it.
+require() { ( . "$ROOT/scripts/lib/ui.sh"; . "$ROOT/scripts/lib/host.sh"; . "$ROOT/scripts/lib-service.sh"; svc_require_yard_running ) 2>&1; }
+refused() { # <case> <text>
+  local output
+  if output="$(require)"; then fail "$1: the yard was accepted"; fi
+  grep -Fq "$2" <<<"$output" || fail "$1: $output"
+}
+refused 'unreadable projects' "could not read the state of yard instance 'yard'"
+printf 'null\n' > "$MOCK_ROWS.projects"
+refused 'malformed projects' "could not read the state of yard instance 'yard'"
+printf '["/1.0/projects/default","/1.0/projects/subyard"]\n' > "$MOCK_ROWS.projects"
+refused 'unreadable yard' "could not read the state of yard instance 'yard'"
+printf '["/1.0/projects/default","/1.0/projects/subyard-hermes"]\n' > "$MOCK_ROWS.projects"
+refused 'absent project' 'missing — run'
 rm -f "$MOCK_ROWS.fail"
+refused 'stopped yard' 'yard is not running'
+printf 'yard-hermes,RUNNING\n' > "$MOCK_ROWS.ns"
+refused 'absent yard' 'missing — run'
+printf 'yard,RUNNING\n' >> "$MOCK_ROWS.ns"
+require >/dev/null || fail 'a running yard was refused'
 
 # Product scripts do not read one instance's status or address by prefix.
 if grep -rnE 'incus list "\$(YARD_INSTANCE_NAME|instance|INSTANCE)"' \

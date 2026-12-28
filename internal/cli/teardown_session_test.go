@@ -17,7 +17,7 @@ func TestTeardownSessionGuardAllowsUnfinishedAndUnavailableGuestsProtectsActive(
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, state := range []string{"absent", "unavailable", "uninstalled", "idle", "active", "unsupported", "malformed", "fence-failed", "pause-failed", "probe-unavailable", "paused-active", "paused-cleared", "late-failure", "vanished", "stopped"} {
+	for _, state := range []string{"absent", "unavailable", "uninstalled", "idle", "active", "unsupported", "malformed", "fence-failed", "pause-failed", "probe-unavailable", "paused-active", "paused-cleared", "late-failure", "vanished", "stopped", "unreadable", "project-absent", "late-unreadable"} {
 		t.Run(state, func(t *testing.T) {
 			fixture := newFixture(t, withCommands("scripts/profile-services.sh"))
 			root := filepath.Join(fixture.Root, "scripts")
@@ -31,7 +31,7 @@ func TestTeardownSessionGuardAllowsUnfinishedAndUnavailableGuestsProtectsActive(
 			fixture.Exec().On(testkit.Match{Tool: "scripts/profile-services.sh", Args: []string{"--pause"}}, testkit.Reply{Script: `
 printf '%s\n' "$1" >> "$GUARD_LOG"
 [ "$GUARD_STATE" != pause-failed ] || exit 9
-case "$GUARD_STATE" in paused-*|late-failure|vanished|stopped) printf 'fixture\n' ;; esac
+case "$GUARD_STATE" in paused-*|late-*|vanished|stopped) printf 'fixture\n' ;; esac
 `}).On(testkit.Match{Tool: "scripts/profile-services.sh", Args: []string{"--resume", "fixture"}}, testkit.Reply{Script: `printf '%s\n' "$1" >> "$GUARD_LOG"`})
 			log := filepath.Join(root, "events")
 			script := `set -euo pipefail
@@ -39,10 +39,17 @@ have_incus=1; INCUS_PROJECT=selected; PROJ=(--project selected); SCRIPT_DIR="$1"
 die() { printf '%s\n' "$*" >&2; exit 1; }
 yard_cmd_hint() { printf 'yard -Y fixture'; }
 timeout() { [ "$1" = 5s ] || exit 9; shift; "$@"; }
+incus_unread() { die "could not read $1"; }
 sleep() { :; }
 incus() {
+  if [ "$1" = query ]; then
+    [ "$GUARD_STATE" != project-absent ] || { printf '["/1.0/projects/default"]\n'; return; }
+    return 1
+  fi
   [ "$2" = selected ] && [ "$4" = selected ] || exit 9
   if [ "$1" = list ]; then
+    case "$GUARD_STATE" in unreadable|project-absent) return 1 ;; esac
+    if [ "$GUARD_STATE" = late-unreadable ] && [ -e "$GUARD_LOG.power" ]; then return 1; fi
     if [ ! -e "$GUARD_LOG.power" ] && [ "$GUARD_STATE" != absent ]; then printf 'yard-selected-neighbour,STOPPED\nselected,RUNNING\n'; fi
     if [ -e "$GUARD_LOG.power" ] && [ "$GUARD_STATE" = stopped ]; then printf 'selected,STOPPED\n'; fi
     return 0
@@ -79,7 +86,7 @@ incus() {
 . "$2"
 teardown_session_guard selected
 case "$GUARD_STATE" in
-  late-failure|vanished|stopped)
+  late-*|vanished|stopped)
     PROJ=(--project replacement); YARD_INSTANCE_NAME=replacement
     [ "$GUARD_STATE" = late-failure ] || : > "$GUARD_LOG.power"
     die 'later cleanup failed'
@@ -91,14 +98,14 @@ trap - EXIT
 			child := exec.Command("bash", "-c", script, "guard", root, helper)
 			child.Env = append(os.Environ(), "GUARD_STATE="+state, "GUARD_LOG="+log)
 			output, err := child.CombinedOutput()
-			blocked := state == "active" || state == "unsupported" || state == "malformed" || state == "fence-failed" || state == "pause-failed" || state == "paused-active" || state == "late-failure" || state == "vanished" || state == "stopped"
+			blocked := state == "active" || state == "unsupported" || state == "malformed" || state == "fence-failed" || state == "pause-failed" || state == "paused-active" || state == "late-failure" || state == "vanished" || state == "stopped" || state == "unreadable" || state == "late-unreadable"
 			if blocked && err == nil || !blocked && err != nil {
 				t.Fatalf("state=%s err=%v output=%s", state, err, output)
 			}
 			expected := []testkit.Call{}
-			if state != "absent" && state != "unavailable" && state != "unsupported" && state != "malformed" && state != "fence-failed" {
+			if state != "absent" && state != "unavailable" && state != "unsupported" && state != "malformed" && state != "fence-failed" && state != "unreadable" && state != "project-absent" {
 				expected = append(expected, testkit.Call{Tool: "scripts/profile-services.sh", Args: []string{"--pause"}})
-				if state == "paused-active" || state == "late-failure" {
+				if state == "paused-active" || state == "late-failure" || state == "late-unreadable" {
 					expected = append(expected, testkit.Call{Tool: "scripts/profile-services.sh", Args: []string{"--resume", "fixture"}})
 				}
 			}
@@ -112,7 +119,7 @@ trap - EXIT
 				(state == "active" || state == "paused-active") && !strings.Contains(string(output), "idle multiplexed connection of a 'yard remote add' controller closes itself within 60 s") {
 				t.Fatalf("active refusal does not name the cause and repair: %s", output)
 			}
-			if (state == "active" || state == "fence-failed" || state == "pause-failed" || state == "paused-active" || state == "late-failure") && !strings.Contains(string(content), "restore") {
+			if (state == "active" || state == "fence-failed" || state == "pause-failed" || state == "paused-active" || state == "late-failure" || state == "late-unreadable") && !strings.Contains(string(content), "restore") {
 				t.Fatalf("active refusal did not restore SSH: %s", content)
 			}
 			if !blocked && strings.Contains(string(content), "--resume") {
@@ -121,7 +128,7 @@ trap - EXIT
 			if (state == "vanished" || state == "stopped" || state == "uninstalled") && (strings.Contains(string(content), "restore") || strings.Contains(string(content), "--resume")) {
 				t.Fatalf("restored unavailable target or originally inactive listeners: %s", content)
 			}
-			if (state == "paused-active" || state == "late-failure") && !strings.Contains(string(content), "--resume") {
+			if (state == "paused-active" || state == "late-failure" || state == "late-unreadable") && !strings.Contains(string(content), "--resume") {
 				t.Fatalf("failed teardown stranded paused owner service: %s", content)
 			}
 			if state == "paused-cleared" && strings.Count(string(content), "probe\n") != 2 {

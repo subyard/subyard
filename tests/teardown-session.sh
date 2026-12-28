@@ -66,7 +66,7 @@ run_guard() {
     SCRIPT_DIR="$TMP/scripts"
     ssh_listener_capture() { printf 'capture\n' >> "$MOCK_LOG"; }
     ssh_listener_fence() { printf 'fence\n' >> "$MOCK_LOG"; }
-    ssh_listener_running() { return 1; }
+    ssh_listener_gone() { return 0; }
     ssh_listener_restore() { :; }
     teardown_ssh_state() { printf 'session-check\n' >> "$MOCK_LOG"; printf 'idle\n'; }
     teardown_session_guard yard-y8

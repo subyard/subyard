@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Bash completion offers the verbs of resource commands such as `yard emu` after a leading yard selector.
+- When Incus cannot be read, setup, start, stop, teardown and resource commands say so and stop. Before, some
+  of them took the yard for a missing or stopped one, and teardown could skip its check for open SSH sessions.
 
 ### Isolated yards beside a deleted Incus project
 

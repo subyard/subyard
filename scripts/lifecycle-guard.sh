@@ -40,10 +40,8 @@ done
 [ "$reconcile" = 0 ] || case "$action" in start | stop) ;; *) die "--reconcile needs start or stop" ;; esac
 
 incus_preflight "$action"
-incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1 \
-  || die "instance '$YARD_INSTANCE_NAME' missing — run '$(yard_cmd_hint) init' first"
+incus_require_yard "'$(yard_cmd_hint) init'"
 
-state() { power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME"; }
 BRIDGE="${INCUS_BRIDGE:-${INCUS_NETWORK:-incusbr0}}"
 if [ "$publication_retry" = 1 ]; then
   [ "$action" = start ] && [ "$force" = 0 ] && [ "$reconcile" = 0 ] || die 'publication retry needs ordinary start'
@@ -108,7 +106,8 @@ case "$action" in
     fi
     ;;
   stop)
-    cur="$(state)"
+    incus_read_yard_state
+    cur="$YARD_STATE"
     if [ "$cur" = RUNNING ]; then
       if [ "$force" = 0 ] && [ "$reconcile" = 0 ]; then
         quiesce_rc=0
