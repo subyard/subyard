@@ -769,7 +769,7 @@ func (runtime *Runtime) prepareTerminal(
 					err = runtime.materializeCredential(ctx, ownerScope, owner, true)
 				}
 				if err != nil {
-					return fmt.Errorf("credential %q is %s, but %s may still hold its value; fix the cause, then run yard keys materialize --all: %w", credentialID, state, path, err)
+					return fmt.Errorf("credential %q is %s, but %s may still hold its value; fix the cause, then run %s keys materialize --all: %w", credentialID, state, path, YardCommand(runtime.config.Program, runtime.config.Context), err)
 				}
 			}
 			fmt.Fprintf(runtime.config.Stderr, "  [ ok ] credential %q is %s\n", credentialID, state)
