@@ -240,7 +240,8 @@ as soon as anyone requests an emulator, provisions, prunes or stops the pool. A 
 - **Shared identity:** all leases of one prepared emulator have the same Android ID and advertising ID. Use `--fresh` with
   `run`, `acquire` or `view` for a newly booted device, for example to test the first boot, to register with
   Google Play services, or when two leases must look like different devices to a server.
-- **Failed load:** the lease boots fresh within the same 20 minutes. After two failed loads in a row the pool removes that prepared emulator.
+- **Failed load:** the lease boots fresh within the same 20 minutes, or fails when a loaded emulator does not become ready in
+  that time. After two such failures in a row the pool removes that prepared emulator.
 - **Disk:** at most three, about 4.3 GB each, in `/var/lib/subyard-android/prepared`. The least recently used goes first, also when
   a lease or an image download needs the space. One that is older than seven days is replaced after its next use.
   `yard emu cache prune` removes all that no lease uses.

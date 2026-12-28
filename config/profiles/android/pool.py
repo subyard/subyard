@@ -537,22 +537,18 @@ class Prepared:
                        files={str(path.relative_to(stage)): path.lstat().st_size for path in files},
                        bytes=sum(path.lstat().st_blocks * 512 for path in files))
         atomic(stage / 'prepared.json', receipt)
-        for parent, _, names in os.walk(stage):
-            for name in names:
-                os.chown(Path(parent) / name, os.geteuid(), os.getegid())
-                os.chmod(Path(parent) / name, 0o444)
-                sync(Path(parent) / name)
-            os.chmod(parent, 0o555)
-            sync(parent)
+        for path in [*stage.rglob('*'), stage]:
+            os.chown(path, os.geteuid(), os.getegid())
+            os.chmod(path, 0o555 if path.is_dir() else 0o444)
         return receipt
 
-    def publish(self, stage, receipt, pinned):
+    def publish(self, stage, receipt):
         destination = self.root / f"{receipt['key']}-{receipt['built']}"
         stage.rename(destination)
         self.used(destination)
         sync(self.root)
         # A base of the same device and image goes first, then the least recently used one.
-        for path, other in sorted(self.unused(pinned | {destination.name}),
+        for path, other in sorted(self.unused({destination.name}),
                                   key=lambda item: item[1]['request'] != receipt['request']):
             if other['request'] == receipt['request'] or len(self.bases()) > PREPARED_LIMIT:
                 self.remove(path)
@@ -1428,7 +1424,7 @@ class Runtime:
         self.wait_for_boot_id(slot, cancel, BOOT_TIMEOUT, first)
         self.wait_for_boot(slot, cancel, GUEST_CORES, time.monotonic())
         self.wait_for_quiet(slot, cancel)
-        facts = dict(boot_id=self.wait_for_boot_id(slot, cancel, SNAPSHOT_LOAD_LIMIT), received_bytes=self.usage(slot)[0])
+        facts = dict(boot_id=self.wait_for_boot_id(slot, cancel, SNAPSHOT_LOAD_LIMIT))
         self.capture(slot, stage)
         return facts
 
@@ -2010,6 +2006,7 @@ class Pool:
                     'busy', 'all Android emulator slots are occupied')
         # Resolve outside the state lock; no image is removed/downloaded before reservation pins it.
         image = self.images.resolve(request)
+        self.interrupt()  # A slow answer leaves time for a new build to start.
         with self.lock:
             self.cancelled = {key: expiry for key, expiry in self.cancelled.items() if expiry > self.clock()}
             require(digest not in self.cancelled, 'cancelled', 'allocation was cancelled before reservation')
@@ -2143,7 +2140,7 @@ class Pool:
                     slot['start'] = 'snapshot'
                 return
             except PoolError as exc:
-                if cancel.is_set() or exc.code != 'boot':
+                if cancel.is_set() or exc.code not in ('boot', 'boot_timeout'):
                     raise
                 report_failure(exc)
                 self.runtime.kill(slot)
@@ -2152,6 +2149,7 @@ class Pool:
                     self.prepared.load_failed(base, str(exc))
                     slot.update(base=None, start_reason=f'the prepared emulator did not load: {exc}')
                     self.prepared.sweep(self.pins())
+                require(exc.code == 'boot', exc.code, str(exc))  # A timeout leaves no time for another boot.
                 limit = dict(timeout=max(1, BOOT_TIMEOUT - (time.monotonic() - started)))
         self.runtime.start(slot, image, cancel, **limit)
         with self.lock:
@@ -2218,9 +2216,12 @@ class Pool:
                     raise
             self.runtime.kill(slot)
             self.runtime.stop(slot)
+            for path in [*stage.rglob('*'), stage]:  # Several GB: a lease waits for one file at most.
+                require(not cancel.is_set(), 'cancelled', 'preparation cancelled')
+                sync(path)
             with self.lock:
                 require(not cancel.is_set(), 'cancelled', 'preparation cancelled')
-                self.prepared.publish(stage, receipt, self.pins())
+                self.prepared.publish(stage, receipt)  # No lease runs: each one ends the build first.
                 stage = None
                 if key in self.demand:
                     self.demand[key]['leases'] = 0

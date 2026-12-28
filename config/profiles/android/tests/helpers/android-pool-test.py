@@ -3277,7 +3277,7 @@ class BuilderRuntime(Runtime):
             raise self.build_error
         (stage / 'snapshots').mkdir()
         (stage / 'snapshots/ram.bin').write_bytes(b'memory')
-        return dict(boot_id='saved', received_bytes=1)
+        return dict(boot_id='saved')
 
     def start(self, slot, image, cancel, base=None, timeout=None):
         self.starts.append((base and base.name, timeout, set(self.running)))
@@ -3529,17 +3529,68 @@ class PreparedEmulators(unittest.TestCase):
         self.assertEqual(self.names(), [])
         self.assertIn('failed to start twice', self.reason())
 
-    def test_busy_host_after_a_proven_load_is_no_failure_of_the_base(self):
+    def test_whole_base_is_synced_before_its_name_and_a_lease_stops_that(self):
+        real_sync, synced, cancelling = poolmod.sync, set(), False
+
+        def sync(path):
+            path = Path(path)
+            if path.name.startswith('build-') or path.parent.name.startswith('build-') or path.name == 'ram.bin':
+                synced.add(path.name)
+                self.assertFalse(any(poolmod.Prepared.NAME.fullmatch(name) for name in self.names()))
+                if cancelling and len(self.runtime.starts) > starts + 1:  # After the check load.
+                    late.append(path)
+                    self.assertTrue(self.pool.lock.acquire(timeout=10))  # A lease can get in.
+                    self.pool.lock.release()
+                    self.pool.cancel['001'].set()
+            real_sync(path)
+
+        starts, late = 0, []
+        with patch.object(poolmod, 'sync', sync):
+            cancelling = True
+            starts = len(self.runtime.starts) + 2  # Two leases come first.
+            self.build()
+            self.assertEqual((len(late), self.names(), self.pool.prepared.failures), (1, [], {}))
+            cancelling = False
+            synced.clear()
+            self.build()
+        self.assertEqual(len(self.names()), 1)
+        self.assertLessEqual({'ram.bin', 'snapshots', 'prepared.json'}, synced)
+        self.assertTrue(any(name.startswith('build-') for name in synced))
+
+    def test_build_started_while_a_lease_resolves_its_image_ends_first(self):
+        self.config['size'] = 1
+        self.restart()
+        self.lease()
+        self.lease()
+        self.runtime.block = build = threading.Event()
+        resolve = self.images.resolve
+
+        def slow(request):
+            self.idle()
+            self.until(lambda: self.runtime.running, 'the build did not start')
+            self.runtime.block = None
+            return resolve(request)
+
+        try:
+            with patch.object(self.images, 'resolve', slow):
+                allocation = self.lease()
+        finally:
+            build.set()
+        self.assertEqual((allocation['start'], self.runtime.starts[-1][2], self.names()), ('fresh', set(), []))
+
+    def test_busy_host_fails_the_lease_and_twice_removes_the_base(self):
         self.runtime.load_error = poolmod.PoolError('boot_timeout', 'Android boot did not settle')
         self.build()
         base, = self.names()
-        token, starts = secrets.token_hex(32), len(self.runtime.starts)
-        self.pool.reserve({}, token, self.owner)
-        self.settle()
-        with self.assertRaisesRegex(poolmod.PoolError, 'did not settle'):
-            self.pool.allocation(token)
-        self.assertEqual((len(self.runtime.starts), self.names()), (starts + 1, [base]))
-        self.assertEqual((self.pool.prepared.load_failures, self.pool.prepared.failures), ({}, {}))
+        self.assertEqual(self.pool.prepared.failures, {})  # The check load was proven, which is enough.
+        for left in ([base], []):
+            token, starts = secrets.token_hex(32), len(self.runtime.starts)
+            self.pool.reserve({}, token, self.owner)
+            self.settle()
+            with self.assertRaisesRegex(poolmod.PoolError, 'did not settle'):
+                self.pool.allocation(token)
+            self.assertEqual((len(self.runtime.starts), self.names()), (starts + 1, left))  # No second boot.
+        self.assertIn('failed to start twice', self.reason())
 
     def test_build_that_ends_with_an_error_frees_its_slot_after_its_files(self):
         self.config['size'] = 1
@@ -3721,10 +3772,7 @@ class PreparedRuntime(unittest.TestCase):
         self.assertEqual([command[-6:-1] for command in commands[2:]], [['-u', '-b', 'userdata-qemu.img', '-F', 'raw']])
         self.assertEqual(commands[1][-4:-1], ['snapshot', '-a', 'base'])
         store = poolmod.Prepared(self.root / 'store', lambda: 1)
-        with patch.object(poolmod, 'sync', side_effect=poolmod.sync) as synced:
-            store.seal(stage, dict(key='a' * 64, boot_id=self.BOOT))
-        # Every file and directory reaches the disk before the base can get its name.
-        self.assertLessEqual({stage, *stage.rglob('*')}, {Path(call.args[0]) for call in synced.call_args_list})
+        store.seal(stage, dict(key='a' * 64, boot_id=self.BOOT))
         store.remove(self.root / 'already-gone')
         poolmod.shutil.rmtree(self.home)
 
