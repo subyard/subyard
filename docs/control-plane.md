@@ -2960,9 +2960,8 @@ current ACL when an interrupted relabel left that as the only drift. Incus keeps
 restricted yard unchanged, so a running yard keeps its name label until it next starts. An endpoint
 commit keys the yard's endpoints by ID. Exclusive credentials are assigned to `HostID/<id>`;
 `yard keys sync` republishes this host's assignments of the selected yard by name with the next
-epoch, and a move asks the target through `_keys-exchange yard-id` and assigns by name when the
-target does not report an ID. A yard without an ID, and an entry of a yard whose marker differs,
-keep names. Rollback to 0.35.0 or older is refused by the `core:yard-stores` boundary.
+epoch. `_keys-exchange yard-id` answers the `keys move` of releases through 0.43.0. A yard without an
+ID, and an entry of a yard whose marker differs, keep names. Rollback to 0.35.0 or older is refused by the `core:yard-stores` boundary.
 
 ### Credential ledger
 
@@ -2984,7 +2983,7 @@ the client was sending refuses it.
 
 The public revision shape remains `config/keys/revision.schema.json`. Revision DAG, recipient
 intersection, revoke/tombstone behavior, assignment epoch, append-only verification, quarantine,
-local-only isolation, and fail-closed exclusive handoff are conformance contracts.
+local-only isolation, and fail-closed exclusive access are conformance contracts.
 
 ### Profile resources
 
@@ -3410,7 +3409,8 @@ The full matrix covers the following physical boundaries:
    `sync → list → export → remove`, rotate only a test host key, and confirm an unreachable owner
    produces the documented diagnostic/cache behavior.
 5. On the two E2E VMs, run `keys trust → add synthetic shared/exclusive records → sync →
-   concurrent compatible and incompatible heads → resolve → exclusive move`; verify pinned tools,
+   concurrent compatible and incompatible heads → resolve → delete the exclusive record and add it on
+   the other VM`; verify pinned tools,
    the persistent timer, SSH transport, consumer permissions, redaction, and payload absence from
    argv/env/log/diff.
 6. Remove candidate resources and worktrees; allocation teardown remains an operator action.
@@ -3525,16 +3525,8 @@ Unknown fields, unsupported versions, unsafe relative paths and duplicate consum
   identifies the previous relative consumer path for migration and cleanup. Zone `*` accepts any
   validated credential zone; a single `{zone}` filename
   placeholder expands to that zone. Dynamic paths reserve their parent subtree, and overlapping
-  materialization paths fail before execution. An optional `stop_handler` names a shipped executable
-  that receives dispatcher path, yard context and zone, with no credential payload. The internal
-  exchange boundary invokes it only after consent and requires successful stop verification before
-  publishing an exclusive assignment. Hook output is bounded and discarded; cancellation terminates
-  its process group. Core owns protected storage, transfer and generic format validation.
-- `credential_import_exclusions` declares up to 32 alternatives, each containing 1–8 literal
-  slash-delimited directory fragments of at most 256 bytes. Import rejects a canonical source path
-  when all fragments of any alternative occur anywhere in it, in any order. Fragments are normalized
-  directory names, without traversal, wildcards or control characters. Only shipped declarations
-  supply this policy; generic coding-tool authentication-store exclusions remain core-owned.
+  materialization paths fail before execution. Core owns protected storage, transfer and generic format
+  validation.
 - `setup` declares nonsecret fields, prompts, config filename and an owned credential consumer.
   Interactive init and scoped profile enable/setup prepare these inputs before their single confirmation. They check
   descriptor/config/source drift before applying; automation never answers profile prompts.

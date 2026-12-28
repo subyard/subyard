@@ -627,7 +627,7 @@ func KeysExact(definition command.Definition, arguments []string) bool {
 		return false
 	}
 	switch arguments[0] {
-	case "rollback", "revoke", "delete", "materialize", "sync", "trust", "untrust", "move":
+	case "rollback", "revoke", "delete", "materialize", "sync", "trust", "untrust":
 		return true
 	case "resolve":
 		return slices.Contains(arguments[1:], "--choose") && !slices.Contains(arguments[1:], "--rotate")

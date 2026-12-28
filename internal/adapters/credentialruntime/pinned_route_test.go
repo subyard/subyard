@@ -214,25 +214,8 @@ func TestPinnedPeerNeverFallsBack(t *testing.T) {
 	if _, err := runtime.gitWithPeerEnvironment(t.Context(), peer, "fetch", "-q", pinnedTestDestination+":/srv/shared.git"); err == nil {
 		t.Fatal("the fixture host has no repository")
 	}
-	if _, err := runtime.callPeerContext(t.Context(), peer, "second", []string{"_keys-exchange", "identity"}); err != nil {
-		t.Fatal(err)
-	}
-	head, err := runtime.publish(t.Context(), sharedLedger, revisionSpec{
-		Label: "fixture", Kind: "token", Zone: "qa", Consumer: "fixture-env", State: "active",
-		RecipientActors: []string{runtime.actorID(), peer.ActorID}, Exclusive: true, Syncable: true,
-		AuthorityHost: runtime.actorID(), AssignedYard: runtime.ownKey(), AssignmentEpoch: 1,
-	}, []byte("TOKEN=synthetic\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := runtime.Prepare(t.Context(), "", []string{"move", head.CredentialID, "@build"}); err != nil {
-		t.Fatal(err)
-	}
-	calls := fixture.calls(t)
-	for _, call := range []string{"git-upload-pack", "second", "yard-id"} {
-		if !strings.Contains(calls, call) {
-			t.Errorf("no %s call over the pinned route:\n%s", call, calls)
-		}
+	if !strings.Contains(fixture.calls(t), "git-upload-pack") {
+		t.Errorf("no ledger call over the pinned route:\n%s", fixture.calls(t))
 	}
 
 	fixture.registered = false

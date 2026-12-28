@@ -127,29 +127,6 @@ func (definition *Definition) validateSemantic() error {
 		if consumer.LegacyPath != "" && (consumer.Format != "rsa-private-key-with-settings" || !relative(consumer.LegacyPath) || strings.ContainsAny(consumer.LegacyPath, "{}") || consumer.LegacyPath == consumer.Path) {
 			return errors.New("invalid legacy credential path")
 		}
-		if consumer.StopHandler != "" {
-			if err := validateExecutableName(consumer.StopHandler); err != nil {
-				return fmt.Errorf("credential stop handler: %w", err)
-			}
-		}
-	}
-	if len(definition.CredentialImportExclusions) > 32 {
-		return errors.New("too many profile credential import exclusions")
-	}
-	for _, fragments := range definition.CredentialImportExclusions {
-		if len(fragments) == 0 || len(fragments) > 8 {
-			return errors.New("credential import exclusion requires bounded directory fragments")
-		}
-		for _, fragment := range fragments {
-			if len(fragment) < 3 || len(fragment) > 256 || !strings.HasPrefix(fragment, "/") || !strings.HasSuffix(fragment, "/") {
-				return errors.New("credential import exclusion requires slash-delimited directory fragments")
-			}
-			for _, part := range strings.Split(fragment[1:len(fragment)-1], "/") {
-				if !domain.SafeID(part) {
-					return errors.New("invalid credential import exclusion directory fragment")
-				}
-			}
-		}
 	}
 	for _, path := range definition.ManagedPaths {
 		if path.Root != "data" && path.Root != "operator" {

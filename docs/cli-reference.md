@@ -140,7 +140,6 @@ Host-side encrypted credential ledger:
   rollback <credential-id> <revision-id>
   revoke <credential-id> | delete <credential-id>
   resolve <credential-id> --choose <revision>|--rotate [--file PATH]
-  move <credential-id> @peer
 
 Consumer none keeps credentials encrypted without materializing a file.
 Secret values are read only after confirmation from a protected file, stdin or a silent TTY.

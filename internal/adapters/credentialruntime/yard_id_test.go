@@ -36,40 +36,6 @@ func TestExclusiveConsumersAcceptAnAssignmentByStableYardID(t *testing.T) {
 	}
 }
 
-// After a rollback from the release that assigns exclusive credentials by
-// stable yard ID, moving one to the yard it is assigned to resumes instead of
-// stopping its consumer and publishing another epoch, and a call to the
-// assigned yard addresses it by name.
-func TestMoveTreatsAnAssignmentByThisYardsIDAsThisYard(t *testing.T) {
-	const yardID = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
-	runtime := credentialFixture(t)
-	identity := installCredentialIdentity(t, runtime)
-	runtime.config.Context, runtime.config.ContextID = "work", yardID
-	head := credentialMetadata("host-fixture-000000000001-aaaaaaaa", identity.ActorID, 1)
-	head.Exclusive, head.AuthorityHost = true, identity.ActorID
-	head.AssignedYard, head.AssignmentEpoch = identity.ActorID+"/"+yardID, 1
-	writeCredentialRecord(t, runtime, sharedLedger, head)
-	plan, err := runtime.planMove(context.Background(), head.CredentialID, "work")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !plan.resume || plan.targetAssignment != head.AssignedYard {
-		t.Fatalf("a move to the assigned yard is a handoff: %+v", plan)
-	}
-
-	log := filepath.Join(testkit.TempDir(t), "calls")
-	dispatcher := filepath.Join(runtime.config.RepositoryRoot, "dispatcher")
-	writeCredentialFile(t, dispatcher, "#!/bin/sh\nprintf '%s\\n' \"$*\" >>"+log+"\n", 0o700)
-	runtime.config.Dispatcher = dispatcher
-	if err := runtime.stopAssignedConsumer(context.Background(), head.AssignedYard, "fixture-env", "demo"); err != nil {
-		t.Fatal(err)
-	}
-	calls, err := os.ReadFile(log)
-	if err != nil || !strings.HasPrefix(string(calls), "-Y work _keys-exchange stop-consumer ") {
-		t.Fatalf("calls = %q, %v", calls, err)
-	}
-}
-
 // A yard with a stable ID gets exclusive credentials by ID, and keys sync
 // republishes this host's assignments of the yard by name by ID, so they
 // stay the yard's across a rename.
@@ -134,21 +100,6 @@ func TestExclusiveAssignmentsNameThisYardByStableID(t *testing.T) {
 	again, err := runtime.Prepare(ctx, "", []string{"sync"})
 	if err != nil || again.Changed {
 		t.Fatalf("repeated sync = %+v, %v", again, err)
-	}
-}
-
-// A move target reports its stable ID through the exchange; a target whose
-// release does not know the action, or that has no ID, is assigned by name.
-func TestMoveTargetsReportTheirStableYardID(t *testing.T) {
-	const targetID = "1c9d8e7f-2a3b-4c5d-8e9f-0a1b2c3d4e5f"
-	runtime := credentialFixture(t)
-	dispatcher := filepath.Join(runtime.config.RepositoryRoot, "dispatcher")
-	writeCredentialFile(t, dispatcher, "#!/bin/sh\ncase \"$*\" in\n'-Y beta _keys-exchange yard-id') echo "+targetID+" ;;\n'-Y plain _keys-exchange yard-id') echo ;;\n'-Y junk _keys-exchange yard-id') echo junk ;;\n*) echo unknown action >&2; exit 2 ;;\nesac\n", 0o700)
-	runtime.config.Dispatcher = dispatcher
-	for name, want := range map[string]string{"beta": targetID, "plain": "", "junk": "", "older": ""} {
-		if got := runtime.targetYardID(context.Background(), Target{Name: name, Transport: "local"}); got != want {
-			t.Errorf("%s = %q, want %q", name, got, want)
-		}
 	}
 }
 
@@ -221,6 +172,22 @@ func TestMoveSSHPeerYardFollowsAnOwnerYardRename(t *testing.T) {
 	}
 }
 
+// A yard rename publishes the next assignment revision before its commit
+// point, so a payload that cannot be decrypted refuses before it.
+func TestAssignedToYardPreflightsTheRenameRevision(t *testing.T) {
+	runtime := credentialFixture(t)
+	identity := installCredentialIdentity(t, runtime)
+	head := credentialMetadata("host-fixture-000000000001-aaaaaaaa", identity.ActorID, 1)
+	head.Exclusive, head.AuthorityHost = true, identity.ActorID
+	head.AssignedYard, head.AssignmentEpoch = runtime.currentYardID(), 1
+	writeCredentialRecord(t, runtime, sharedLedger, head)
+	_, yard, _ := strings.Cut(head.AssignedYard, "/")
+	assigned, err := runtime.AssignedToYard(context.Background(), yard)
+	if err != nil || len(assigned) != 1 || !strings.Contains(assigned[0].Refusal, "cannot be decrypted") {
+		t.Fatalf("assigned = %+v, %v", assigned, err)
+	}
+}
+
 // A rename refuses an assignment another host governs and names the way out: a
 // deleted credential no longer counts, here or on its authority host.
 func TestYardRenameIgnoresDeletedAssignments(t *testing.T) {
@@ -250,6 +217,75 @@ func TestYardRenameIgnoresDeletedAssignments(t *testing.T) {
 		if _, current, err := runtime.singleHead(ctx, head.CredentialID); err != nil || current.RevisionID != deleted.RevisionID {
 			t.Fatalf("the rename revived a deleted credential: %+v, %v", current, err)
 		}
+	}
+}
+
+// A move that an older release published but did not finish is an ordinary
+// assignment: materialize applies it in both yards, and the private record the
+// older release left under moves/ is not read.
+func TestUnfinishedMoveOfAnOlderReleaseIsApplied(t *testing.T) {
+	ctx := context.Background()
+	runtime, self := pqLedgerFixture(t)
+	actor := self.identity.ActorID
+	runtime.config.Context = "work"
+	head, err := runtime.publish(ctx, sharedLedger, revisionSpec{Label: "moved", Kind: "token", Zone: "demo", Consumer: "fixture-env", State: "active",
+		RecipientActors: []string{actor}, Exclusive: true, Syncable: true, AuthorityHost: actor,
+		AssignedYard: actor + "/work", AssignmentEpoch: 1}, []byte("TOKEN=moved\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runKeys(t, runtime, "materialize", "--all")
+	file, err := runtime.ConsumerPath("fixture-env", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.withLock(ctx, func() error { return runtime.reassign(ctx, sharedLedger, head, actor+"/other") }); err != nil {
+		t.Fatal(err)
+	}
+	writeCredentialFile(t, filepath.Join(runtime.config.Root, "moves", head.CredentialID+".json"), "{", 0o600)
+
+	runKeys(t, runtime, "sync")
+	runKeys(t, runtime, "materialize", "--all")
+	if _, err := os.Lstat(file); !os.IsNotExist(err) {
+		t.Fatalf("the previous yard kept its file: %v", err)
+	}
+	if err := runtime.checkExclusive(ctx, "demo"); err == nil {
+		t.Fatal("the previous yard passes the start guard")
+	}
+	runtime.config.Context = "other"
+	runKeys(t, runtime, "materialize", "--all")
+	if content, err := os.ReadFile(file); err != nil || string(content) != "TOKEN=moved\n" {
+		t.Fatalf("the assigned yard has no file: %q %v", content, err)
+	}
+}
+
+// A yard that holds a credential of another authority host needs a recent
+// exchange with that host, both to write the file and to pass the start guard.
+func TestExclusiveCredentialNeedsAFreshAuthority(t *testing.T) {
+	ctx := context.Background()
+	runtime := credentialFixture(t)
+	identity := installCredentialIdentity(t, runtime)
+	if _, err := runtime.storePeer("peer", credentialPeerIdentity("actor-peer"), "local", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	head := credentialMetadata("actor-peer-000000000001-aaaaaaaa", "actor-peer", 1)
+	head.Exclusive, head.AuthorityHost, head.AssignmentEpoch = true, "actor-peer", 1
+	head.AssignedYard, head.RecipientActors = runtime.currentYardID(), []string{identity.ActorID, "actor-peer"}
+	writeCredentialRecord(t, runtime, sharedLedger, head)
+	if err := runtime.checkExclusive(ctx, head.Zone); err == nil || !strings.Contains(err.Error(), "is stale; sync keys") {
+		t.Fatalf("guard without an exchange: %v", err)
+	}
+	if err := runtime.materializeAll(ctx, "", true); err == nil || !strings.Contains(err.Error(), "no fresh authority exchange") {
+		t.Fatalf("materialize without an exchange: %v", err)
+	}
+	if err := runtime.writeState("peer", true, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.checkExclusive(ctx, head.Zone); err != nil {
+		t.Fatal(err)
 	}
 }
 

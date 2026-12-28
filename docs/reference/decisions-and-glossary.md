@@ -714,7 +714,7 @@ catch-up does.
 
 Safe DAG merges include union/descendant/same-value/revoke-wins. Different concurrent values
 remain multihead until explicit resolution and block materialization. Exclusive credentials have
-authority/assignment epochs and fail-closed supported staging handoff; hostile stale runtime
+authority/assignment epochs and a fail-closed start guard; hostile stale runtime
 fencing would require separate proxy enforcement. Mode 0600 files are atomic consumers, not
 portable source authority. Runtime secrets are exact-target read-only files, never public
 config/argv/Docker environment/cache. Empty generic host-secret mount does not imply coding

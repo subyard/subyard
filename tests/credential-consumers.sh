@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Host-free credential consumers: materialization on two hosts, convergence of concurrent changes and
-# the exclusive handoff, with a synthetic consumer whose handler proves that its service stopped.
+# an exclusive credential that another yard takes over.
 set -euo pipefail
 export TMPDIR="${SUBYARD_RUN_TEMP:-/tmp}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -12,12 +12,6 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 setup_credential_context "$TMP"
 setup_test_repository "$TMP/synthetic" "$ROOT"
 ROOT="$TMP/synthetic/runtime"
-profile="$ROOT/config/profiles/synthetic"
-jq '.consumers[0].stop_handler = "consumer-stop.sh"' "$profile/profile.json" > "$TMP/profile.json"
-install -m 0644 "$TMP/profile.json" "$profile/profile.json"
-# shellcheck disable=SC2016 # The handler expands its own arguments.
-printf '#!/bin/sh\nprintf "%%s %%s\\n" "$2" "$3" >> "%s"\n' "$TMP/consumer-stops" > "$profile/consumer-stop.sh"
-chmod 0755 "$profile/consumer-stop.sh"
 for context in one two one_alt; do bootstrap_keys "$context" >/dev/null; done
 yard_one keys trust @two --yes >/dev/null
 yard_two keys trust @one --yes >/dev/null
@@ -113,8 +107,8 @@ yard_one keys auto-sync pause @two --yes >/dev/null
 jq -e '.manualOnly == true' "$SUBYARD_KEYS_ROOT/one/peers/two.json" >/dev/null || fail 'auto-sync pause failed'
 yard_one keys auto-sync resume @two --yes >/dev/null
 
-# Exclusive ciphertext may replicate, but only the assigned yard materializes it. A cooperative handoff
-# removes the old consumer, publishes an authority epoch, and makes the old start guard fail closed.
+# Exclusive ciphertext may replicate, but only the assigned yard materializes it and passes the start guard.
+# Another yard takes the credential over when it is deleted and added there, on another host or on this one.
 printf 'exclusive-bot-token' | yard_one keys add exclusive-bot --kind telegram --zone exclusive \
   --consumer synthetic-consumer --exclusive --yes >/dev/null
 exclusive_id="$(yard_one keys list | awk -F '\t' '$8=="exclusive-bot" {print $1}')"
@@ -125,61 +119,29 @@ yard_one keys materialize exclusive --yes >/dev/null
 yard_one keys sync @two --now --yes >/dev/null
 [ -r "$TMP/consumer-one/fixture/exclusive.env" ] || fail 'assigned exclusive consumer was not materialized'
 [ ! -e "$TMP/consumer-two/fixture/exclusive.env" ] || fail 'unassigned peer materialized an exclusive consumer'
-mv "$SUBYARD_KEYS_ROOT/two/shared.git" "$SUBYARD_KEYS_ROOT/two/shared.git.handoff-offline"
-if yard_one keys move "$exclusive_id" @two --yes >"$TMP/handoff-offline.out" 2>&1; then
-  fail 'exclusive handoff reported success while its target was offline'
-fi
-grep -Fq 'handoff was published' "$TMP/handoff-offline.out" \
-  || fail 'offline handoff did not reach assignment publication'
-[ ! -e "$TMP/consumer-one/fixture/exclusive.env" ] || fail 'published handoff kept the old exclusive consumer'
-[ ! -e "$TMP/consumer-two/fixture/exclusive.env" ] || fail 'offline handoff materialized an unconfirmed target'
-mv "$SUBYARD_KEYS_ROOT/two/shared.git.handoff-offline" "$SUBYARD_KEYS_ROOT/two/shared.git"
-yard_one keys move "$exclusive_id" @two --yes >/dev/null
-grep -Fxq 'one exclusive' "$TMP/consumer-stops" || fail 'handoff did not stop the old consumer first'
-[ ! -e "$TMP/consumer-one/fixture/exclusive.env" ] || fail 'handoff kept the old exclusive consumer'
-[ "$(cat "$TMP/consumer-two/fixture/exclusive.env")" = exclusive-bot-token ] || fail 'handoff did not materialize the target'
-if yard_one keys check-exclusive exclusive >"$TMP/old-grant.out" 2>&1; then fail 'old exclusive owner passed the start guard'; fi
-yard_two keys check-exclusive exclusive >/dev/null || fail 'new exclusive owner failed a fresh authority grant'
-cp "$SUBYARD_KEYS_ROOT/two/state/one.json" "$TMP/two-state-one.json"
-jq '.lastSuccess=1' "$TMP/two-state-one.json" > "$SUBYARD_KEYS_ROOT/two/state/one.json"
-chmod 0600 "$SUBYARD_KEYS_ROOT/two/state/one.json"
-if yard_two keys check-exclusive exclusive >"$TMP/stale-grant.out" 2>&1; then
-  fail 'stale exclusive authority grant passed the start guard'
-fi
-grep -Fq 'authority grant' "$TMP/stale-grant.out" || fail 'stale authority rejection was unclear'
-install -m 0600 "$TMP/two-state-one.json" "$SUBYARD_KEYS_ROOT/two/state/one.json"
+yard_one keys check-exclusive exclusive >/dev/null || fail 'exclusive owner failed the start guard'
+if yard_two keys check-exclusive exclusive >"$TMP/unassigned.out" 2>&1; then fail 'unassigned yard passed the start guard'; fi
 
-# A move away from an unreachable holder publishes, then fails until a rerun reaches that holder.
-mv "$SUBYARD_KEYS_ROOT/two/shared.git" "$SUBYARD_KEYS_ROOT/two/shared.git.holder-offline"
-for attempt in first rerun; do
-  if yard_one keys move "$exclusive_id" @one --yes >"$TMP/holder-offline-$attempt.out" 2>&1; then
-    fail "move away from an offline holder reported success ($attempt)"
+take_over() { # OLD NEW: one exclusive credential goes from yard OLD to yard NEW
+  if printf 'exclusive-bot-token' | "yard_$2" keys add taken --kind telegram --zone exclusive \
+    --consumer synthetic-consumer --exclusive --yes >"$TMP/early-add.out" 2>&1; then
+    fail "yard $2 added an exclusive consumer that yard $1 holds"
   fi
-  grep -Fq 'rerun keys move' "$TMP/holder-offline-$attempt.out" \
-    || fail "move away from an offline holder gave no rerun guidance ($attempt)"
-done
-mv "$SUBYARD_KEYS_ROOT/two/shared.git.holder-offline" "$SUBYARD_KEYS_ROOT/two/shared.git"
-yard_one keys move "$exclusive_id" @one --yes >/dev/null || fail 'rerun after the holder returned failed'
-if yard_two keys check-exclusive exclusive >"$TMP/revoked-holder.out" 2>&1; then
-  fail 'previous holder passed the start guard after the rerun'
-fi
-[ ! -e "$TMP/consumer-two/fixture/exclusive.env" ] || fail 'previous holder kept its exclusive consumer'
-[ "$(cat "$TMP/consumer-one/fixture/exclusive.env")" = exclusive-bot-token ] \
-  || fail 'rerun did not materialize the new holder'
-
-# Two yard contexts on one physical host share crypto identity and history but keep distinct
-# assignment/materialization targets; no self-trust record is needed.
-printf 'same-host-exclusive' | yard_one keys add same-host-bot --kind telegram --zone same-host \
-  --consumer synthetic-consumer --exclusive --yes >/dev/null
-same_host_id="$(yard_one keys list | awk -F '\t' '$8=="same-host-bot" {print $1}')"
-yard_one keys materialize same-host --yes >/dev/null
-yard_one keys move "$same_host_id" @one_alt --yes >/dev/null
-[ ! -e "$TMP/consumer-one/fixture/same-host.env" ] || fail 'same-host handoff kept the old consumer'
-[ "$(cat "$TMP/consumer-one-alt/fixture/same-host.env")" = same-host-exclusive ] \
-  || fail 'same-host handoff did not materialize the target context'
-same_host_head="$(find "$SUBYARD_KEYS_ROOT/one/shared/records/$same_host_id" -name '*.json' -printf '%p\n' | sort | tail -n1)"
-[ "$(jq -r '.assignedYard' "$same_host_head")" = "$actor_one/one_alt" ] \
-  || fail 'same-host handoff lost the yard context'
+  "yard_$1" keys delete "$exclusive_id" --yes >/dev/null
+  [ ! -e "$TMP/consumer-${1/_/-}/fixture/exclusive.env" ] || fail "yard $1 kept the deleted exclusive consumer"
+  yard_one keys sync @two --now --yes >/dev/null
+  printf 'exclusive-bot-token' | "yard_$2" keys add taken --kind telegram --zone exclusive \
+    --consumer synthetic-consumer --exclusive --yes >/dev/null
+  exclusive_id="$("yard_$2" keys list | awk -F '\t' '$8=="taken" && $4=="active" {print $1}')"
+  "yard_$2" keys materialize exclusive --yes >/dev/null
+  yard_one keys sync @two --now --yes >/dev/null
+  [ "$(cat "$TMP/consumer-${2/_/-}/fixture/exclusive.env")" = exclusive-bot-token ] || fail "yard $2 has no exclusive consumer"
+  "yard_$2" keys check-exclusive exclusive >/dev/null || fail "yard $2 failed the start guard"
+  if "yard_$1" keys check-exclusive exclusive >"$TMP/old-owner.out" 2>&1; then fail "yard $1 passed the start guard"; fi
+}
+take_over one two
+take_over two one
+take_over one one_alt
 
 yard_one keys delete "$shared_id" --yes >/dev/null
 [ ! -e "$TMP/consumer-one/fixture/canonical.env" ] || fail 'tombstone kept the local consumer copy'
@@ -189,4 +151,4 @@ yard_one keys sync @two --now --yes >/dev/null
   || fail 'tombstone did not synchronize'
 
 assert_credential_outputs_private "$secret" "$blocked_prod" exclusive-bot-token
-printf 'ok: credential consumers converge and an exclusive handoff stops the old holder\n'
+printf 'ok: credential consumers converge and another yard takes an exclusive one over\n'

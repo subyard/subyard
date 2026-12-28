@@ -94,7 +94,6 @@ type Runtime struct {
 	retiredConsumers []profile.Consumer // of removed profiles; stored credentials still name them
 	retiredOwners    map[string]string  // the removed profile of each retired consumer
 	consumerOwners   map[string]profile.Definition
-	importExclusions [][]string
 	env              map[string]string
 
 	idDirectory    string
@@ -187,7 +186,6 @@ func New(config Config) (*Runtime, error) {
 	consumerIDs := map[string]bool{"none": true}
 	var consumerPaths []string
 	for _, definition := range definitions {
-		runtime.importExclusions = append(runtime.importExclusions, definition.CredentialImportExclusions...)
 		for _, consumer := range definition.Consumers {
 			if consumerIDs[consumer.ID] {
 				return nil, fmt.Errorf("credential consumer ID collision: %s", consumer.ID)

@@ -31,8 +31,7 @@ when the host is not connected or not pinned, does not answer, has another key o
 HostID, when another connected host has the same key, or when a yard of the same name leads elsewhere.
 After a confirmed `yard host repair` the peer follows the new key; after `yard host remove` its sync
 refuses until the host is added again. The peer name is the HostID in lowercase, with characters other
-than `a-z`, `0-9`, `_` and `-` replaced by `-`; use it in the other `keys` commands. The peer's default
-yard receives the assignments of `keys move`.
+than `a-z`, `0-9`, `_` and `-` replaced by `-`; use it in the other `keys` commands.
 
 The pin is recorded under `routes/` in the keys root. Releases up to 0.42.1 ignore that record: after a
 rollback the same peer is reached through the ordinary SSH configuration and `known_hosts`. A peer on
@@ -93,16 +92,13 @@ sync transfer the complete connection as encrypted data. Interactive `yard init`
 identifiers and PEM path in one confirmed setup; trusted peers restore them without reentering the
 identifiers. Ordinary init also migrates a protected legacy local JSON and key-only entry while
 preserving local-only scope. Broad `.codex`, `.claude` and OAuth credential paths are rejected.
-A profile can also exclude source paths through its shipped
-[`credential_import_exclusions`](control-plane.md#profile-resources): a matching canonical source is rejected before any contents are read.
 
 A credential whose consumer belonged to a removed profile, such as `staging-env`, `qa-secrets` and
 `qa-pool` of the removed `openclaw`, stays encrypted in the ledger. It still syncs, rotates and is
 listed, but no command writes its file any more, and new credentials cannot use the consumer. A file
 written earlier stays until `yard keys delete` or `yard keys revoke` removes it with the credential;
-the file of an exclusive credential also goes when the credential is assigned to another yard. `yard keys
-move` refuses such a credential, because Subyard can no longer stop what uses it on the old yard. Add the
-value again with `--consumer none`, then delete the old credential.
+the file of an exclusive credential also goes when another yard gets the assignment. To keep using the
+value, add it again with `--consumer none`, then delete the old credential.
 
 ## Merge and recovery rules
 
@@ -137,21 +133,24 @@ hangs blocks only that command. Use `auto-sync pause|resume` for an active route
 credential synchronization.
 
 Exclusive credentials have an authority host and a `host-id/yard-context` assignment epoch.
-`move <id> @peer` first invokes the old consumer's shipped profile stop hook and verifies it stopped, publishes the new assignment,
-then syncs and refreshes the old assigned host and syncs/materializes the target. Missing handlers, unreachable owners and failed stop verification
-abort before publishing a new assignment. Other ledger writes on the authority host continue while
-the old yard stops; if one changes the credential meanwhile, the move refuses without publishing,
-the old consumer stays stopped, and a rerun plans the move again. A move reports success only after the old host accepted the
-new assignment and its yard refreshed. When it stops after publishing, it fails with "rerun keys move";
-a rerun repeats the sync and refresh of the previous assignment and the target. The authority host
-names that previous assignment in a private record under `moves/` in its keys root, written before
-publishing and removed once that host applied the move. Without the record (a move started by an
-older release), a rerun synchronizes only the target and says so; `yard keys sync --now` then
-delivers the assignment to peer hosts. Until the old host
-applies the new assignment, its consumer stays stopped and its start guard passes for at most
-`SUBYARD_KEYS_AUTHORITY_MAX_AGE` (1 hour by default) after its last authority exchange.
-A rerun needs a trusted active route to the previous host. When that host is gone for good, rotate the
-value at its source, since that host may still hold it, and move the credential to another yard.
+The yard that runs `keys add --exclusive` holds the credential, and its host is the authority.
+
+To give the credential to another yard, delete it and add it there:
+
+1. Have the value ready, because no command prints a stored one. Better, replace it at its source: the
+   old host has already read it.
+2. Stop what uses the credential in the old yard, then run `yard -Y OLD keys delete ID`. It also removes
+   the credential's file.
+3. If the new yard is on another host, run `yard keys sync --now` on the side that is `role=active`.
+4. In the new yard, run `yard -Y NEW keys add LABEL --exclusive` with the same `--kind`, `--zone` and
+   `--consumer`, then `yard -Y NEW keys materialize --all` to write the consumer's file. While the old
+   credential is active, `add` refuses the same consumer and zone.
+
+When an older release published a move with its former `keys move` but did not finish it, the new
+assignment is already in the ledger. Run `yard keys sync --now`, then `yard -Y NAME keys materialize --all`
+for the old and the new yard. The old yard then loses the file and the new yard gets it. A leftover record
+under `moves/` in the keys root is not used and holds no secret.
+
 A resource that uses an exclusive credential checks its authority grant before it starts and fails
 closed without a fresh one. This is cooperative control-
 plane fencing; a manually kept-alive process on a compromised or partitioned host requires an external
