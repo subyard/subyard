@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- With the `subyard-dev` profile, new login shells of the developer and the agents started from them find `cargo`,
+  `rustc` and `rustup` even when their dotfiles replaced the lines that Rust's installer wrote. In an existing yard
+  this starts after `yard -Y NAME provision subyard-dev`.
+
 ## 0.44.0
 
 - When `yard init` cannot continue a developer rename because of the `git-fetch` or `telemetry` profile,
