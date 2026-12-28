@@ -15,7 +15,7 @@ import sys
 import time
 
 from discovery import (NESTED_BUDGET, Root, ScanLimit, _git_probe, _open_dir, _same_directory, absence, discover,
-                       include_known, nested_repositories)
+                       include_known, nested_repositories, path_warning)
 
 SCAN_BUDGET = 20
 
@@ -83,7 +83,10 @@ def nested(arguments):
     deadline = time.monotonic() + NESTED_BUDGET
     scan = discover(arguments.workspaces, deadline=deadline)
     found, warnings = nested_repositories(scan, deadline)
-    return {"paths": found, "errors": scan.errors, "warnings": warnings}
+    # A caller may decode JSON strictly as UTF-8; it would then look for another path.
+    undecodable = [path for path in found if path != path.encode(errors="replace").decode()]
+    return {"paths": [path for path in found if path not in undecodable], "errors": scan.errors,
+            "warnings": warnings + path_warning("Repositories whose path is not UTF-8 are not added", undecodable)}
 
 
 def main():

@@ -86,7 +86,7 @@ class DiscoveryTests(unittest.TestCase):
         self.addCleanup(lambda: closed.exists() and closed.chmod(0o755))
         scan = search(self.workspaces)
         self.assertEqual([], scan.errors)
-        self.assertEqual(["Directory cannot be searched for repositories: " + str(closed)], scan.warnings)
+        self.assertEqual(["Directories that cannot be searched for repositories: 1, such as " + str(closed)], scan.warnings)
         self.assertEqual(["Sample", "healthy"], [r.name for r in scan.projects[0].roots])
         self.assertIsNone(absence(scan, str(nested)))
         include_known(scan, [str(nested)], time.monotonic() + 20)
@@ -94,6 +94,22 @@ class DiscoveryTests(unittest.TestCase):
         closed.chmod(0o755)
         shutil.rmtree(closed)
         self.assertTrue(absence(scan, str(nested)))
+
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses directory permissions")
+    def test_many_unusable_directories_give_one_warning_of_each_kind(self):
+        for index in range(20):
+            broken = self.root / f"broken-{index:02}"
+            broken.mkdir()
+            (broken / ".git").write_text("gitdir: /nonexistent\n")
+            closed = self.root / f"closed-{index:02}"
+            closed.mkdir(mode=0)
+            self.addCleanup(closed.chmod, 0o755)
+        init_git(self.root / "healthy")
+        scan = search(self.workspaces)
+        self.assertEqual(([], ["Sample", "healthy"]), (scan.errors, [r.name for r in scan.projects[0].roots]))
+        first = lambda kind: ", ".join(str(self.root / f"{kind}-0{index}") for index in range(3))
+        self.assertEqual(["Directories that cannot be searched for repositories: 20, such as " + first("closed"),
+                          "Repositories that Git could not verify: 20, such as " + first("broken")], scan.warnings)
 
     def test_git_root_does_not_stop_scan_and_symlink_targets_are_not_discovered(self):
         init_git(self.root)

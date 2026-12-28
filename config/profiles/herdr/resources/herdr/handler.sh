@@ -207,7 +207,8 @@ User=$DEV_USER
 # An earlier helper restored by a rollback fails the condition, which skips the run.
 ExecCondition=$helper discover --supported
 ExecStart=$helper discover
-TimeoutStartSec=100
+# The search may take 60 s and two verifications 20 s each; the rest is for the lock and Core.
+TimeoutStartSec=150
 UMask=0077
 Nice=10
 EOF

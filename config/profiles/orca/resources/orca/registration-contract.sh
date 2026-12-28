@@ -55,16 +55,24 @@ registration_host_name() {
 }
 
 render_registration_hook() {
-  local version host_name mode="${1:-sync}" launch_command=':' reset_command=':'
+  local version host_name mode="${1:-sync}" launch_command=':' reset_command=':' search_command='found=' replaced_command=':'
   version="$(registration_contract_version)" || return 1
   host_name="$(registration_host_name)" || return 1
   if [ "$mode" != discover ]; then
     launch_command="/usr/bin/python3 -B $ORCA_REGISTRATION/settings.py --launch-defaults --deadline \"\$launch_deadline\""
     reset_command="/usr/bin/python3 -B $ORCA_REGISTRATION/settings.py --reset-chats --deadline \"\$deadline\""
+  else
+    search_command="systemctl is-active --quiet $ORCA_UNIT || exit 0
+# The search only suggests paths. It runs before the lock, so an installation need not wait for it.
+found=\"\$(timeout 60 /usr/bin/python3 -B $ORCA_REGISTRATION/main.py search)\" ||
+  found='{\"paths\":[],\"warnings\":[\"Search for nested repositories failed\"]}'"
+    # An installation during the search is no failure; the next run uses the new helper.
+    replaced_command="[ ! -s $ORCA_REGISTRATION_DIGEST ] || exit 0"
   fi
   cat <<SYNC_HEAD
 #!/usr/bin/env bash
 set -euo pipefail
+$search_command
 # One budget below the dispatcher's 120 seconds: lock wait up to 10 s, required launch
 # defaults until 40 s, registration and cleanup until 95 s, the resumable chat reset until 110 s.
 read -r launch_deadline registration_deadline deadline < <(/usr/bin/python3 -c 'import time; now = time.monotonic(); print(now + 40, now + 95, now + 110)')
@@ -74,6 +82,7 @@ flock -s -w 10 9 || {
   exit 1
 }
 [ "\$(cat $ORCA_REGISTRATION_DIGEST 2>/dev/null)" = "$version" ] || {
+  $replaced_command
   printf "Orca project helper is stale or incomplete; run 'yard init' first\n" >&2
   exit 1
 }
@@ -85,7 +94,7 @@ launch_status=0
 $launch_command || launch_status=1
 /usr/bin/python3 -B $ORCA_REGISTRATION/claude_copy.py || true
 # main.py exits with strict readiness; the hook succeeds from the validated settlement.
-report="\$(/usr/bin/python3 -B $ORCA_REGISTRATION/main.py $mode --host-name '$host_name' --deadline "\$registration_deadline")" || true
+report="\$(/usr/bin/python3 -B $ORCA_REGISTRATION/main.py $mode --host-name '$host_name' --deadline "\$registration_deadline" <<<"\$found")" || true
 if ! jq -e '(.ready | type == "boolean") and (.settled | type == "boolean") and (.errors | type == "array") and (.warnings | type == "array")' <<<"\$report" >/dev/null; then
   printf 'Orca project registration failed; run yard orca status\n' >&2
   exit 1
@@ -114,7 +123,8 @@ User=${DEV_USER:-dev}
 Group=${DEV_USER:-dev}
 Environment=HOME=/home/${DEV_USER:-dev}
 ExecStart=$ORCA_REGISTRATION/discover
-TimeoutStartSec=100
+# The search may take 60 s and the registration after it 95 s.
+TimeoutStartSec=170
 UMask=0077
 Nice=10
 UNIT

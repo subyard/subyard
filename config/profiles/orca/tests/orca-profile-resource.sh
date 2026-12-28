@@ -1140,8 +1140,17 @@ mkdir -p "$hook_dir/registration" "$hook_dir/bin"
 printf '#!/bin/sh\nexit 0\n' >"$hook_dir/bin/systemctl"
 chmod 0755 "$hook_dir/bin/systemctl"
 cat >"$hook_dir/registration/main.py" <<'PY'
-import os, sys
+import fcntl, os, sys
+if sys.argv[1] == "search":
+    # An installation can take its exclusive lock while the search runs.
+    with open(os.environ["ORCA_TEST_HOOK_DIR"] + "/lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if os.environ.get("ORCA_TEST_HOOK_REPLACE"):
+        open(os.environ["ORCA_TEST_HOOK_DIR"] + "/digest", "w").write("newer")
+    print("found-by-search")
+    raise SystemExit()
 assert sys.argv[sys.argv.index("--deadline") + 1]
+assert sys.stdin.read().strip() == ("found-by-search" if sys.argv[1] == "discover" else "")
 open(os.environ["ORCA_TEST_HOOK_SETTINGS"], "a").write("registration\n")
 print(os.environ["ORCA_TEST_HOOK_REPORT"])
 raise SystemExit(int(os.environ["ORCA_TEST_HOOK_EXIT"]))
@@ -1181,7 +1190,7 @@ run_hook() {
   local mode="$1" report="$2" exit_code="$3"
   rm -f "$hook_dir/settings-ran"
   PATH="$hook_dir/bin:$PATH" ORCA_TEST_HOOK_REPORT="$report" ORCA_TEST_HOOK_EXIT="$exit_code" \
-    ORCA_TEST_HOOK_SETTINGS="$hook_dir/settings-ran" "$hook_dir/$mode" \
+    ORCA_TEST_HOOK_SETTINGS="$hook_dir/settings-ran" ORCA_TEST_HOOK_DIR="$hook_dir" "$hook_dir/$mode" \
     >"$hook_dir/out" 2>"$hook_dir/err" </dev/null
 }
 protected='{"ready":false,"settled":true,"registered":1,"total":1,"errors":[],"warnings":[],"cleanup":[{"path":"/srv/workspaces/removed/src","reason":"repository belongs to another execution host","nextAction":"Inspect the exact repository in Orca; Subyard retains it","removedProject":true,"retention":"protected"}]}'
@@ -1192,6 +1201,11 @@ grep -Fq 'Orca cleanup pending: /srv/workspaces/removed/src: repository belongs 
   "$hook_dir/err" || fail 'settled hook omitted the pending cleanup line'
 run_hook discover "$protected" 1 || fail 'discovery failed for settled protected cleanup'
 [ "$(cat "$hook_dir/settings-ran")" = registration ] || fail 'discovery ran settings'
+cp "$hook_dir/digest" "$hook_dir/digest.saved"
+ORCA_TEST_HOOK_REPLACE=1 run_hook discover "$protected" 1 || fail 'discovery failed because its helper was replaced during the search'
+[ ! -e "$hook_dir/settings-ran" ] || fail 'replaced discovery helper still ran the registration'
+if run_hook sync "$protected" 1; then fail 'sync accepted a stale helper'; fi
+mv "$hook_dir/digest.saved" "$hook_dir/digest"
 if ORCA_TEST_HOOK_LAUNCH_FAIL=1 run_hook sync "$protected" 1; then
   fail 'hook succeeded although required launch defaults failed'
 fi

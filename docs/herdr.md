@@ -129,8 +129,10 @@ search includes `.build` but not directories named `.cache`, `node_modules`,
 `vendor`, `.venv`, `venv` or `__pycache__`, `.git` contents or directory symlinks;
 a checkout there that already has a space keeps it. A search stops after 45 seconds
 and the next one goes in another random order. The journal of
-`subyard-herdr-discovery.service` names a stopped search and directories that
-cannot be searched; neither removes a space.
+`subyard-herdr-discovery.service` names a stopped search, and gives the number and
+first three paths of directories that cannot be searched, new repositories that Git
+could not verify and paths that are not UTF-8. None of these removes a space or stops
+the others from being reconciled.
 
 A checkout proven deleted loses its space together with its tabs once no
 terminal in it is live; until then `yard herdr status` reports pending cleanup.

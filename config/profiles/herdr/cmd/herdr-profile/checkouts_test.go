@@ -377,6 +377,12 @@ func TestNestedCheckoutsAndWorktreesFollowTheirFolders(t *testing.T) {
 	if err := os.RemoveAll(closed); err != nil {
 		t.Fatal(err)
 	}
+	// A broken new .git below src does not stop the removal.
+	broken := filepath.Join(src, "broken")
+	if err := os.MkdirAll(broken, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(broken, ".git"), []byte("gitdir: /nonexistent\n"), 0o644)
 	if err := discoverCheckouts(socket, workspaces); err != nil {
 		t.Fatal(err)
 	}

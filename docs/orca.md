@@ -380,7 +380,9 @@ seconds after the previous run ended, so runs never overlap and a longer run onl
 next one. No file contents are read and no search state is kept. A search stops after 45
 seconds with a warning; found and known repositories are still reconciled, nothing is removed
 because of it, and the next run searches in another random order. The journal of
-`subyard-orca-discovery.service` names directories that cannot be searched.
+`subyard-orca-discovery.service` gives the number of directories that cannot be searched and of
+new repositories that Git could not verify, with the first three paths. Neither stops registration
+or cleanup.
 
 Subyard replaces Orca's stock Codex YOLO launch default with an explicit empty
 argument setting. With the default account, Codex then reads the yard's

@@ -786,7 +786,9 @@ reaches other directories next time; one directory is always listed whole. The t
 the end of a run, so runs never overlap. Ignored/hidden/`.build`/fixture directories remain
 discoverable; the dependency and cache names git-fetch skips are not searched, except `.build`.
 Ordinary files are not read/watched individually, directory symlinks and Git internals are not
-traversed. A cut-off or an unreadable directory only warns.
+traversed. A cut-off, an unreadable directory or a new repository Git could not verify only warns, in
+one line per kind; known roots stay strictly verified. Orca searches before it takes the
+registration lock, so an installation does not wait for the search.
 Submodule/worktree Git files work. Lifecycle/explicit commands immediately add canonical root
 and reconcile known roots without full scan. No automatic sessions/diff aggregator.
 

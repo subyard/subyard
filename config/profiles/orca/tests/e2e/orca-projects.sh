@@ -867,10 +867,10 @@ grep -Fq 'project groups and kinds verified' "$STATE/partial-status.out" \
   || die 'an unreadable directory blocked known-root readiness'
 for _ in $(seq 1 60); do
   guest_root journalctl -u subyard-orca-discovery.service --no-pager >"$STATE/partial-journal.out"
-  if grep -Fq "searched for repositories: $clone_root/partial-unreadable" "$STATE/partial-journal.out"; then break; fi
+  if grep -q "searched for repositories: .*$clone_root/partial-unreadable" "$STATE/partial-journal.out"; then break; fi
   sleep 2
 done
-grep -Fq "searched for repositories: $clone_root/partial-unreadable" "$STATE/partial-journal.out" \
+grep -q "searched for repositories: .*$clone_root/partial-unreadable" "$STATE/partial-journal.out" \
   || die 'the discovery journal does not name the unreadable directory'
 pause_discovery
 guest_root chmod 0755 "$clone_root/partial-unreadable"

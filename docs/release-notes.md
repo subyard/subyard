@@ -18,7 +18,7 @@
 - Orca and Herdr find new nested repositories within about a minute and use much less CPU for the search.
   They no longer search directories named `.cache`, `node_modules`, `vendor`, `.venv`, `venv` or
   `__pycache__`; repositories already listed there stay, and `.build` is still searched. `yard orca status`
-  no longer shows search progress; the journal of `subyard-orca-discovery.service` names directories
+  no longer shows search progress; the journal of `subyard-orca-discovery.service` reports directories
   that cannot be searched.
 
 ### Isolated yards beside a deleted Incus project

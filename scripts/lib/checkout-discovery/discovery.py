@@ -295,32 +295,38 @@ def discover(workspaces, deadline=None, max_entries=1000000):
     return scan
 
 
+def path_warning(text, paths):
+    """One line for all paths: a container storage directory can hold hundreds of unreadable ones."""
+    return [f"{text}: {len(paths)}, such as {', '.join(sorted(paths)[:3])}"] if paths else []
+
+
 def nested_repositories(scan, deadline):
     """Walk below each project's src; returns the repository paths found and warnings.
 
     The order is random, so a walk cut off at the deadline reaches other directories in the
     next run. A path that is missing here was not proven absent: only absence() decides that.
+    A repository that Git could not verify only warns, so it does not stop the cleanup of others.
     """
-    found, warnings = [], []
+    found, unreadable, broken, warnings = [], [], [], []
 
     def failed(error):
         # A directory deleted during the walk needs no attention.
         if not isinstance(error, FileNotFoundError):
-            warnings.append(f"Directory cannot be searched for repositories: {error.filename}")
+            unreadable.append(error.filename)
 
-    for project in random.sample(scan.projects, len(scan.projects)):
-        if not project.roots:
-            continue
-        for path, names, files in os.walk(project.root, onerror=failed):
-            if time.monotonic() >= deadline:
-                warnings.append("Search for nested repositories reached its time limit; the next run searches again")
-                return found, warnings
-            if (path != project.root and (".git" in names or ".git" in files)
-                    and observe_root(path, deadline)[0] != "folder"):
-                found.append(path)
-            names[:] = [name for name in names if name not in SKIPPED]
-            random.shuffle(names)
-    return found, warnings
+    roots = [project.root for project in random.sample(scan.projects, len(scan.projects)) if project.roots]
+    for root, (path, names, files) in ((root, item) for root in roots for item in os.walk(root, onerror=failed)):
+        if time.monotonic() >= deadline:
+            warnings.append("Search for nested repositories reached its time limit; the next run searches again")
+            break
+        if path != root and (".git" in names or ".git" in files):
+            kind = observe_root(path, deadline)[0]
+            if kind != "folder":
+                (found if kind == "git" else broken).append(path)
+        names[:] = [name for name in names if name not in SKIPPED]
+        random.shuffle(names)
+    return found, (warnings + path_warning("Directories that cannot be searched for repositories", unreadable)
+                   + path_warning("Repositories that Git could not verify", broken))
 
 
 def include_known(scan, paths, deadline):

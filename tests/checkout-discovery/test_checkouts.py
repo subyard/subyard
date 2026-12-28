@@ -36,6 +36,14 @@ class CheckoutsTests(unittest.TestCase):
         self.assertEqual([str(self.root), str(self.root / "private")],
                          self.roots(self.run_cli("roots", known=report["paths"])))
 
+    def test_nested_path_that_is_not_utf8_is_a_warning_and_not_a_path(self):
+        init_git(self.root / "private")
+        init_git(self.root / os.fsdecode(b"caf\xe9"))
+        report = self.run_cli("nested")
+        self.assertEqual([str(self.root / "private")], report["paths"])
+        self.assertEqual(1, len(report["warnings"]))
+        self.assertIn("not UTF-8", report["warnings"][0])
+
     def test_siblings_report_linked_worktrees_but_not_their_nested_repositories(self):
         directory = self.root.parent
         git(self.root, "worktree", "add", "-q", str(directory / "wt-feature"))
