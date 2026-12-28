@@ -989,7 +989,7 @@ func (runtime *Runtime) materializationChanged(ctx context.Context, zone string)
 			if zone != "" && head.Zone != zone {
 				continue
 			}
-			destination, mapped, err := runtime.materializedPath(head)
+			destination, mapped, err := runtime.materializedPath(ctx, head)
 			if err != nil {
 				return false, err
 			}
@@ -2606,6 +2606,25 @@ func (runtime *Runtime) consumerConflict(ctx context.Context, consumerName, zone
 	return "", nil
 }
 
+// consumerTaken reports whether any head of any credential uses the consumer
+// and zone, also one with a conflict to resolve.
+func (runtime *Runtime) consumerTaken(ctx context.Context, consumerName, zone string) (bool, error) {
+	all, err := runtime.allRecords(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, revisions := range all {
+		for _, credentialID := range credentialIDs(revisions) {
+			if slices.ContainsFunc(credential.Heads(revisions, credentialID), func(head domain.CredentialMetadata) bool {
+				return head.State == "active" && head.Consumer == consumerName && head.Zone == zone
+			}) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 func (runtime *Runtime) materializeAll(ctx context.Context, zone string, automatic bool) error {
 	all, err := runtime.allRecords(ctx)
 	if err != nil {
@@ -2640,7 +2659,7 @@ func (runtime *Runtime) materializeCredential(ctx context.Context, scope ledgerS
 		return fmt.Errorf("%s has %d heads; resolve before materializing", credentialID, len(heads))
 	}
 	head := heads[0]
-	destination, mapped, err := runtime.materializedPath(head)
+	destination, mapped, err := runtime.materializedPath(ctx, head)
 	if err != nil || !mapped {
 		return err
 	}
@@ -2714,9 +2733,17 @@ func (runtime *Runtime) materializeCredential(ctx context.Context, scope ledgerS
 
 // materializedPath is where the head's consumer file is written or removed. An
 // active credential of a removed profile maps to none, so it stays encrypted,
-// unless it is assigned to another yard: then its file here still has to go.
-func (runtime *Runtime) materializedPath(head domain.CredentialMetadata) (string, bool, error) {
+// unless it is assigned to another yard: then its file here still has to go. A
+// deleted or revoked credential maps to none once another credential took over
+// its consumer: the file belongs to that one.
+func (runtime *Runtime) materializedPath(ctx context.Context, head domain.CredentialMetadata) (string, bool, error) {
 	path, mapped, err := runtime.consumerPath(head.Consumer, head.Zone)
+	if err == nil && mapped && head.State != "active" {
+		if _, statErr := os.Lstat(path); statErr == nil {
+			taken, err := runtime.consumerTaken(ctx, head.Consumer, head.Zone)
+			return path, !taken, err
+		}
+	}
 	if err != nil || !mapped || head.State != "active" || !runtime.retiredConsumer(head.Consumer) {
 		return path, mapped, err
 	}
@@ -3156,7 +3183,7 @@ func (runtime *Runtime) materializationSnapshot(ctx context.Context, zone string
 				if zone != "" && head.Zone != zone {
 					continue
 				}
-				path, mapped, err := runtime.materializedPath(head)
+				path, mapped, err := runtime.materializedPath(ctx, head)
 				if err != nil {
 					return nil, err
 				}

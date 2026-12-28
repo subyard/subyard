@@ -220,3 +220,61 @@ func TestMoveSSHPeerYardFollowsAnOwnerYardRename(t *testing.T) {
 		}
 	}
 }
+
+// A rename refuses an assignment another host governs and names the way out: a
+// deleted credential no longer counts, here or on its authority host.
+func TestYardRenameIgnoresDeletedAssignments(t *testing.T) {
+	ctx := context.Background()
+	for _, authority := range []string{"", "host-other"} {
+		runtime := credentialFixture(t)
+		actor := installCredentialIdentity(t, runtime).ActorID
+		runtime.config.Context = "work"
+		head := credentialMetadata(firstNonEmpty(authority, actor)+"-000000000001-aaaaaaaa", firstNonEmpty(authority, actor), 1)
+		head.Exclusive, head.AuthorityHost = true, head.ActorID
+		head.AssignedYard, head.AssignmentEpoch = actor+"/work", 1
+		writeCredentialRecord(t, runtime, sharedLedger, head)
+		assigned, err := runtime.AssignedToYard(ctx, "work")
+		if err != nil || len(assigned) != 1 || authority != "" && !strings.Contains(assigned[0].Refusal, "yard keys delete") {
+			t.Fatalf("assigned = %+v, %v", assigned, err)
+		}
+		deleted := head
+		deleted.RevisionID, deleted.ActorID, deleted.ActorCounter = actor+"-000000000002-bbbbbbbb", actor, 2
+		deleted.State, deleted.Parents = "tombstone", []string{head.RevisionID}
+		writeCredentialRecord(t, runtime, sharedLedger, deleted)
+		if assigned, err := runtime.AssignedToYard(ctx, "work"); err != nil || len(assigned) != 0 {
+			t.Fatalf("a deleted credential refuses the rename: %+v, %v", assigned, err)
+		}
+		if err := runtime.KeyYardByID(ctx, "work", "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"); err != nil {
+			t.Fatal(err)
+		}
+		if _, current, err := runtime.singleHead(ctx, head.CredentialID); err != nil || current.RevisionID != deleted.RevisionID {
+			t.Fatalf("the rename revived a deleted credential: %+v, %v", current, err)
+		}
+	}
+}
+
+// The file of a consumer belongs to the credential that took it over, whatever
+// the order of the credential IDs: the deleted one no longer removes it.
+func TestDeletedCredentialLeavesTheFileOfItsSuccessor(t *testing.T) {
+	ctx := context.Background()
+	runtime := credentialFixture(t)
+	actor := installCredentialIdentity(t, runtime).ActorID
+	deleted := credentialMetadata(actor+"-000000000001-aaaaaaaa", actor, 1)
+	deleted.Consumer, deleted.Zone, deleted.State = "fixture-env", "demo", "tombstone"
+	writeCredentialRecord(t, runtime, sharedLedger, deleted)
+	file, err := runtime.ConsumerPath("fixture-env", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCredentialFile(t, file, "TOKEN=new\n", 0o600)
+	successor := deleted
+	successor.CredentialID, successor.State = "cred-00000000000000000000000000000001", "active"
+	successor.RevisionID, successor.ActorCounter = actor+"-000000000002-bbbbbbbb", 2
+	writeCredentialRecord(t, runtime, sharedLedger, successor)
+	if err := runtime.materializeCredential(ctx, sharedLedger, deleted.CredentialID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(file); err != nil {
+		t.Fatalf("the deleted credential removed its successor's file: %v", err)
+	}
+}
