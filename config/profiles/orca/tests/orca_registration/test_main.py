@@ -23,10 +23,14 @@ class MainTests(unittest.TestCase):
         self.rpc = Catalog()
 
     def run_cli(self, command, *extra):
+        # The hook searches first and hands the result to discover.
+        found = subprocess.run([sys.executable, "-B", str(COMPONENT / "main.py"), "search",
+                                "--workspaces", str(self.workspaces)],
+                               capture_output=True, text=True, timeout=60, check=True).stdout if command == "discover" else ""
         result = subprocess.run([sys.executable, "-B", str(COMPONENT / "main.py"), command,
                                  "--host-name", "owner-host",
                                  "--workspaces", str(self.workspaces), "--state", str(self.state), *extra],
-                                capture_output=True, text=True, timeout=60)
+                                input=found, capture_output=True, text=True, timeout=60)
         self.assertEqual("", result.stderr)
         self.assertEqual(1, len(result.stdout.splitlines()))
         return result.returncode, json.loads(result.stdout)
@@ -201,6 +205,32 @@ class MainTests(unittest.TestCase):
         self.assertEqual((1, 2), (report["registered"], report["total"]))
         self.assertEqual(0, self.run_cli("sync")[0])
         self.assertEqual(1, len(self.rpc.groups))
+
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses directory permissions")
+    def test_discover_only_warns_about_a_directory_it_cannot_search(self):
+        closed = self.root / "closed"
+        closed.mkdir(mode=0)
+        self.addCleanup(closed.chmod, 0o755)
+        init_git(self.root / "nested")
+        self.start_server()
+        code, report = self.run_cli("discover")
+        self.assertEqual((0, 2), (code, report["registered"]), report)
+        self.assertEqual(["Directories that cannot be searched for repositories: 1, such as " + str(closed)],
+                         report["warnings"])
+        self.assertEqual([], self.run_cli("status")[1]["warnings"])
+
+    def test_broken_nested_git_does_not_stop_the_cleanup_of_a_deleted_checkout(self):
+        deleted, broken = self.root / "deleted", self.root / "broken"
+        init_git(deleted)
+        self.start_server()
+        self.assertEqual(2, self.run_cli("discover")[1]["registered"])
+        shutil.rmtree(deleted)
+        broken.mkdir()
+        (broken / ".git").write_text("gitdir: /nonexistent\n")
+        code, report = self.run_cli("discover")
+        self.assertEqual(0, code, report)
+        self.assertEqual([str(self.root)], [repo["path"] for repo in self.rpc.repos])
+        self.assertEqual(["Repositories that Git could not verify: 1, such as " + str(broken)], report["warnings"])
 
     def test_cli_capacity_refuses_new_roots_and_recovers_after_a_slot_is_freed(self):
         # Synthetic native records exercise real CLI/RPC without mass Git roots.

@@ -95,19 +95,25 @@ func runDiscovery(input []byte, args ...string) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
-func discoveryState(dir string) string { return filepath.Join(dir, "discovery") }
-
-// advanceDiscovery runs one bounded, resumable portion of the nested checkout scan.
-func advanceDiscovery(workspaces, dir string) error {
-	output, err := runDiscovery(nil, "advance", "--workspaces", workspaces, "--state", discoveryState(dir))
+// nestedCheckouts searches below each project's src and returns the keys of the
+// repositories it finds. A directory that could not be searched is only a warning.
+func nestedCheckouts(workspaces string) ([]string, error) {
+	output, err := runDiscovery(nil, "nested", "--workspaces", workspaces)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var report struct{ Errors []string }
+	var report struct{ Paths, Errors, Warnings []string }
 	if json.Unmarshal(output, &report) != nil {
-		return errors.New("checkout discovery returned an invalid report")
+		return nil, errors.New("checkout discovery returned an invalid report")
 	}
-	return discoveryErrors(report.Errors)
+	for _, warning := range report.Warnings {
+		fmt.Fprintln(os.Stderr, "Warning: checkout discovery:", strings.ToValidUTF8(warning, "?"))
+	}
+	keys := make([]string, 0, len(report.Paths))
+	for _, path := range report.Paths {
+		keys = append(keys, strings.TrimPrefix(path, workspaces+"/"))
+	}
+	return keys, discoveryErrors(report.Errors)
 }
 
 func discoveryErrors(messages []string) error {
@@ -127,16 +133,16 @@ func knownFolder(workspaces, key string) string {
 	return filepath.Join(workspaces, id, path)
 }
 
-// scanCheckouts reports src, every Git root below it and the Git roots beside it
+// scanCheckouts reports src, the known Git roots below it and the Git roots beside it
 // for each project, and which known checkouts are proven absent. Its error means
 // no inventory; findings that leave other checkouts usable are Problems.
-func scanCheckouts(workspaces, dir string, known []string) (inventory, error) {
+func scanCheckouts(workspaces string, known []string) (inventory, error) {
 	folders := make([]string, 0, len(known))
 	for _, key := range known {
 		folders = append(folders, knownFolder(workspaces, key))
 	}
 	input, _ := json.Marshal(folders)
-	output, err := runDiscovery(input, "roots", "--siblings", "--workspaces", workspaces, "--state", discoveryState(dir))
+	output, err := runDiscovery(input, "roots", "--siblings", "--workspaces", workspaces)
 	if err != nil {
 		return inventory{}, err
 	}

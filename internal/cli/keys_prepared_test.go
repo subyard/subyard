@@ -14,7 +14,7 @@ import (
 
 func TestCredentialExactInvocationTransportBoundary(t *testing.T) {
 	definition := command.Definition{Name: "keys"}
-	for _, args := range [][]string{{"revoke", "id"}, {"--yes", "delete", "id"}, {"resolve", "id", "--choose", "revision"}, {"auto-sync", "pause"}, {"materialize", "--all"}, {"sync", "--all"}, {"rollback", "id", "rev"}, {"trust", "@peer"}, {"untrust", "@peer"}, {"move", "id", "@peer"}} {
+	for _, args := range [][]string{{"revoke", "id"}, {"--yes", "delete", "id"}, {"resolve", "id", "--choose", "revision"}, {"auto-sync", "pause"}, {"materialize", "--all"}, {"sync", "--all"}, {"rollback", "id", "rev"}, {"trust", "@peer"}, {"untrust", "@peer"}} {
 		if !grammar.KeysExact(definition, args) {
 			t.Fatalf("metadata invocation rejected: %v", args)
 		}

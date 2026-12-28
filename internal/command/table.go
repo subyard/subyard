@@ -37,7 +37,7 @@ var table = []Definition{
 		Options: words("--help")},
 	{Name: "keys", Family: FamilyKeys, Remote: RemoteForward, Effect: EffectMutate, Confirmation: ConfirmationDynamic, Visibility: VisibilityPublic,
 		Section: "lifecycle", Completion: "keys", Display: "keys [command]", Summary: "manage the host-only encrypted and versioned credential ledger",
-		Verbs: words("trust untrust add import list status history sync auto-sync materialize rotate rollback revoke delete resolve move"), Options: words("--kind --zone --consumer --file --local-only --exclusive --dry-run --manual-only --all --now --yes --help"), Values: words("--kind --zone --consumer --file --label --choose"), Unlisted: words("--label --choose --rotate")},
+		Verbs: words("trust untrust add import list status history sync auto-sync materialize rotate rollback revoke delete resolve"), Options: words("--kind --zone --consumer --file --local-only --exclusive --dry-run --manual-only --all --now --yes --help"), Values: words("--kind --zone --consumer --file --label --choose"), Unlisted: words("--label --choose --rotate")},
 	{Name: "access", Family: FamilyAccess, Remote: RemoteForward, Effect: EffectMutate, Confirmation: ConfirmationDynamic, Visibility: VisibilityPublic,
 		Section: "lifecycle", Completion: "simple", Display: "access <command>", Summary: "let other computers into the yard by SSH key, list them and take access back",
 		Verbs: words("add list revoke"), Readers: words("list"), Options: words("--key --label --json --yes --help"), Values: words("--key --label")},

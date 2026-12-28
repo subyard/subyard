@@ -37,6 +37,7 @@ case "$1" in
       ssh-keygen) printf '256 SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC host (ED25519)\n' ;;
       cat) printf '%s\n' "${HERDR_TEST_ACTUAL:-$HERDR_TEST_DIGEST}" ;;
       cmp) cat >/dev/null ;;
+      rm) printf '%s\n' "$*" >> "$HERDR_TEST_CALLS" ;;
       install) [ "${HERDR_TEST_INSTALL:-ok}" = ok ] ;;
       test)
         if [[ "$2 $3" == '-x /usr/local/libexec/subyard/projects-changed.d/herdr' ]]; then
@@ -97,6 +98,7 @@ case "$1" in
       runuser)
         shift 4
         case "$1:$2" in
+          rm:-rf) printf 'dev %s\n' "$*" >> "$HERDR_TEST_CALLS" ;;
           bash:-s)
             cat >/dev/null
             printf 'core release %s\n' "$7" >> "$HERDR_TEST_CALLS"
@@ -196,7 +198,7 @@ config="$profile/resources/herdr"
 library="$test_root/fixture/scripts/lib/checkout-discovery"
 HERDR_TEST_DIGEST=$({ sha256sum "$profile/bin/herdr-profile" "$config/login.sh" "$config/handler.sh" \
   "$config/install-core.sh" "$config/projects-changed.sh" "$profile/release.env" "$profile/guest-ssh.sh" \
-  "$library/checkouts.py" "$library/discovery.py" "$library/inventory.py" |
+  "$library/checkouts.py" "$library/discovery.py" |
   awk '{print $1}'; printf 'DEV_USER=dev\n'
 } | sha256sum | cut -d ' ' -f1)
 export HERDR_TEST_DIGEST
@@ -360,17 +362,20 @@ SUBYARD_RESOURCE_MODE=verify SUBYARD_RESOURCE_STEPS="$steps" "$handler" restart 
   HERDR_TEST_ROUTE='{}' SUBYARD_RESOURCE_ACTION=up "$handler" up >/dev/null
   [ -f "$HERDR_TEST_DROPIN_PATH" ]
   # The guest gets the shared library and a timer with Orca's intervals that runs discovery.
-  for name in checkouts discovery inventory; do
+  for name in checkouts discovery; do
     grep -Fxq "guest file /usr/local/libexec/subyard/herdr-discovery/$name.py 0644" "$HERDR_TEST_CALLS"
     cmp "$HERDR_TEST_FILES/$name.py" "$library/$name.py"
   done
+  # The search module and database of earlier releases go.
+  grep -Fxq 'rm -f -- /usr/local/libexec/subyard/herdr-discovery/inventory.py' "$HERDR_TEST_CALLS"
+  grep -Fxq 'dev rm -rf -- /home/dev/.local/state/subyard-herdr/discovery' "$HERDR_TEST_CALLS"
   grep -Fxq 'ExecStart=/usr/local/libexec/subyard/herdr-profile discover' "$HERDR_TEST_FILES/subyard-herdr-discovery.service"
   grep -Fxq 'User=dev' "$HERDR_TEST_FILES/subyard-herdr-discovery.service"
   grep -Fxq 'ExecCondition=/usr/local/libexec/subyard/herdr-profile discover --supported' "$HERDR_TEST_FILES/subyard-herdr-discovery.service"
   "$HERDR_TEST_NATIVE" discover --supported
   if "$HERDR_TEST_NATIVE" discover --unknown 2>/dev/null; then exit 1; fi
   grep -Fxq 'OnBootSec=15s' "$HERDR_TEST_FILES/subyard-herdr-discovery.timer"
-  grep -Fxq 'OnUnitInactiveSec=15s' "$HERDR_TEST_FILES/subyard-herdr-discovery.timer"
+  grep -Fxq 'OnUnitInactiveSec=60s' "$HERDR_TEST_FILES/subyard-herdr-discovery.timer"
   grep -n -e '^sync projects$' -e '^systemctl enable --now --quiet subyard-herdr-discovery.timer$' \
     "$HERDR_TEST_CALLS" | cut -d: -f2- | cut -d ' ' -f1-2 > "$test_root/schedule-order"
   printf 'sync projects\nsystemctl enable\n' | cmp - "$test_root/schedule-order"

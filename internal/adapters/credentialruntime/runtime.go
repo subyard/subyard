@@ -69,11 +69,7 @@ type Config struct {
 	// ContextID is the yard's stable ID. Exclusive credentials are assigned
 	// to HostID/ContextID when the yard has one, so they stay assigned to it
 	// across a rename; consumers also accept HostID/Context.
-	ContextID string
-	// ContextIDError reports that this yard's stable ID could not be read or
-	// that another yard records it too; ContextID is then empty although the
-	// yard may have an ID.
-	ContextIDError    error
+	ContextID         string
 	Dispatcher        string
 	Environment       []string
 	TargetEnvironment []string
@@ -94,7 +90,6 @@ type Runtime struct {
 	retiredConsumers []profile.Consumer // of removed profiles; stored credentials still name them
 	retiredOwners    map[string]string  // the removed profile of each retired consumer
 	consumerOwners   map[string]profile.Definition
-	importExclusions [][]string
 	env              map[string]string
 
 	idDirectory    string
@@ -187,7 +182,6 @@ func New(config Config) (*Runtime, error) {
 	consumerIDs := map[string]bool{"none": true}
 	var consumerPaths []string
 	for _, definition := range definitions {
-		runtime.importExclusions = append(runtime.importExclusions, definition.CredentialImportExclusions...)
 		for _, consumer := range definition.Consumers {
 			if consumerIDs[consumer.ID] {
 				return nil, fmt.Errorf("credential consumer ID collision: %s", consumer.ID)

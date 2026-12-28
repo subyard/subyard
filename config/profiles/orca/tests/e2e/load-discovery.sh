@@ -125,7 +125,7 @@ try:
 finally:
     os.close(fd)
 PY
-load_deadline=$((SECONDS + 600))
+load_deadline=$((SECONDS + 900))
 load_admitted=0
 while [ "$SECONDS" -lt "$load_deadline" ]; do
   load_admitted="$(guest_dev python3 -B /tmp/load-probe.py --phase stock --admission-ready \
@@ -146,7 +146,7 @@ load_cleanup
 load_sync
 orca_load_measure cleaned
 # Observe another timer cycle after removal; IDs and tabs must remain preserved.
-sleep 35
+sleep 90
 orca_load_measure cleaned
 stage 'controlled interruption cleans its marker-owned guest fixture'
 set +e

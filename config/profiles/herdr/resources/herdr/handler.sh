@@ -31,7 +31,7 @@ discovery_unit=subyard-herdr-discovery.service
 discovery_timer=subyard-herdr-discovery.timer
 discovery_dir=/usr/local/libexec/subyard/herdr-discovery
 library="$root/scripts/lib/checkout-discovery"
-library_files=(checkouts.py discovery.py inventory.py)
+library_files=(checkouts.py discovery.py)
 native="$profile/bin/herdr-profile"
 [ -x "$native" ] || native="$root/.build/profiles/herdr/bin/herdr-profile"
 # connect runs on the computer with Herdr Desktop, not on the yard's owner. The
@@ -191,7 +191,10 @@ install_assets() {
   for name in "${library_files[@]}"; do
     guest_file "$discovery_dir/$name" 0644 < "$library/$name"
   done
-  # Orca's intervals: a new nested clone appears within about a minute.
+  # Earlier releases searched with this module and database and create both again after a rollback.
+  yexec rm -f -- "$discovery_dir/inventory.py"
+  as_dev rm -rf -- "/home/$DEV_USER/.local/state/subyard-herdr/discovery"
+  # Orca's intervals. The pause starts when a run ends, so runs never overlap.
   guest_file "/etc/systemd/system/$discovery_unit" 0644 <<EOF
 [Unit]
 Description=Discover Herdr project checkouts and reconcile their spaces
@@ -204,7 +207,8 @@ User=$DEV_USER
 # An earlier helper restored by a rollback fails the condition, which skips the run.
 ExecCondition=$helper discover --supported
 ExecStart=$helper discover
-TimeoutStartSec=100
+# The search may take 60 s and two verifications 20 s each; the rest is for the lock and Core.
+TimeoutStartSec=150
 UMask=0077
 Nice=10
 EOF
@@ -214,7 +218,7 @@ Description=Periodically discover Herdr project checkouts
 
 [Timer]
 OnBootSec=15s
-OnUnitInactiveSec=15s
+OnUnitInactiveSec=60s
 AccuracySec=1s
 Unit=$discovery_unit
 

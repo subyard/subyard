@@ -380,9 +380,21 @@ yard init --yes > "$STATE/identity-stopped-repeat.log" 2>&1
 if grep -q 'temporarily start stopped yard' "$STATE/identity-stopped-repeat.log"; then
   printf 'init-settings: legacy inspection did not retain its verified hint\n' >&2; exit 1
 fi
+# Pending guest work starts the stopped yard for the length of init.
+yard config set WEB_PREVIEW_HOST_PORT "$((preview_port + 1))" --scope yard --yes
+# Only the confirmation names it, so decline one first.
+if printf 'n\n' | owner script -q -e -c "$(printf '%q ' "$launcher" -Y "$name" init)" /dev/null \
+    > "$STATE/identity-stopped-plan.log" 2>&1; then
+  printf 'init-settings: declined init succeeded\n' >&2; exit 1
+fi
+grep -F 'starts the stopped yard for this init' "$STATE/identity-stopped-plan.log"
+yard init --yes > "$STATE/identity-stopped-start.log" 2>&1
+[ "$(incus list "$instance" --project "$project" --format csv -c s)" = STOPPED ]
 yard start --yes
+guest python3 -c 'import json,sys; assert json.load(open("/etc/subyard/preview.json"))["port"] == int(sys.argv[1])' "$((preview_port + 1))"
 yard shell -- id -un | grep -Fx dev
 printf 'PASS: stopped init renames and restores desired power; legacy inspection caches its verified identity\n'
+printf 'PASS: init of a stopped yard provisions a changed preview port and stops the yard again\n'
 printf 'PASS: retired identity authority permits a second rename and ordinary repeat init\n'
 # An owner deselected in the renaming init is still applied: it is renamed with
 # the applied selection, then the ordinary refresh after the rename disables it.

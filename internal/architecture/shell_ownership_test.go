@@ -483,12 +483,6 @@ func productionShellContracts(t *testing.T) map[string]shellContract {
 			handler := filepath.ToSlash(filepath.Join("config", "profiles", definition.Name, definition.GuestEnvironment.Handler))
 			contracts[handler] = shellContract{"profile", declaration, definition.GuestEnvironment.Handler}
 		}
-		for _, consumer := range definition.Consumers {
-			if consumer.StopHandler != "" {
-				handler := filepath.ToSlash(filepath.Join("config", "profiles", definition.Name, consumer.StopHandler))
-				contracts[handler] = shellContract{"profile", declaration, consumer.StopHandler}
-			}
-		}
 		if definition.OwnerService == "" {
 			continue
 		}

@@ -387,9 +387,9 @@ func TestCredentialPreparedActionsReachCoreRegistry(t *testing.T) {
 		"keys.import-dry-run", "keys.auto-sync-status", "keys.exchange.identity",
 		"keys.exchange.bare-path", "keys.exchange.yard-id", "keys.add", "keys.import", "keys.rotate", "keys.rollback",
 		"keys.resolve-choose", "keys.resolve-rotate", "keys.materialize", "keys.sync",
-		"keys.auto-sync-pause", "keys.auto-sync-resume", "keys.trust", "keys.untrust", "keys.move",
+		"keys.auto-sync-pause", "keys.auto-sync-resume", "keys.trust", "keys.untrust",
 		"keys.revoke", "keys.delete-tombstone", "keys.exchange.trust-import",
-		"keys.exchange.untrust-import", "keys.exchange.stop-consumer", "keys.exchange.refresh", "keys.auto-worker", "keys.init-store",
+		"keys.exchange.untrust-import", "keys.exchange.refresh", "keys.auto-worker", "keys.init-store",
 		"keys.exchange.pq-statements", "keys.exchange.pq-statements-import", "keys.exchange.trust-import-pq",
 		"keys.exchange.retired-actors",
 	} {
