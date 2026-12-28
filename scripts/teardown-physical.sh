@@ -174,7 +174,6 @@ if [ "$KEEP_DATA" = 0 ]; then
 
   echo "Bridge + storage pool:"
   if [ "$have_incus" = 1 ]; then
-    # A stop here is safe: a rerun still plans the bridge and the pool.
     [ "$KEEP_SHARED" = 1 ] || others="$(incus list --all-projects --format json | jq -r 'map(.name)[]')" \
       || incus_unread 'the remaining Incus instances'
     if [ "$KEEP_SHARED" = 1 ]; then
@@ -183,17 +182,11 @@ if [ "$KEEP_DATA" = 0 ]; then
       warn "other Incus instances exist — keeping shared bridge '$BRIDGE' and pool '$STORAGE_POOL':"
       printf '%s\n' "$others" | sed 's/^/      - /'
     else
-      removed_bridges="$(teardown_guard remove-shared --selected)" || exit "$?"
-      while IFS= read -r removed_bridge; do
-        [ "$removed_bridge" != "$BRIDGE" ] || bridge_gone=1
-      done <<< "$removed_bridges"
-      # Never stop between the bridge and its firewall rules: a rerun no longer plans a deleted bridge.
-      pool_rc=0; incus_lists /1.0/storage-pools "$STORAGE_POOL" || pool_rc=$?
-      case "$pool_rc" in
-        1) pool_gone=1 ;;
-        2) warn "could not read whether storage pool '$STORAGE_POOL' is gone — keeping the data root" ;;
-      esac
+      teardown_guard remove-shared --selected >/dev/null || exit "$?"
+      incus_has_object 'storage pool' /1.0/storage-pools "$STORAGE_POOL" || pool_gone=1
     fi
+    # Ask Incus: a rerun no longer plans a bridge that an interrupted run deleted.
+    incus_has_object network /1.0/networks "$BRIDGE" || bridge_gone=1
   fi
 fi
 
