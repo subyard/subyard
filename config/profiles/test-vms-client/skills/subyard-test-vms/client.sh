@@ -1689,7 +1689,7 @@ process_started_at() {
 
 handle_keeper_running() {
   local pid start
-  read -r pid start < "$1/keeper.ready" 2>/dev/null && process_started_at "$pid" "$start"
+  read -r pid start 2>/dev/null < "$1/keeper.ready" && process_started_at "$pid" "$start"
 }
 
 # Exit 0 while an exec holds the handle's shared activity lock.

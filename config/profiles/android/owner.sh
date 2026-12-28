@@ -69,7 +69,7 @@ viewer_port() {
   local port="${ANDROID_WEB_HOST_PORT:-}" ssh="${SSH_PORT:-}"
   if [ -z "$port" ]; then
     if ! [[ "$ssh" =~ ^[1-9][0-9]{0,4}$ ]]; then
-      ssh="$(incus config device get "$YARD_INSTANCE_NAME" ssh listen "${PROJ[@]}" 2>/dev/null || :)"
+      ssh="$(jq -r '.devices.ssh.listen // ""' <<<"$instance")"
       ssh="${ssh##*:}"
     fi
     [[ "$ssh" =~ ^[1-9][0-9]{0,4}$ ]] || return 1
@@ -232,7 +232,7 @@ for path in "$state_dir"/*.json; do
 done
 holder() { awk -v port="$1" '$2 == port { print $1; exit }' <<<"$held"; }
 
-state='' marker='' current_device=null instance_read=1
+state='' marker='' instance='' current_device=null instance_read=1
 own_project_absent() {
   local projects
   projects="$(incus project list -f json 2>/dev/null)" &&
@@ -250,8 +250,8 @@ if [ -n "$state" ]; then
   marker="$(incus config get "$YARD_INSTANCE_NAME" "$marker_key" "${PROJ[@]}" 2>/dev/null)" ||
     { instance_read=0; refusals+=("cannot read the yard instance $instance_id"); }
   if [ "$instance_read" = 1 ]; then
-    current_device="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" 2>/dev/null |
-      jq -cS --arg name "$device" '.devices[$name] // null')" ||
+    instance="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" 2>/dev/null)" &&
+      current_device="$(jq -cS --arg name "$device" '.devices[$name] // null' <<<"$instance")" ||
       { current_device=null instance_read=0; refusals+=("cannot read the yard instance $instance_id"); }
   fi
 fi

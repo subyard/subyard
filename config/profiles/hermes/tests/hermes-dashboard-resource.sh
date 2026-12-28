@@ -46,6 +46,14 @@ advance_revision() {
   [ ! -f "$root/revision" ] || revision="$(cat "$root/revision")"
   printf '%s\n' "$((revision + 1))" >"$root/revision"
 }
+# Fail once the reads left in fail-<read>-after are used up.
+fail_after() {
+  local left
+  [ -f "$root/fail-$1-after" ] || return 0
+  left="$(cat "$root/fail-$1-after")"
+  [ "$left" -gt 0 ] || exit 1
+  printf '%s\n' "$((left - 1))" >"$root/fail-$1-after"
+}
 restore_pending() {
   local actual expected
   actual="$(cat "$root/revision")"; expected="$(cat "$root/restore-etag")"
@@ -66,35 +74,19 @@ restore_pending() {
 case "${1:-}" in
   info) exit 0 ;;
   query)
+    fail_after query
     [ "${2:-}" = "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" ] && [ ! -f "$root/fail-query" ] || exit 1
     [ ! -f "$root/fail-query-published" ] || [ ! -f "$root/route" ] || exit 1
-    if [ -f "$root/route" ]; then jq -n --arg name "$(cat "$root/route-name")" '{devices: {($name): {}}}'; else printf '{"devices":{}}\n'; fi
+    if [ -f "$root/route" ]; then
+      jq -Rn --arg name "$(cat "$root/route-name")" --arg extra "$(cat "$root/route-extra" 2>/dev/null)" '[inputs] as [$type, $listen, $connect, $bind] |
+        {devices: {($name): ({$type, $listen, $connect, $bind} + if $extra == "" then {} else {proxy_protocol: $extra} end)}}' "$root/route"
+    else printf '{"devices":{}}\n'; fi
     ;;
   list) printf '%s,RUNNING\n' "$2" ;;
   config)
     case "${2:-}" in
       device)
         case "${3:-}" in
-          get)
-            [ -f "$root/route" ] || exit 1
-            [ "${5:-}" = "$(cat "$root/route-name")" ] || exit 1
-            case "${6:-}" in
-              type) sed -n '1p' "$root/route" ;;
-              listen) sed -n '2p' "$root/route" ;;
-              connect) sed -n '3p' "$root/route" ;;
-              bind) sed -n '4p' "$root/route" ;;
-              proxy_protocol) [ ! -f "$root/route-extra" ] || printf 'true\n' ;;
-            esac
-            ;;
-          show)
-            [ -f "$root/route" ] || exit 0
-            printf '%s:\n' "$(cat "$root/route-name")"
-            printf '  bind: %s\n' "$(sed -n '4p' "$root/route")"
-            printf '  connect: %s\n' "$(sed -n '3p' "$root/route")"
-            printf '  listen: %s\n' "$(sed -n '2p' "$root/route")"
-            [ ! -f "$root/route-extra" ] || printf '  proxy_protocol: true\n'
-            printf '  type: %s\n' "$(sed -n '1p' "$root/route")"
-            ;;
           add)
             [ ! -f "$root/fail-add" ] || exit 1
             listen= connect= bind=
@@ -120,7 +112,7 @@ case "${1:-}" in
         ;;
       get)
         case "${4:-}" in
-          user.subyard.resource.hermes-dashboard) [ ! -f "$root/ownership" ] || cat "$root/ownership" ;;
+          user.subyard.resource.hermes-dashboard) fail_after get; [ ! -f "$root/ownership" ] || cat "$root/ownership" ;;
           user.subyard.deferred_publication.hermes-dashboard)
             if [ -f "$root/restore-before" ]; then rm "$root/restore-before"; restore_pending; fi
             [ ! -f "$root/deferred" ] || cat "$root/deferred"
@@ -286,7 +278,7 @@ grep -Fxq 'tcp:100.64.1.20:19120' "$TMP/route" \
 [ "$(<"$TMP/ownership")" != "$old_ownership" ] \
   || fail 'route ownership metadata did not track the replacement device'
 
-touch "$TMP/route-extra"
+printf true >"$TMP/route-extra"
 if SUBYARD_RESOURCE_MODE=prepare "$HANDLER" up >"$TMP/extra-option.out" 2>&1; then
   fail 'route with an unexpected proxy option retained trusted ownership'
 fi
@@ -402,6 +394,30 @@ done
 # that stays attached and a failed removal all fail, and none of them drops the receipt.
 SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=up SUBYARD_OPERATION_ID=op-stuck-up \
   "$HANDLER" up >/dev/null || fail 'up before the stuck device cases failed'
+# The first or a later read of the route or its receipt fails: status goes on and calls the route
+# unknown, and up and down name the failed read. None of them calls the route foreign or absent.
+for read in query get; do
+  for left in 0 1; do
+    for verb in up down status; do
+      # Status reads the receipt once.
+      [ "$verb-$read-$left" != status-get-1 ] || continue
+      mode=prepare; [ "$verb" != status ] || mode=apply
+      printf '%s\n' "$left" >"$TMP/fail-$read-after"
+      result=0
+      SUBYARD_RESOURCE_MODE="$mode" SUBYARD_RESOURCE_ACTION="$verb" SUBYARD_OPERATION_ID=op-unread \
+        "$HANDLER" "$verb" >"$TMP/unread.out" 2>&1 || result=$?
+      rm -f -- "$TMP/fail-$read-after"
+      expected='could not read'
+      if [ "$verb" = status ]; then
+        expected='whether it is published is unknown'
+        [ "$result" -eq 0 ] && grep -Fq 'loopback endpoint is listening' "$TMP/unread.out" || result=0-expected
+      else [ "$result" -ne 0 ] || result=0-refused; fi
+      [[ "$result" != 0-* ]] && grep -Fq "$expected" "$TMP/unread.out" &&
+        ! grep -Eq 'foreign|without matching|absent|divergent|jq:' "$TMP/unread.out" \
+        || { cat "$TMP/unread.out" >&2; fail "$verb misreported a failed $read after $left reads"; }
+    done
+  done
+done
 for fault in ignore-remove fail-remove fail-query; do
   touch "$TMP/$fault"
   if SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=down SUBYARD_OPERATION_ID=op-stuck-down \

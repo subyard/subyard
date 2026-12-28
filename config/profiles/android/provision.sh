@@ -173,7 +173,8 @@ done <<< "$toolchain_plan"
 # The browser viewer pushes this pinned scrcpy-server to leased devices.
 IFS=$'\t' read -r viewer_url viewer_digest <<< "$(python3 "$PROFILE_DIR/toolchain.py" viewer-server "$TOOLCHAIN_MANIFEST")"
 viewer_server=/usr/local/lib/subyard-android/scrcpy-server
-if [ "$(sha256sum < "$viewer_server" 2>/dev/null | cut -d' ' -f1)" != "$viewer_digest" ] || [ -L "$viewer_server" ]; then
+# Redirect stderr first: the shell itself reports a missing input file.
+if [ "$(sha256sum 2>/dev/null < "$viewer_server" | cut -d' ' -f1)" != "$viewer_digest" ] || [ -L "$viewer_server" ]; then
   android_download "$viewer_url" "$tmp/scrcpy-server" viewer-server "$viewer_digest"
   install -D -m 0644 -o root -g root "$tmp/scrcpy-server" "$viewer_server"
 fi

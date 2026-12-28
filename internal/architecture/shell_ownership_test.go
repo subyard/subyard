@@ -216,6 +216,70 @@ func TestShellTestsStayOutsideProductionTrees(t *testing.T) {
 	}
 }
 
+// The text that Incus prints for people changes between releases: 7.7 prints a table where 6.0
+// printed device names. Profile and agent scripts read state from the API, JSON or CSV columns.
+func TestProfilesReadIncusStateInMachineForm(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, directory := range []string{"profiles", "agents"} {
+		err := filepath.WalkDir(filepath.Join(root, "config", directory), func(path string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() && profileTestPath(path) {
+				return filepath.SkipDir
+			}
+			if extension := filepath.Ext(path); entry.IsDir() || extension != ".sh" && extension != ".bash" && extension != ".py" {
+				return nil
+			}
+			payload, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for _, call := range humanIncusReads(string(payload)) {
+				t.Errorf("%s reads text that Incus prints for people: %q; use incus query or --format json, and refuse a failed read", path, call)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for call, want := range map[string]int{
+		`names="$(incus config device list "$yard")"`:              1,
+		`if ! incus info "$yard" >/dev/null; then`:                 1,
+		`run(['incus', 'config', 'show', name])`:                   1,
+		"incus project list \\\n  --format json":                   0,
+		`self.incus("list", name, "-f", "csv")`:                    0,
+		`warn "remove it: incus config device remove $yard route"`: 0,
+	} {
+		if got := len(humanIncusReads(call)); got != want {
+			t.Errorf("humanIncusReads(%q) found %d calls, want %d", call, got, want)
+		}
+	}
+}
+
+var (
+	incusRead    = regexp.MustCompile(`(?m)(?:^|[\s(;|&!.])incus (?:[a-z-]+ ){0,2}(?:list|show|info)\b.*|(?:^|[\s(;|&!.])incus config device get\b.*`)
+	incusMachine = regexp.MustCompile(`(?:-f|--format)[ =](?:json|csv)\b`)
+	// A Python argument list reads like the command line it runs.
+	incusArguments = strings.NewReplacer("\\\n", " ", "['", " ", "[\"", " ", "('", " ", "(\"", " ", "', '", " ", "\", \"", " ", "',", " ", "\",", " ", ", '", " ", ", \"", " ")
+	spaces         = regexp.MustCompile(` +`)
+)
+
+func humanIncusReads(source string) []string {
+	var found []string
+	text := spaces.ReplaceAllString(incusArguments.Replace(uncommentShell(source)), " ")
+	for _, call := range incusRead.FindAllString(text, -1) {
+		if !incusMachine.MatchString(call) {
+			found = append(found, strings.TrimSpace(call))
+		}
+	}
+	return found
+}
+
 func TestPhysicalShellConsumesOnlyPreparedControlPlaneState(t *testing.T) {
 	root := filepath.Clean(filepath.Join("..", ".."))
 	allowedSources := map[string]bool{

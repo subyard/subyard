@@ -2,8 +2,7 @@
 
 ## Unreleased
 
-### Read the output of a failed `yard init` or `yard provision` later
-
+- Bash completion offers the verbs of resource commands such as `yard emu` after a leading yard selector.
 - Subyard now keeps the output of an init or provision that failed or was interrupted. `yard logs --runs`
   lists the runs and `yard logs --runs RUN` prints the output of one; a failed command prints the
   command to use. For a remote yard add `-Y NAME`. Runs started from Desktop are kept too.
