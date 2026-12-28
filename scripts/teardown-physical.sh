@@ -183,10 +183,10 @@ if [ "$KEEP_DATA" = 0 ]; then
       printf '%s\n' "$others" | sed 's/^/      - /'
     else
       teardown_guard remove-shared --selected >/dev/null || exit "$?"
-      # Ask Incus: a rerun no longer plans what an interrupted run deleted.
-      incus_has_object network /1.0/networks "$BRIDGE" || bridge_gone=1
       incus_has_object 'storage pool' /1.0/storage-pools "$STORAGE_POOL" || pool_gone=1
     fi
+    # Ask Incus: a rerun no longer plans a bridge that an interrupted run deleted.
+    incus_has_object network /1.0/networks "$BRIDGE" || bridge_gone=1
   fi
 fi
 

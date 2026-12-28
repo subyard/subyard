@@ -76,6 +76,9 @@ MOCK
     MOCK_POOLS='[]' physical_teardown
     [ "$rc" = 75 ] && grep -q '^--force delete allow in' "$POOL_TRACE.ufw" \
       || fail "a repeated teardown left the firewall rules of the deleted bridge: $rc"
+    SUBYARD_TEARDOWN_KEEP_SHARED=1 physical_teardown
+    [ "$rc" = 75 ] && grep -q '^--force delete allow in' "$POOL_TRACE.ufw" \
+      || fail "a full uninstall left the firewall rules of a bridge deleted before: $rc"
     MOCK_POOLS='[]' MOCK_NETWORKS='["/1.0/networks/incusbr0"]' physical_teardown
     [ "$rc" = 75 ] && [ ! -e "$POOL_TRACE.ufw" ] || fail "an existing bridge lost its firewall rules: $rc"
   done
