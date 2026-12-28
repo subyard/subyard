@@ -2,6 +2,7 @@ package tests
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -33,7 +34,7 @@ func TestNativePrepareAcceptsHashedIncusContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	devicePayload, err := os.ReadFile(filepath.Join(output, "down-device.yaml"))
+	devicePayload, err := os.ReadFile(filepath.Join(output, "down-device.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,17 +43,12 @@ func TestNativePrepareAcceptsHashedIncusContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition, _ := registry.Lookup("orca")
-	lines := strings.Split(strings.TrimSuffix(string(devicePayload), "\n"), "\n")
-	if definition.Proxy == nil || lines[0] != definition.Proxy.Device+":" {
+	if definition.Proxy == nil {
 		t.Fatal("native route lost its declared proxy device")
 	}
-	device := make(map[string]string)
-	for _, line := range lines[1:] {
-		key, value, ok := strings.Cut(strings.TrimSpace(line), ": ")
-		if !ok {
-			t.Fatalf("invalid native fixture device field: %q", line)
-		}
-		device[key] = value
+	var device map[string]string
+	if err := json.Unmarshal(devicePayload, &device); err != nil {
+		t.Fatal(err)
 	}
 	if len(device) != 4 || device["type"] != "proxy" || device["bind"] != "host" ||
 		device["connect"] != definition.Proxy.Connect || string(receipt) != definition.Proxy.OwnershipValue(device) {

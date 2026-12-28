@@ -34,14 +34,6 @@ elif args[:1] == ['list'] and project not in projects:
 elif args[:1] == ['list']:
     if args[1] == 'yard-demo' and project == 'subyard' and state['power']:
         print(f"{args[1]},{state['power']}")
-elif args[:4] == ['config', 'device', 'get', args[3] if len(args) > 3 else '']:
-    name, key = args[4], args[5]
-    if name == 'ssh':
-        print('tcp:127.0.0.1:2222')
-    elif name in state['devices']:
-        print(state['devices'][name].get(key, ''))
-    else:
-        sys.exit(1)
 elif args[:2] == ['config', 'get']:
     print(state['config'].get(args[3], ''))
 elif args[:2] == ['config', 'set']:
@@ -49,7 +41,7 @@ elif args[:2] == ['config', 'set']:
 elif args[:2] == ['config', 'unset']:
     state['config'].pop(args[3], None); state['log'].append('marker-unset'); save()
 elif args[:1] == ['query']:
-    print(json.dumps(dict(devices=state['devices'])))
+    print(json.dumps(dict(devices=dict(state['devices'], ssh=dict(listen='tcp:127.0.0.1:2222')))))
 elif args[:3] == ['config', 'device', 'add']:
     state['devices'][args[4]] = dict([item.split('=', 1) for item in args[6:]], type=args[5]); save()
     state['log'].append('device-add'); save()

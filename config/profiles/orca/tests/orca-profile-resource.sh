@@ -82,10 +82,18 @@ chat_reset_state() {
   fi
 }
 case "${1:-}" in
-  info) [ ! -e "$state_root/missing-yard" ] ;;
-  list) if [ -e "$state_root/yard-stopped" ]; then printf '%s,STOPPED\n' "$2"; else printf '%s,RUNNING\n' "$2"; fi ;;
+  info) [ -z "${2:-}" ] || [ ! -e "$state_root/missing-yard" ] ;;
+  list) [ ! -e "$state_root/fail-list" ] || exit 1
+    if [ -e "$state_root/yard-stopped" ]; then printf '%s,STOPPED\n' "$2"; else printf '%s,RUNNING\n' "$2"; fi ;;
   file) exit 1 ;;
   query)
+    if [ "$2" = '/1.0/instances?recursion=1&all-projects=true' ]; then
+      [ ! -e "$state_root/fail-instances" ] || exit 1
+      status=Running; [ ! -e "$state_root/yard-stopped" ] || status=Stopped
+      if [ -e "$state_root/missing-yard" ]; then printf '[]\n'
+      else printf '[{"project":"%s","name":"%s","status":"%s"}]\n' "$INCUS_PROJECT" "$YARD_INSTANCE_NAME" "$status"; fi
+      exit 0
+    fi
     # Like Incus, a missing yard has no device map. Chosen reads of the map can fail.
     [ ! -e "$state_root/missing-yard" ] || exit 1
     [ ! -e "$state_root/fail-device-list" ] || exit 1
@@ -95,7 +103,10 @@ case "${1:-}" in
       printf '%s\n' "$calls" >"$state_root/device-list-count"
       ! grep -qx "$calls" "$state_root/fail-device-list-calls" || exit 1
     fi
-    if [ -f "$route" ]; then printf '{"devices":{"orca-server":{}}}\n'; else printf '{"devices":{}}\n'; fi
+    if [ -f "$route" ]; then
+      printf '{"devices":{"orca-server":{"type":"proxy","bind":"host","listen":"%s","connect":"%s"}}}\n' \
+        "$(sed -n '1p' "$route")" "$(sed -n '2p' "$route")"
+    else printf '{"devices":{}}\n'; fi
     ;;
   config)
     if [ "${2:-}" = get ]; then
@@ -115,22 +126,6 @@ case "${1:-}" in
       exit 0
     fi
     case "${2:-} ${3:-}" in
-      'device get')
-        [ -f "$route" ] || exit 1
-        case "${6:-}" in
-          type) printf 'proxy\n' ;;
-          bind) printf 'host\n' ;;
-          listen) sed -n '1p' "$route" ;;
-          connect) sed -n '2p' "$route" ;;
-        esac
-        ;;
-      'device show')
-        [ ! -e "$state_root/fail-device-show" ] || exit 1
-        if [ -f "$route" ]; then
-          printf 'orca-server:\n  type: proxy\n  bind: host\n  listen: %s\n  connect: %s\n' \
-            "$(sed -n '1p' "$route")" "$(sed -n '2p' "$route")"
-        fi
-        ;;
       'device add')
         [ ! -e "$state_root/fail-route" ] || exit 1
         listen= connect=
@@ -748,6 +743,14 @@ jq -e '.action == "up" and .changed == true' "$TMP/bootstrap-plan.json" >/dev/nu
   || fail 'absent yard did not produce an up assessment'
 [ ! -e "$ORCA_TEST_SERVICE" ] || fail 'bootstrap assessment started the service'
 rm -f "$TMP/missing-yard"
+# An unreadable yard is refused, never taken for one that does not exist yet.
+touch "$TMP/fail-instances"
+if ORCA_ADVERTISE_HOST=127.0.0.1 ORCA_HOST_PORT=17678 SUBYARD_RESOURCE_MODE="$prepare_mode" \
+  "$ROOT/config/profiles/orca/resources/orca/handler.sh" up >"$TMP/unread-yard.out" 2>&1; then
+  fail 'up assessed an unreadable yard as absent'
+fi
+grep -Fq 'could not read yard' "$TMP/unread-yard.out" && ! grep -Fq 'jq:' "$TMP/unread-yard.out" || { cat "$TMP/unread-yard.out" >&2; fail 'up did not name the unreadable yard'; }
+rm -f "$TMP/fail-instances"
 if [ "${1:-}" = --source-observer-fixture ]; then
   observer="$ROOT/config/profiles/orca/resources/orca/handler.sh"
   cp "$ORCA_TEST_LOG" "$TMP/before-invalid-runtime"
@@ -861,7 +864,7 @@ if [ "${1:-}" = --prepare-parser-fixture ]; then
   printf '3735928559\n' > "$TMP/invocation"
   SUBYARD_RESOURCE_MODE=prepare "$ROOT/config/profiles/orca/resources/orca/handler.sh" restart > "$2/restart.json"
   printf 'tcp:127.0.0.1:17678\ntcp:127.0.0.1:6768\n' > "$ORCA_TEST_ROUTE"
-  incus config device show "$YARD_INSTANCE_NAME" --project "$INCUS_PROJECT" > "$2/down-device.yaml"
+  incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" | jq -cS '.devices["orca-server"]' > "$2/down-device.json"
   incus config get "$YARD_INSTANCE_NAME" user.subyard.resource.orca-server \
     --project "$INCUS_PROJECT" > "$2/down-receipt"
   SUBYARD_RESOURCE_MODE=prepare "$ROOT/config/profiles/orca/resources/orca/handler.sh" down > "$2/down.json"
@@ -908,6 +911,12 @@ done
   || fail 'pair restarted a stopped Orca service'
 [ "$(count_log '.pairing.url')" -eq 0 ] \
   || fail 'pair read a pairing capability while Orca was stopped'
+touch "$TMP/fail-list"
+if "$ROOT/config/profiles/orca/resources/orca/handler.sh" _runtime-contract observe >"$TMP/unread-power.out" 2>&1; then
+  fail 'the runtime observation took an unreadable yard state for a stopped yard'
+fi
+grep -Fq 'the yard state could not be read' "$TMP/unread-power.out" || { cat "$TMP/unread-power.out" >&2; fail 'the runtime observation did not name the unreadable yard state'; }
+rm -f "$TMP/fail-list"
 observation="$("$ROOT/config/profiles/orca/resources/orca/handler.sh" _runtime-contract observe)"
 jq -e '.state == "absent" and .actual == "" and .desired == ""' <<<"$observation" >/dev/null \
   || fail 'runtime contract observation did not distinguish an absent Orca installation'
@@ -2400,16 +2409,6 @@ rm -f "$TMP/fail-config-get-user.subyard.resource.orca-server" "$TMP/config-get-
 run_orca remove --yes >/dev/null || fail 'orca remove did not converge after a failed cleanup read'
 [ ! -e "$TMP/config-user.subyard.deferred_publication.orca-server" ] || fail 'orca remove left the saved publication on rerun'
 assert_orca_removed 'orca remove after a failed cleanup read'
-# A failed device read is never a foreign device: the remove is non-zero and
-# keeps the route and its receipt.
-ORCA_TEST_ADVERTISE=127.0.0.1 run_orca up --yes >/dev/null
-touch "$TMP/fail-device-show"
-if run_orca remove --yes >"$TMP/remove-show.out" 2>&1; then fail 'orca remove concealed a failed device read'; fi
-[ -e "$ORCA_TEST_ROUTE" ] && [ -n "$(cat "$TMP/config-user.subyard.resource.orca-server" 2>/dev/null)" ] \
-  || fail 'orca remove dropped the route or its receipt after a failed device read'
-rm -f "$TMP/fail-device-show"
-run_orca remove --yes >/dev/null || fail 'orca remove did not converge after a failed device read'
-assert_orca_removed 'orca remove after a failed device read'
 # A yard Incus cannot reach while stopping Orca scopes is a non-zero result.
 ORCA_TEST_ADVERTISE=127.0.0.1 run_orca up --yes >/dev/null
 touch "$TMP/fail-guest-transport"
