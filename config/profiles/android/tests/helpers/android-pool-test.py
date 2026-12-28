@@ -2,6 +2,7 @@
 """Host-free lease conformance at the real profile owner/client boundary."""
 import base64
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -1086,6 +1087,8 @@ class Leases(unittest.TestCase):
             else:
                 self.assertNotIn('-feature', arguments)
             self.assertEqual(arguments[-2:], ['-logcat', '*:S'])
+            self.assertLess({'-no-snapshot', '-wipe-data'}, set(arguments))
+            self.assertNotIn('-snapshot', arguments)
             self.assertNotIn('-logcat-output', arguments)
             self.assertNotIn('-show-kernel', arguments)
             console_arguments = arguments + ['-show-kernel', '-logcat-output', '/dev/null']
@@ -1095,6 +1098,12 @@ class Leases(unittest.TestCase):
                                         capture_output=True, text=True)
                 self.assertEqual(launch.returncode, 42, launch.stderr)
                 self.assertEqual(launch.stdout.splitlines(), expected)
+        # The emulator must exit rather than boot by itself, and never write to the shared base.
+        launch = subprocess.run(['bash', str(ROOT / 'config/profiles/android/runtime.sh')], text=True, capture_output=True,
+                                env=dict(environment, EMULATOR_GPU='software-gles', SUBYARD_EMULATOR_SNAPSHOT='1'))
+        self.assertEqual(launch.returncode, 42, launch.stderr)
+        self.assertLess({'-read-only', '-force-snapshot-load', '-no-snapshot-save'}, set(launch.stdout.splitlines()))
+        self.assertTrue({'-no-snapshot', '-wipe-data'}.isdisjoint(launch.stdout.splitlines()))
 
     def test_start_uses_two_cores_and_passes_ram_floor_to_avd_and_runtime(self):
         sdk, image = self.root / 'sdk', self.root / 'image'
@@ -1126,7 +1135,7 @@ class Leases(unittest.TestCase):
                 cancel = threading.Event()
                 with patch.object(poolmod.os, 'sched_getaffinity', return_value=set(range(available))):
                     runtime.start(slot, image, cancel)
-                wait_for_boot.assert_called_with(slot, cancel, 2, 42)
+                wait_for_boot.assert_called_with(slot, cancel, 2, 42, None)
         for slot, memory in slots:
             avd = runtime.root / runtime.unit(slot).removesuffix('.service') / 'home/avd/managed.avd/config.ini'
             self.assertIn('hw.gpu.mode=swiftshader\n', avd.read_text())
@@ -3251,6 +3260,487 @@ licenses.mkdir()
         self.assertFalse(empty.exists())
         self.assertTrue(unknown.exists())
 
+
+
+class BuilderRuntime(Runtime):
+    """Fake emulators whose base is a real directory; every start notes what else was running."""
+    def __init__(self):
+        super().__init__()
+        self.starts, self.killed, self.load_error, self.build_error = [], [], None, None
+
+    def prepared_key(self, request, image):
+        return hashlib.sha256(json.dumps([request, image]).encode()).hexdigest()
+
+    def build_base(self, slot, image, cancel, stage):
+        self.start(slot, image, cancel)
+        if self.build_error:
+            raise self.build_error
+        (stage / 'snapshots').mkdir()
+        (stage / 'snapshots/ram.bin').write_bytes(b'memory')
+        return dict(boot_id='saved', received_bytes=1)
+
+    def start(self, slot, image, cancel, base=None, timeout=None):
+        self.starts.append((base and base.name, timeout, set(self.running)))
+        super().start(slot, image, cancel)
+        if base:
+            assert (base / 'prepared.json').is_file()
+            if self.load_error:
+                raise self.load_error
+
+    def kill(self, slot):
+        self.killed.append((slot['slot_id'], slot['generation']))
+
+
+class CachedImages(Images):
+    revision = 1
+
+    def resolve(self, request):
+        return dict(key=str(request['api']), revision=str(self.revision), package='image', size=1)
+
+    def cached(self, image):
+        return True
+
+    def prune(self, pins, dry_run):
+        return dict(dry_run=dry_run, candidates=[], removed=[], skipped=sorted(pins), bytes=0)
+
+
+class PreparedEmulators(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='android-prepared-')
+        self.addCleanup(temporary.cleanup)
+        self.root, self.now, self.free = Path(temporary.name), 1_000_000, 100 * 1024**3
+        usage = patch.object(poolmod.shutil, 'disk_usage', side_effect=lambda _: SimpleNamespace(free=self.free))
+        usage.start()
+        self.addCleanup(usage.stop)
+        # Unpublished and published directories are read-only; let the fixture cleanup remove them.
+        self.addCleanup(lambda: [os.chmod(parent, 0o700) for parent, _, _ in os.walk(self.root)])
+        self.runtime, self.images = BuilderRuntime(), CachedImages()
+        self.config = dict(state_root=str(self.root / 'state'), sdk_root='/unused', size=2, gpu='software-gles',
+                           sdk_lock=str(self.root / 'run/sdk.lock'))
+        self.owner = dict(yard='yard', project='project', run='run', purpose='tests')
+        self.pool = self.restart()
+        self.store = self.root / 'state/prepared'
+
+    def restart(self):
+        pool = poolmod.Pool(self.config, self.runtime, self.images, lambda: self.now)
+        self.addCleanup(pool.shutdown)
+        self.pool = pool
+        return pool
+
+    def until(self, ready, message):
+        deadline = time.monotonic() + 30
+        while not ready():
+            self.assertLess(time.monotonic(), deadline, message)
+            time.sleep(0.005)
+
+    def settle(self):
+        self.until(lambda: not self.pool.workers, 'a pool worker did not end')
+
+    def acquire(self, **request):
+        token = secrets.token_hex(32)
+        self.pool.reserve(request, token, self.owner)
+        self.settle()
+        return token, self.pool.allocation(token)
+
+    def lease(self, **request):
+        token, allocation = self.acquire(**request)
+        self.pool.release(token)
+        return allocation
+
+    def idle(self, seconds=121):
+        self.pool.prepare_idle()
+        self.now += seconds
+        self.pool.prepare_idle()
+
+    def build(self, **request):
+        self.lease(**request)
+        self.lease(**request)
+        self.idle()
+        self.settle()
+
+    def start_blocked_build(self):
+        self.lease()
+        self.lease()
+        self.runtime.block = threading.Event()
+        self.idle()
+        self.until(lambda: self.runtime.running, 'the build did not start')
+
+    def names(self):
+        return sorted(path.name for path in self.store.iterdir() if path.name != 'failed.json')
+
+    def reason(self):
+        return self.pool.status()['prepared']['missing'][0]['reason']
+
+    def test_second_lease_and_an_idle_pool_prepare_a_base_for_the_next_lease(self):
+        first = self.lease()
+        self.assertEqual((first['start'], first['start_reason']),
+                         ('fresh', 'prepared after the second lease of this device and image'))
+        self.idle()
+        self.assertEqual((self.names(), self.pool.workers), ([], {}))
+        token, _ = self.acquire()
+        self.idle(1000)
+        self.assertEqual(self.names(), [])  # A held lease is not an idle pool.
+        self.pool.release(token)
+        self.idle(119)
+        self.assertEqual((self.names(), self.reason()), ([], 'waiting until the pool is idle'))
+        self.now += 2
+        self.pool.prepare_idle()
+        self.settle()
+        base, = self.names()
+        self.assertEqual(self.runtime.starts[-1][0].split('-')[0], 'build')  # The test load precedes the name.
+        self.assertEqual(self.runtime.running, set())
+        self.assertEqual([(path.stat().st_mode & 0o777) for path in (self.store / base, self.store / base / 'snapshots/ram.bin')],
+                         [0o555, 0o444])
+        allocation = self.lease()
+        self.assertEqual((allocation['start'], allocation['start_reason']), ('snapshot', None))
+        self.assertEqual(self.runtime.starts[-1][0], base)
+        status = self.pool.status()['prepared']
+        self.assertEqual((status['missing'], status['bases'][0]['device'], status['bases'][0]['in_use']), ([], 'phone', False))
+        fresh = self.lease(fresh=True)
+        self.assertEqual((fresh['start'], fresh['start_reason']), ('fresh', 'requested with --fresh'))
+        with self.assertRaisesRegex(poolmod.PoolError, 'accepts only'):
+            self.pool.reserve(dict(fresh='yes'), secrets.token_hex(32), self.owner)
+
+    def test_two_leases_share_one_base_and_pin_it(self):
+        self.build()
+        base, = self.names()
+        leases = [self.acquire() for _ in range(2)]
+        self.assertEqual({allocation['slot_id'] for _, allocation in leases}, {'001', '002'})
+        self.assertEqual([start[0] for start in self.runtime.starts[-2:]], [base, base])
+        self.assertEqual(self.pool.prune(False)['removed'], [])
+        self.free = 0
+        self.assertFalse(self.pool.make_room())
+        self.assertEqual(self.names(), [base])
+        for token, _ in leases:
+            self.pool.release(token)
+        self.assertEqual([len(self.pool.prune(True)[name]) for name in ('candidates', 'removed')], [1, 0])
+        self.assertEqual(len(self.pool.prune(False)['removed']), 1)
+        self.assertEqual(self.names(), [])
+        self.free = 100 * 1024**3
+        self.idle()
+        self.assertEqual((self.names(), self.pool.workers), ([], {}))  # A prune is not undone by itself.
+
+    def test_other_graphics_modes_stay_fresh_and_say_why(self):
+        self.config['gpu'] = 'software'
+        self.restart()
+        self.build()
+        self.assertEqual(self.names(), [])
+        self.assertIn('software-gles', self.lease()['start_reason'])
+        self.assertIn('software-gles', self.pool.status()['prepared']['unavailable'])
+
+    def test_every_other_use_ends_a_build_before_it_continues(self):
+        def lease():
+            allocation = self.lease()
+            self.assertEqual((allocation['start'], allocation['slot_id']), ('fresh', '001'))
+            self.assertEqual(self.runtime.starts[-1][2], set())  # The builder's emulator was gone first.
+
+        def provision():
+            with open(Path(self.config['sdk_lock']).with_name('maintenance.lock'), 'a') as lock:
+                poolmod.fcntl.flock(lock, poolmod.fcntl.LOCK_EX)
+                self.pool.prepare_idle()
+                self.settle()
+                with open(self.config['sdk_lock'], 'a') as sdk:
+                    poolmod.fcntl.flock(sdk, poolmod.fcntl.LOCK_EX | poolmod.fcntl.LOCK_NB)
+
+        for use in (lease, provision, lambda: self.pool.prune(False), lambda: self.pool.prepare({}),
+                    lambda: self.pool.drain(), lambda: self.pool.shutdown()):
+            self.restart()
+            self.start_blocked_build()
+            self.assertEqual(self.reason(), 'being prepared')
+            builder = next(iter(self.runtime.running))
+            build, self.runtime.block = self.runtime.block, None
+            try:
+                use()
+            finally:
+                build.set()
+            self.settle()
+            self.assertIn(builder, self.runtime.killed)
+            self.assertIn(builder, self.runtime.stopped)
+            self.assertEqual((self.names(), self.pool.prepared.failures), ([], {}))
+            self.assertTrue(all(slot['state'] == 'available' for slot in self.pool.slots))
+
+    def test_unconfirmed_builder_stop_keeps_its_slot_from_the_lease(self):
+        self.start_blocked_build()
+        self.runtime.fail_stop, build, self.runtime.block = True, self.runtime.block, None
+        token = secrets.token_hex(32)
+        self.pool.reserve({}, token, self.owner)
+        build.set()
+        self.settle()
+        self.assertEqual([slot['state'] for slot in self.pool.slots], ['quarantined', 'held'])
+        self.runtime.fail_stop = False
+
+    def test_failed_build_waits_a_day_also_after_a_restart(self):
+        failures = [(poolmod.PoolError('downloads', 'Android was still downloading'), None, 'still downloading'),
+                    (None, poolmod.PoolError('boot', 'booted instead'), 'booted instead'),
+                    (OSError('private text'), None, 'OSError')]
+        for self.runtime.build_error, self.runtime.load_error, reason in failures:
+            self.build()
+            self.assertEqual(self.names(), [])
+            self.assertIn(reason, self.reason())
+            self.assertNotIn('private', self.reason())
+            self.runtime.build_error = self.runtime.load_error = None
+            self.restart()
+            self.assertIn(reason, self.reason())
+            builds = len(self.runtime.starts) + 2
+            self.build()
+            self.assertEqual((len(self.runtime.starts), self.names()), (builds, []))
+            self.now += poolmod.PREPARED_RETRY
+        self.build()
+        self.assertEqual(len(self.names()), 1)
+
+    def test_build_that_outlives_its_limit_is_a_failure(self):
+        self.start_blocked_build()
+        self.now += poolmod.PREPARE_LIMIT
+        self.pool.reap()
+        self.settle()
+        self.assertIn('longer than 30 minutes', self.reason())
+        self.assertEqual(self.names(), [])
+
+    def test_refused_preparation_names_the_reason_and_is_not_a_failure(self):
+        self.lease()
+        self.lease()
+        self.free = 10 * 1024**3
+        self.idle()
+        self.assertIn('low disk space: 10 GiB free', self.reason())
+        self.free = 100 * 1024**3
+        with patch.object(self.runtime, 'preflight', side_effect=poolmod.PoolError('capacity', 'insufficient memory')):
+            self.idle()
+        self.assertIn('insufficient memory', self.reason())
+        self.idle()
+        self.settle()
+        self.assertEqual(len(self.names()), 1)
+
+    def test_failed_load_boots_fresh_and_the_second_one_removes_the_base(self):
+        self.build()
+        base, = self.names()
+        self.runtime.load_error = poolmod.PoolError('boot', 'the emulator exited')
+        allocation = self.lease()
+        self.assertEqual(allocation['start'], 'fresh')
+        self.assertIn('the emulator exited', allocation['start_reason'])
+        (loaded, _, _), (fresh, limit, running) = self.runtime.starts[-2:]
+        self.assertEqual((loaded, fresh, running), (base, None, set()))
+        self.assertTrue(0 < limit <= poolmod.BOOT_TIMEOUT)
+        self.runtime.load_error = None
+        self.assertEqual(self.lease()['start'], 'snapshot')  # A load that works forgives the failure.
+        self.runtime.load_error = poolmod.PoolError('boot_timeout', 'no answer')
+        self.lease()
+        self.assertEqual(self.names(), [base])
+        self.lease()
+        self.assertEqual(self.names(), [])
+        self.assertIn('failed to start twice', self.reason())
+
+    def test_cancelled_load_neither_boots_fresh_nor_counts(self):
+        self.build()
+        self.runtime.block, starts = threading.Event(), len(self.runtime.starts)
+        token = secrets.token_hex(32)
+        self.pool.reserve({}, token, self.owner)
+        self.until(lambda: len(self.runtime.starts) > starts, 'the load did not start')
+        self.pool.release(token)
+        self.assertEqual((len(self.runtime.starts), self.pool.prepared.load_failures), (starts + 1, {}))
+
+    def test_restart_drops_unfinished_unknown_and_damaged_bases(self):
+        damages = [lambda base: (base / 'snapshots/ram.bin').write_bytes(b'mem'),
+                   lambda base: (base / 'snapshots/ram.bin').unlink(),
+                   lambda base: (base / 'prepared.json').write_text('{'),
+                   lambda base: (base / 'prepared.json').write_text(
+                       (base / 'prepared.json').read_text().replace('"format":1', '"format":2'))]
+        for damage in damages:
+            self.build()
+            base = self.store / self.names()[0]
+            for path in (base, base / 'snapshots', base / 'snapshots/ram.bin', base / 'prepared.json'):
+                path.chmod(0o700)
+            damage(base)
+            (self.store / 'build-interrupted').mkdir()
+            self.restart()
+            self.assertEqual(self.names(), [])
+        self.build()
+        base, = self.names()
+        self.restart()
+        self.assertEqual((self.names(), self.lease()['start']), ([base], 'snapshot'))
+
+    def test_three_bases_stay_and_the_least_recently_used_goes(self):
+        for request in (dict(api=34), dict(api=35), dict(api=36)):
+            self.build(**request)
+        self.lease(api=34)
+        self.build(device='tablet')
+        kept = {(base['device'], base['api']) for base in self.pool.status()['prepared']['bases']}
+        self.assertEqual(kept, {('phone', 34), ('phone', 36), ('tablet', 36)})
+        self.idle()
+        self.assertEqual(self.pool.workers, {})  # The evicted base must be asked for again.
+        self.free = 0
+        self.pool.make_room()
+        self.assertEqual(self.names(), [])
+
+    def test_low_disk_gives_up_the_own_base_instead_of_refusing_the_lease(self):
+        self.build()
+        self.free = 0
+        with patch.object(self.pool.prepared, 'remove', side_effect=self.pool.prepared.remove) as remove:
+            allocation = self.lease()
+        self.assertEqual((allocation['start'], allocation['start_reason'], remove.call_count), ('fresh', 'low disk space', 1))
+
+    def test_used_old_base_serves_until_its_replacement_and_a_new_image_supersedes_it(self):
+        self.build()
+        old, = self.names()
+        self.now += poolmod.PREPARED_AGE
+        self.idle()
+        self.assertEqual((self.names(), self.pool.workers), ([old], {}))  # Nobody used it.
+        self.assertEqual(self.lease()['start'], 'snapshot')
+        self.runtime.build_error = poolmod.PoolError('downloads', 'still downloading')
+        self.idle()
+        self.settle()
+        self.assertEqual(self.names(), [old])
+        self.assertIn('still downloading', self.reason())
+        self.runtime.build_error = None
+        self.now += poolmod.PREPARED_RETRY
+        self.idle()
+        self.settle()
+        renewed, = self.names()
+        self.assertEqual((renewed[:64], renewed == old), (old[:64], False))
+        self.images.revision = 2
+        self.build()
+        latest, = self.names()
+        self.assertNotEqual(latest[:64], old[:64])
+
+
+class PreparedRuntime(unittest.TestCase):
+    """The real file and guest steps, with commands and accounts replaced."""
+    BOOT = '01234567-89ab-cdef-0123-456789abcdef'
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='android-prepared-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.addCleanup(lambda: [os.chmod(parent, 0o700) for parent, _, _ in os.walk(self.root)])
+        self.runtime = poolmod.Runtime(dict(state_root=str(self.root / 'state'), sdk_root=str(self.root / 'sdk'), size=2,
+                                            runtime_user='subyard-android', gpu='software-gles'))
+        self.request = dict(api=36, variant='google_apis', abi='x86_64', device='phone')
+        self.slot = dict(slot_id='001', generation=1, request=self.request)
+        self.home = self.runtime.root / 'subyard-android-slot-001-1/home'
+
+    def test_key_covers_what_a_saved_guest_depends_on(self):
+        emulator, proc = self.root / 'sdk/emulator', self.root / 'proc'
+        emulator.mkdir(parents=True)
+        proc.mkdir()
+        image = dict(package='image', revision='1', sha1='a')
+
+        def key(request=None, image=image, revision='37', build='1', flags='vmx', mhz='1000'):
+            (emulator / 'source.properties').write_text(f'Pkg.Revision={revision}\nPkg.BuildId={build}\n')
+            (proc / 'cpuinfo').write_text(f'model name\t: cpu\ncpu MHz\t: {mhz}\nflags\t: {flags}\n\nmodel name\t: other\n')
+            with patch.object(poolmod.Runtime, 'PROC_ROOT', proc):
+                return self.runtime.prepared_key(request or self.request, image)
+        self.assertEqual(key(), key(mhz='2000'))
+        changed = [key(), key(dict(self.request, device='tablet')), key(image=dict(image, revision='2')),
+                   key(image=dict(image, sha1='b')), key(revision='38'), key(build='2'), key(flags='svm')]
+        self.assertEqual(len(set(changed)), len(changed))
+
+    def test_capture_takes_only_plain_files_and_a_lease_links_the_large_ones(self):
+        avd, commands = self.home / 'avd/managed.avd', []
+
+        def slot_files():
+            (avd / 'snapshots/base').mkdir(parents=True)
+            (self.home / '.android').mkdir()
+            for name in ('hardware-qemu.ini', 'version_num.cache', 'userdata-qemu.img', 'userdata-qemu.img.qcow2',
+                         'snapshots/base/ram.bin', 'snapshots/base/snapshot.pb', '../../.android/adbkey'):
+                (avd / name).write_text(name)
+
+        def record(arguments, **_kwargs):
+            commands.append(arguments)
+            return SimpleNamespace(returncode=0, stdout=b'OK\r\n', stderr=b'')
+
+        def linked():
+            (avd / 'snapshots/base/ram.bin').unlink()
+            (avd / 'snapshots/base/ram.bin').symlink_to('/etc/hostname')
+
+        def hard_linked():
+            os.link(avd / 'userdata-qemu.img', self.home / 'second-name')
+
+        def linked_directory():
+            (avd / 'snapshots').rename(self.home / 'elsewhere')
+            (avd / 'snapshots').symlink_to(self.home / 'elsewhere')
+
+        with patch.object(poolmod, 'run', side_effect=record), patch.object(self.runtime, 'stop_unit') as stop:
+            for number, attack in enumerate((linked, hard_linked, linked_directory)):
+                slot_files()
+                attack()
+                stage = self.root / f'refused-{number}'
+                stage.mkdir()
+                with self.assertRaisesRegex(poolmod.PoolError, 'not a plain file'):
+                    self.runtime.capture(self.slot, stage)
+                poolmod.shutil.rmtree(self.home)
+            slot_files()
+            stage = self.root / 'base'
+            stage.mkdir()
+            commands.clear()
+            stop.side_effect = lambda _: self.assertEqual(len(commands), 1)  # Disks change only after the stop.
+            self.runtime.capture(self.slot, stage)
+        self.assertEqual(stop.call_count, 8)
+        self.assertEqual([command[-6:-1] for command in commands[2:]], [['-u', '-b', 'userdata-qemu.img', '-F', 'raw']])
+        self.assertEqual(commands[1][-4:-1], ['snapshot', '-a', 'base'])
+        store = poolmod.Prepared(self.root / 'store', lambda: 1)
+        store.seal(stage, dict(key='a' * 64, boot_id=self.BOOT))
+        poolmod.shutil.rmtree(self.home)
+
+        account = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid(), pw_name='subyard-android-001')
+        commands.clear()
+        with patch.object(poolmod.shutil, 'disk_usage', return_value=SimpleNamespace(free=64 * 1024**3)), \
+             patch.object(poolmod.Runtime, 'nameservers', return_value=['1.1.1.1']), \
+             patch.object(poolmod.pwd, 'getpwnam', return_value=account), patch.object(poolmod, 'run', side_effect=record), \
+             patch.object(self.runtime, 'create_namespace', return_value='/namespace'), \
+             patch.object(self.runtime, 'start_network'), patch.object(self.runtime, 'wait_for_boot') as wait, \
+             patch.object(self.runtime, 'verify_snapshot') as verify:
+            cancel = threading.Event()
+            self.runtime.root.joinpath('subyard-android-slot-001-1').rmdir()
+            self.runtime.start(self.slot, self.root / 'image', cancel, stage)
+        verify.assert_called_with(self.slot, cancel, self.BOOT)
+        self.assertEqual(wait.call_args.args[4:], (poolmod.SNAPSHOT_READY_LIMIT, poolmod.SNAPSHOT_SETTLE_SECONDS))
+        mount = self.home.parent / 'prepared'
+        for name in ('userdata-qemu.img', 'userdata-qemu.img.qcow2', 'snapshots/base/ram.bin'):
+            self.assertEqual(os.readlink(avd / name), str(mount / name))
+        for path in (avd / 'snapshots/base/snapshot.pb', self.home / '.android/adbkey'):
+            self.assertTrue(path.is_file() and not path.is_symlink() and os.access(path, os.W_OK))
+        self.assertIn('fastboot.forceColdBoot=no\n', (avd / 'config.ini').read_text())
+        launch, = [command for command in commands if 'systemd-run' in command]
+        self.assertIn('--setenv=SUBYARD_EMULATOR_SNAPSHOT=1', launch)
+        self.assertIn(f'--setenv=TMPDIR={self.home}/tmp', launch)
+        binds = next(argument for argument in launch if 'BindReadOnlyPaths' in argument)
+        self.assertIn(f' {stage}:{mount}', binds)
+        self.assertNotIn(str(stage), next(argument for argument in launch if 'ReadWritePaths' in argument))
+
+    def test_only_the_saved_boot_id_proves_a_load(self):
+        cancel = threading.Event()
+        with patch.object(self.runtime, 'pid', return_value=1), patch.object(cancel, 'wait'):
+            with patch.object(self.runtime, 'guest', side_effect=[None, 'noise', self.BOOT, 'restarted']):
+                self.runtime.verify_snapshot(self.slot, cancel, self.BOOT)
+            with patch.object(self.runtime, 'guest', return_value=self.BOOT.replace('0', '1')), \
+                 self.assertRaisesRegex(poolmod.PoolError, 'booted instead'):
+                self.runtime.verify_snapshot(self.slot, cancel, self.BOOT)
+            with patch.object(self.runtime, 'guest', side_effect=[self.BOOT, None]), \
+                 self.assertRaisesRegex(poolmod.PoolError, 'Bluetooth'):
+                self.runtime.verify_snapshot(self.slot, cancel, self.BOOT)
+            with patch.object(self.runtime, 'guest', return_value=None), \
+                 patch.object(poolmod.time, 'monotonic', side_effect=range(0, 1000, 10)), \
+                 self.assertRaisesRegex(poolmod.PoolError, 'within 60 seconds'):
+                self.runtime.verify_snapshot(self.slot, cancel, self.BOOT)
+        with patch.object(self.runtime, 'pid', return_value=0), self.assertRaisesRegex(poolmod.PoolError, 'exited'):
+            self.runtime.verify_snapshot(self.slot, cancel, self.BOOT)
+
+    def test_downloads_must_end_but_a_busy_cpu_only_delays(self):
+        busy, idle, minute = 90 * 10**9, 10**9, poolmod.QUIET_WINDOW
+        for received, cpu, windows in (([0], idle, 1), ([9e6, 9e6, 0], idle, 3), ([0], busy, 4), ([9e6], idle, None)):
+            clock, usage = [0], [0, 0]
+
+            def wait(_seconds):
+                clock[0] += minute
+                usage[0] += received[min(clock[0] // minute, len(received)) - 1]
+                usage[1] += cpu
+            with self.subTest(received=received, cpu=cpu), patch.object(poolmod.time, 'monotonic', lambda: clock[0]), \
+                 patch.object(self.runtime, 'usage', side_effect=lambda _: tuple(usage)):
+                if windows is None:
+                    with self.assertRaisesRegex(poolmod.PoolError, 'still downloading 10 minutes'):
+                        self.runtime.wait_for_quiet(self.slot, SimpleNamespace(wait=wait))
+                else:
+                    self.runtime.wait_for_quiet(self.slot, SimpleNamespace(wait=wait))
+                    self.assertEqual(clock[0], windows * minute)
 
 
 class FakePool:

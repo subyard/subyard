@@ -688,6 +688,13 @@ if [ "$lane" = share ] || [ "$lane" = share-vm ]; then
   YARD_BIN="$YARD_BIN" YARD_NAME="$YARD_NAME" ANDROID_SHARE_YARD_KIND="$([ "$lane" = share-vm ] && echo vm || echo container)" timeout --foreground --kill-after=60 3600 \
     bash "$root/config/profiles/android/tests/e2e/android-share-web.sh" "$root" "$state" "$project" "$instance"
   android_phase_end 0
+  if [ "$lane" = share ]; then
+    # Only this lane always has the memory for two emulators at once.
+    android_phase_begin prepared
+    incus --project "$project" exec "$instance" -- timeout --kill-after=60 7200 python3 - \
+      < "$root/config/profiles/android/tests/e2e/android-prepared.py"
+    android_phase_end 0
+  fi
   exit 0
 fi
 if [ "$lane" != viewer ] && [ "$lane" != viewer-native-debug ] && [ "$lane" != sdk-images ]; then

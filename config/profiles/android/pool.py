@@ -49,6 +49,23 @@ RUNTIME_OVERHEAD_MIB = 1024
 SOFTWARE_GRAPHICS_OVERHEAD_MIB = 1024
 MEMORY_RESERVE = 512 * 1024**2
 VARIANTS = {'google_apis', 'google_apis_playstore'}
+GUEST_CORES = 2
+UNPREPARED = 'only EMULATOR_GPU=software-gles uses prepared emulators'
+PREPARED_FORMAT = 1
+PREPARED_LIMIT = 3
+PREPARED_AGE = 7 * 86400
+PREPARED_IDLE = 120
+PREPARED_RETRY = 86400
+PREPARED_SPACE = 6 * 1024**3
+PREPARE_LIMIT = 1800
+# A failed load and the fresh boot after it share BOOT_TIMEOUT.
+SNAPSHOT_LOAD_LIMIT = 60
+SNAPSHOT_READY_LIMIT = 120
+SNAPSHOT_SETTLE_SECONDS = 5
+QUIET_WINDOW = 60
+QUIET_BYTES = 50_000 * QUIET_WINDOW
+QUIET_NETWORK_LIMIT = 600
+QUIET_CPU_LIMIT = 180
 
 
 class PoolError(Exception):
@@ -71,6 +88,14 @@ def sdk_properties(directory):
     return properties
 
 
+def sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def atomic(path, value):
     path = Path(path)
     temporary = path.with_name(path.name + '.new')
@@ -80,11 +105,7 @@ def atomic(path, value):
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(temporary, path)
-    fd = os.open(path.parent, os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    sync_directory(path.parent)
 
 
 def in_maintenance(sdk_lock):
@@ -394,11 +415,7 @@ class Images:
                 require(not destination.exists(), 'cache', 'unrecognized image cache entry; refusing replacement')
                 phase = 'publish'
                 stage.rename(destination)
-                fd = os.open(self.root, os.O_DIRECTORY)
-                try:
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
+                sync_directory(self.root)
                 return destination / 'image'
             except PoolError:
                 raise
@@ -432,6 +449,125 @@ class Images:
                 freed += size
         return dict(dry_run=dry_run, candidates=removed if dry_run else [],
                     removed=[] if dry_run else removed, skipped=skipped, bytes=freed)
+
+
+class Prepared:
+    """Root-owned emulator bases. Only the pool's builder writes one, from the verified image."""
+    NAME = re.compile('[a-f0-9]{64}-[0-9]+')
+
+    def __init__(self, root, clock):
+        self.root, self.clock, self.load_failures = Path(root), clock, {}
+        self.root.mkdir(exist_ok=True)
+        os.chmod(self.root, 0o700)
+        try:
+            self.failures = json.loads((self.root / 'failed.json').read_text())
+        except (OSError, ValueError):
+            self.failures = {}
+        # Called only by the singleton owner: no build survives its pool.
+        for stage in self.root.glob('build-*'):
+            self.remove(stage)
+        self.sweep(set())
+
+    @staticmethod
+    def receipt(directory):
+        try:
+            value = json.loads((directory / 'prepared.json').read_text())
+            if (value['format'] == PREPARED_FORMAT and directory.name == f"{value['key']}-{value['built']}"
+                    and all(os.lstat(directory / name).st_size == size for name, size in value['files'].items())):
+                return value
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+        return None
+
+    def bases(self):
+        """Usable bases, newest first."""
+        found = [(path, self.receipt(path)) for path in self.root.iterdir()
+                 if self.NAME.fullmatch(path.name) and self.load_failures.get(path.name, 0) < 2]
+        return sorted((item for item in found if item[1]), key=lambda item: -item[1]['built'])
+
+    def find(self, key):
+        return next((item for item in self.bases() if item[1]['key'] == key), (None, None))
+
+    def remove(self, directory):
+        # Leave the published name first: an interrupted removal is never used later.
+        doomed = self.root / ('build-' + secrets.token_hex(12))
+        directory.rename(doomed)
+        for parent, _, _ in os.walk(doomed):
+            os.chmod(parent, 0o700)
+        shutil.rmtree(doomed)
+
+    def sweep(self, pinned):
+        usable = {path for path, _ in self.bases()}
+        for path in list(self.root.iterdir()):
+            if self.NAME.fullmatch(path.name) and path not in usable and path.name not in pinned:
+                self.remove(path)
+
+    def unused(self, pinned):
+        """Bases no slot uses, least recently used first."""
+        return sorted((item for item in self.bases() if item[0].name not in pinned),
+                      key=lambda item: item[0].stat().st_mtime)
+
+    def make_room(self, needed, pinned):
+        for path, _ in self.unused(pinned):
+            if shutil.disk_usage(self.root).free > needed:
+                break
+            self.remove(path)
+        return shutil.disk_usage(self.root).free > needed
+
+    def seal(self, stage, receipt):
+        """Make the captured files immutable and record them."""
+        files = [path for path in stage.rglob('*') if not path.is_dir()]
+        receipt = dict(receipt, format=PREPARED_FORMAT, built=int(self.clock()),
+                       files={str(path.relative_to(stage)): path.lstat().st_size for path in files},
+                       bytes=sum(path.lstat().st_blocks * 512 for path in files))
+        atomic(stage / 'prepared.json', receipt)
+        for parent, _, names in os.walk(stage):
+            for name in names:
+                os.chown(Path(parent) / name, os.geteuid(), os.getegid())
+                os.chmod(Path(parent) / name, 0o444)
+            os.chmod(parent, 0o555)
+        return receipt
+
+    def publish(self, stage, receipt, pinned):
+        destination = self.root / f"{receipt['key']}-{receipt['built']}"
+        stage.rename(destination)
+        self.used(destination)
+        sync_directory(self.root)
+        # A base of the same device and image goes first, then the least recently used one.
+        for path, other in sorted(self.unused(pinned | {destination.name}),
+                                  key=lambda item: item[1]['request'] != receipt['request']):
+            if other['request'] == receipt['request'] or len(self.bases()) > PREPARED_LIMIT:
+                self.remove(path)
+
+    def used(self, path):
+        os.utime(path, (self.clock(), self.clock()))
+
+    def failed(self, key):
+        failure = self.failures.get(key)
+        return failure if failure and self.clock() - failure['at'] < PREPARED_RETRY else None
+
+    def fail(self, key, request, reason):
+        self.failures[key] = dict(at=self.clock(), request=request, reason=reason)
+        self.failures = {key: failure for key, failure in self.failures.items() if self.failed(key)}
+        atomic(self.root / 'failed.json', self.failures)
+
+    def load_failed(self, path, reason):
+        count = self.load_failures[path.name] = self.load_failures.get(path.name, 0) + 1
+        receipt = self.receipt(path)
+        if count >= 2 and receipt:
+            self.fail(receipt['key'], receipt['request'], 'the prepared emulator failed to start twice: ' + reason)
+
+    def prune(self, pinned, dry_run, result):
+        for path, receipt in self.bases():
+            name = f"prepared {receipt['request']['device']} {receipt['image']['package']}"
+            if path.name in pinned:
+                result['skipped'].append(name + '@' + receipt['image']['revision'])
+                continue
+            if not dry_run:
+                self.remove(path)
+            result['candidates' if dry_run else 'removed'].append(
+                dict(package=name, revision=receipt['image']['revision'], bytes=receipt['bytes']))
+            result['bytes'] += receipt['bytes']
 
 
 # Agent-installable SDK packages beside the provisioned defaults: stable platforms (including
@@ -1091,9 +1227,45 @@ class Runtime:
         if refusals:
             raise PoolError(refusals[0].code, '; '.join(str(refusal) for refusal in refusals))
 
-    def start(self, slot, image, cancel):
-        request = slot['request']
+    def avd_config(self, request, image, cold='yes'):
         width, height, density, memory = PRESETS[request['device']]
+        config = {'AvdId': 'managed', 'avd.ini.displayname': 'Managed disposable emulator',
+                  'abi.type': 'x86_64', 'hw.cpu.arch': 'x86_64', 'hw.cpu.ncore': GUEST_CORES,
+                  'hw.lcd.width': width, 'hw.lcd.height': height, 'hw.lcd.density': density,
+                  'hw.ramSize': memory, 'hw.keyboard': 'yes', 'hw.gpu.enabled': 'yes',
+                  'hw.gpu.mode': 'host' if self.config.get('gpu', 'host') == 'host' else 'swiftshader', 'hw.mainKeys': 'no', 'hw.device.name': request['device'],
+                  'image.sysdir.1': str(image) + '/', 'tag.id': request['variant'],
+                  'disk.dataPartition.size': '2G', 'fastboot.forceColdBoot': cold,
+                  'showDeviceFrame': 'no', 'skin.dynamic': 'yes'}
+        return ''.join(f'{key}={value}\n' for key, value in config.items())
+
+    def prepared_key(self, request, image):
+        """Everything a saved guest depends on; never the slot, its account or its network."""
+        emulator = sdk_properties(self.sdk / 'emulator')
+        cpu = (self.PROC_ROOT / 'cpuinfo').read_text().split('\n\n')[0]
+        cpu = [line for line in cpu.splitlines() if line.partition(':')[0].strip() in
+               ('vendor_id', 'cpu family', 'model', 'model name', 'stepping', 'flags')]
+        parts = [PREPARED_FORMAT, image['package'], image['revision'], image['sha1'],
+                 emulator['Pkg.Revision'], emulator['Pkg.BuildId'], self.avd_config(request, ''),
+                 self.config.get('gpu', 'host'), str(Path('/etc/localtime').resolve()), cpu,
+                 hashlib.sha256(Path(__file__).with_name('runtime.sh').read_bytes()).hexdigest()]
+        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+    @staticmethod
+    def place_base(base, home, mount):
+        """Give one lease its own small files and links to the read-only large ones."""
+        for source in (path for path in base.rglob('*') if path.is_file()):
+            name = source.relative_to(base)
+            target = home / ('.android' if name.name.startswith('adbkey') else 'avd/managed.avd') / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if name.suffix in ('.img', '.qcow2', '.bin'):
+                target.symlink_to(mount / name)
+            else:
+                shutil.copyfile(source, target)
+                os.chmod(target, 0o600)
+
+    def start(self, slot, image, cancel, base=None, timeout=None):
+        request = slot['request']
         # Require initial free-space headroom for every slot; this is not a userdata quota.
         require(shutil.disk_usage(self.root).free > (2 * self.config['size'] + 1) * 1024**3,
                 'capacity', 'insufficient space for disposable Android userdata and yard disk headroom')
@@ -1113,20 +1285,20 @@ class Runtime:
         avd = avds / 'managed.avd'
         avd.mkdir()
         (avds / 'managed.ini').write_text(f'avd.ini.encoding=UTF-8\npath={avd}\ntarget=android-{request["api"]}\n')
-        cores = 2
-        config = {'AvdId': 'managed', 'avd.ini.displayname': 'Managed disposable emulator',
-                  'abi.type': 'x86_64', 'hw.cpu.arch': 'x86_64', 'hw.cpu.ncore': cores,
-                  'hw.lcd.width': width, 'hw.lcd.height': height, 'hw.lcd.density': density,
-                  'hw.ramSize': memory, 'hw.keyboard': 'yes', 'hw.gpu.enabled': 'yes',
-                  'hw.gpu.mode': 'host' if self.config.get('gpu', 'host') == 'host' else 'swiftshader', 'hw.mainKeys': 'no', 'hw.device.name': request['device'],
-                  'image.sysdir.1': str(base_image) + '/', 'tag.id': request['variant'],
-                  'disk.dataPartition.size': '2G', 'fastboot.forceColdBoot': 'yes',
-                  'showDeviceFrame': 'no', 'skin.dynamic': 'yes'}
-        (avd / 'config.ini').write_text(''.join(f'{key}={value}\n' for key, value in config.items()))
+        (avd / 'config.ini').write_text(self.avd_config(request, base_image, 'no' if base else 'yes'))
+        mounts, environment = f'{image}:{base_image} {resolver}:/etc/resolv.conf', []
+        if base:
+            mount = directory / 'prepared'
+            mount.mkdir()
+            self.place_base(base, home, mount)
+            mounts += f' {base}:{mount}'
+            # The emulator keeps this lease's disk writes there.
+            (home / 'tmp').mkdir()
+            environment = ['--setenv=SUBYARD_EMULATOR_SNAPSHOT=1', f'--setenv=TMPDIR={home}/tmp', f'--setenv=ANDROID_TMP={home}/tmp']
         for parent, dirs, files in os.walk(home):
-            os.chown(parent, account.pw_uid, account.pw_gid)
+            os.chown(parent, account.pw_uid, account.pw_gid, follow_symlinks=False)
             for name in files:
-                os.chown(Path(parent) / name, account.pw_uid, account.pw_gid)
+                os.chown(Path(parent) / name, account.pw_uid, account.pw_gid, follow_symlinks=False)
         require(not cancel.is_set(), 'cancelled', 'allocation cancelled')
         namespace = self.create_namespace(slot, directory)
         launched = time.monotonic()
@@ -1136,8 +1308,7 @@ class Runtime:
              '--property=NetworkNamespacePath=' + str(namespace), '--property=PrivateTmp=yes', '--property=NoNewPrivileges=yes',
              '--property=ProtectHome=yes', '--property=ProtectSystem=strict',
              '--property=ReadWritePaths=' + str(home),
-             '--property=BindReadOnlyPaths=' + str(image) + ':' + str(base_image)
-             + ' ' + str(resolver) + ':/etc/resolv.conf',
+             '--property=BindReadOnlyPaths=' + mounts,
              '--property=TimeoutStopSec=30',
              '--property=MemoryMax=' + str(self.budget(request) // 1024**2) + 'M', '--property=OOMPolicy=kill',
              '--property=Restart=no', '--property=BindsTo=subyard-android-pool.service',
@@ -1145,45 +1316,158 @@ class Runtime:
              '--setenv=HOME=' + str(home), '--setenv=ANDROID_AVD_HOME=' + str(avds),
              '--setenv=SUBYARD_NETWORK_READY=' + str(directory / 'network.ready'),
              '--setenv=ANDROID_HOME=' + str(self.sdk), '--setenv=ANDROID_SDK_ROOT=' + str(self.sdk),
-             '--setenv=EMULATOR_GPU=' + self.config.get('gpu', 'host'),
+             '--setenv=EMULATOR_GPU=' + self.config.get('gpu', 'host'), *environment,
              '/usr/local/lib/subyard-android/runtime.sh'])
         self.start_network(slot, directory, cancel, namespace)
-        self.wait_for_boot(slot, cancel, cores, launched)
+        if base:
+            self.verify_snapshot(slot, cancel, json.loads((base / 'prepared.json').read_text())['boot_id'])
+            self.wait_for_boot(slot, cancel, GUEST_CORES, launched, SNAPSHOT_READY_LIMIT, SNAPSHOT_SETTLE_SECONDS)
+        else:
+            self.wait_for_boot(slot, cancel, GUEST_CORES, launched, timeout)
 
-    def wait_for_boot(self, slot, cancel, cores, launched):
+    @contextlib.contextmanager
+    def adb(self, slot, deadline):
+        """The slot's own ADB server. An adb CLI could auto-start an unowned root daemon outside the
+        runtime cgroup when the server is not ready yet."""
+        process = self.connect(slot, deadline=deadline)
+        try:
+            yield process
+        finally:
+            if process is not None:
+                with contextlib.suppress(OSError):
+                    process.stdin.close()
+                process.kill()
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    process.wait(timeout=5)
+                process.stdout.close()
+
+    def guest(self, slot, command, timeout=5):
+        """First output line of a guest shell command, or None."""
+        deadline = time.monotonic() + timeout
+        try:
+            with self.adb(slot, deadline) as process:
+                return (self.adb_line(process, command, deadline - time.monotonic()) or b'').decode(errors='replace')
+        except (OSError, PoolError, subprocess.SubprocessError):
+            return None
+
+    def boot_id(self, slot, timeout=5):
+        value = self.guest(slot, 'cat /proc/sys/kernel/random/boot_id', timeout) or ''
+        return value if re.fullmatch('[0-9a-f-]{36}', value) else None
+
+    def wait_for_boot_id(self, slot, cancel, limit, previous=None):
+        deadline = time.monotonic() + limit
+        while (remaining := deadline - time.monotonic()) > 0:
+            require(not cancel.is_set(), 'cancelled', 'allocation cancelled')
+            require(self.pid(slot) > 0, 'boot', 'the emulator exited')
+            if (value := self.boot_id(slot, min(5, remaining))) not in (None, previous):
+                return value
+            cancel.wait(0.5)
+        raise PoolError('boot_timeout', f'the guest did not answer within {limit} seconds')
+
+    def verify_snapshot(self, slot, cancel, expected):
         started = time.monotonic()
-        deadline = started + BOOT_TIMEOUT
+        require(self.wait_for_boot_id(slot, cancel, SNAPSHOT_LOAD_LIMIT) == expected,
+                'boot', 'the emulator booted instead of loading the snapshot')
+        # The emulated radio is new and the guest driver is not: without this Bluetooth crashes minutes later.
+        restarted = self.guest(slot, 'if [ "$(settings get global bluetooth_on)" = 1 ]; then '
+                               'for step in disable wait-for-state:STATE_OFF enable wait-for-state:STATE_ON; do '
+                               'cmd bluetooth_manager $step >/dev/null || exit; done; fi; echo restarted',
+                               max(0, SNAPSHOT_LOAD_LIMIT - (time.monotonic() - started)))
+        require(restarted == 'restarted', 'boot', 'Bluetooth did not restart after the snapshot load')
+
+    def usage(self, slot):
+        """Bytes received by the guest's network and CPU nanoseconds of its runtime."""
+        pid = self.pid(slot)
+        require(pid > 0, 'boot', 'the emulator exited')
+        received = re.search(r'^ *tap0: *([0-9]+)', (self.PROC_ROOT / f'{pid}/net/dev').read_text(), re.M)
+        return int(received[1]), self.observe(slot)['cpu_ns']
+
+    def wait_for_quiet(self, slot, cancel):
+        """Wait until first-boot downloads end; a busy CPU only delays the result."""
+        started, calm, before = time.monotonic(), None, self.usage(slot)
+        while True:
+            require(not cancel.wait(QUIET_WINDOW), 'cancelled', 'preparation cancelled')
+            after, now = self.usage(slot), time.monotonic()
+            if after[0] - before[0] >= QUIET_BYTES:
+                calm = None
+                require(now - started < QUIET_NETWORK_LIMIT, 'downloads',
+                        f'Android was still downloading {QUIET_NETWORK_LIMIT // 60} minutes after its boot')
+            else:
+                calm = now if calm is None else calm
+                idle = None not in (before[1], after[1]) and after[1] - before[1] < QUIET_WINDOW * 10**9
+                if idle or now - calm >= QUIET_CPU_LIMIT:
+                    return
+            before = after
+
+    def build_base(self, slot, image, cancel, stage):
+        """Boot the verified image twice, because Android also downloads after its second boot, then save it."""
+        self.start(slot, image, cancel)
+        self.wait_for_quiet(slot, cancel)
+        first = self.wait_for_boot_id(slot, cancel, SNAPSHOT_LOAD_LIMIT)
+        self.guest(slot, 'reboot')
+        self.wait_for_boot_id(slot, cancel, BOOT_TIMEOUT, first)
+        self.wait_for_boot(slot, cancel, GUEST_CORES, time.monotonic())
+        self.wait_for_quiet(slot, cancel)
+        facts = dict(boot_id=self.wait_for_boot_id(slot, cancel, SNAPSHOT_LOAD_LIMIT), received_bytes=self.usage(slot)[0])
+        self.capture(slot, stage)
+        return facts
+
+    def capture(self, slot, stage):
+        home = self.root / self.unit(slot).removesuffix('.service') / 'home'
+        avd = home / 'avd/managed.avd'
+        account = ['runuser', '-u', self.config['runtime_user'] + '-' + slot['slot_id'], '--', 'env', 'HOME=' + str(home)]
+        # `adb emu` talks to the emulator console and starts no ADB server.
+        saved = run(['nsenter', '--net=' + str(self.namespace_path(slot)), *account, str(self.sdk / 'platform-tools/adb'),
+                     '-s', 'emulator-5554', 'emu', 'avd', 'snapshot', 'save', 'base'], check=False, timeout=300)
+        require(saved.returncode == 0 and b'OK' in saved.stdout.split(), 'snapshot', 'the emulator did not save its snapshot')
+        self.stop_unit(self.network_unit(slot))
+        self.stop_unit(self.unit(slot))
+        qemu = [*account, 'LD_LIBRARY_PATH=' + str(self.sdk / 'emulator/lib64'), str(self.sdk / 'emulator/qemu-img')]
+        names = ['hardware-qemu.ini', 'version_num.cache']
+        for disk in ('userdata-qemu.img', 'cache.img', 'encryptionkey.img'):
+            if (avd / (disk + '.qcow2')).exists():
+                # Drop writes made after the save, and find the raw disk beside the moved overlay.
+                run([*qemu, 'snapshot', '-a', 'base', str(avd / (disk + '.qcow2'))])
+                run([*qemu, 'rebase', '-u', '-b', disk, '-F', 'raw', str(avd / (disk + '.qcow2'))])
+                names += [disk, disk + '.qcow2']
+        require('userdata-qemu.img' in names, 'snapshot', 'the emulator left no userdata disk')
+        names += ['snapshots/base/' + path.name for path in (avd / 'snapshots/base').iterdir()]
+        (stage / 'snapshots/base').mkdir(parents=True)
+        for source, target in [(avd / name, name) for name in names] + [
+                (path, path.name) for path in (home / '.android').glob('adbkey*')]:
+            # The slot account wrote these files: take only its own plain files, never through a link.
+            info = os.lstat(source)
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                    and source.resolve() == home.resolve() / source.relative_to(home),
+                    'ownership', 'a prepared file is not a plain file of its slot')
+            source.rename(stage / target)
+        (stage / 'read-snapshot.txt').write_text('base')
+
+    def kill(self, slot):
+        """End an emulator nobody uses at once; stop() still confirms that it is gone."""
+        run(['systemctl', 'kill', '--signal=SIGKILL', self.unit(slot)], check=False)
+
+    def wait_for_boot(self, slot, cancel, cores, launched, timeout=None, settle=None):
+        timeout, settle = timeout or BOOT_TIMEOUT, settle or BOOT_SETTLE_SECONDS
+        started = time.monotonic()
+        deadline = started + timeout
         wifi_state = {}
         stable_since = stable_framework = first_package = peak_pressure = peak_memory_pressure = None
         framework = pressure = memory_pressure = last_sample = None
         settled = False
         while (probe_started := time.monotonic()) < deadline:
             require(not cancel.is_set(), 'cancelled', 'allocation cancelled')
-            # Probe the existing ADB server directly. An adb CLI here could auto-start an
-            # unowned root daemon outside the runtime cgroup when the server is not ready yet.
-            process = None
             framework = None
             probe_deadline = min(deadline, probe_started + 5)
             try:
                 require(self.pid(slot, deadline=probe_deadline) > 0, 'boot', 'Android runtime exited before readiness')
-                process = self.connect(slot, deadline=probe_deadline)
-                framework, _ = self.adb_ready(process, timeout=probe_deadline - time.monotonic(), wifi_state=wifi_state)
+                with self.adb(slot, probe_deadline) as process:
+                    framework, _ = self.adb_ready(process, timeout=probe_deadline - time.monotonic(), wifi_state=wifi_state)
             except PoolError as exc:
                 if exc.code == 'boot':
                     raise
             except (subprocess.SubprocessError, OSError):
                 pass
-            finally:
-                if process is not None:
-                    with contextlib.suppress(OSError):
-                        process.stdin.close()
-                    if process.poll() is None:
-                        with contextlib.suppress(OSError, ProcessLookupError):
-                            process.kill()
-                    with contextlib.suppress(OSError, subprocess.SubprocessError):
-                        process.wait(timeout=min(5, max(0, deadline - time.monotonic())))
-                    with contextlib.suppress(OSError):
-                        process.stdout.close()
             now = time.monotonic()
             if framework is not None and first_package is None:
                 first_package = round(now - started, 1)
@@ -1202,7 +1486,7 @@ class Runtime:
             elif (stable_since is None or stable_framework != framework
                   or now - last_sample > BOOT_SAMPLE_INTERVAL + BOOT_SAMPLE_GAP_MARGIN):
                 stable_since, stable_framework = now, framework
-            elif now - stable_since >= BOOT_SETTLE_SECONDS and now < deadline:
+            elif now - stable_since >= settle and now < deadline:
                 settled = True
                 break
             last_sample = now
@@ -1216,11 +1500,11 @@ class Runtime:
             cpu = 'unavailable' if pressure is None else f'{pressure:g}%'
             memory = 'unavailable' if memory_pressure is None else f'{memory_pressure:g}%'
             guest = 'passed' if framework is not None else 'did not pass'
-            raise PoolError('boot_timeout', f'Android boot did not settle within {BOOT_TIMEOUT} seconds. '
+            raise PoolError('boot_timeout', f'Android boot did not settle within {timeout:.0f} seconds. '
                             f'The last boot, network and package manager probe {guest}. '
                             f'Cgroup CPU PSI was {cpu} (limit {BOOT_CPU_PRESSURE_LIMIT:g}%) and memory PSI was '
                             f'{memory} (limit {BOOT_MEMORY_PRESSURE_LIMIT:g}%). Readiness needs '
-                            f'{BOOT_SETTLE_SECONDS} consecutive seconds with a responsive framework and low pressure.')
+                            f'{settle} consecutive seconds with a responsive framework and low pressure.')
 
     def boot_pressure(self, slot, resource):
         try:
@@ -1233,10 +1517,7 @@ class Runtime:
         return None
 
     @staticmethod
-    def adb_ready(process, timeout=5, wifi_state=None):
-        """Return (ready framework PID or None, Wi-Fi submission)."""
-        if wifi_state is None:
-            wifi_state = {}
+    def adb_line(process, command, timeout):
         deadline = time.monotonic() + timeout
         buffered = bytearray()
 
@@ -1258,9 +1539,22 @@ class Runtime:
             process.stdin.write(f'{len(payload):04x}'.encode() + payload)
             process.stdin.flush()
 
-        request('host:transport:emulator-5554')
-        if read(4) != b'OKAY':
-            return None, False
+        for payload in ('host:transport:emulator-5554', 'shell:' + command):
+            request(payload)
+            if read(4) != b'OKAY':
+                return None
+        line = bytearray()
+        while len(line) < 1024 and (byte := read(1)) is not None:
+            if byte == b'\n':
+                return bytes(line.strip())
+            line.extend(byte)
+        return None
+
+    @staticmethod
+    def adb_ready(process, timeout=5, wifi_state=None):
+        """Return (ready framework PID or None, Wi-Fi submission)."""
+        if wifi_state is None:
+            wifi_state = {}
         # Android can report boot completion while its initial Wi-Fi setting is still off.
         # Initialize the guest radio explicitly, then wait for local IPv4 configuration.
         # A clean image can retain a disabled default network even after radio enable.
@@ -1270,7 +1564,7 @@ class Runtime:
         submitted_for = wifi_state.get('submitted_for', '')
         if not re.fullmatch(r'[1-9][0-9]{0,9}', str(submitted_for)):
             submitted_for = ''
-        request('shell:if [ "$(getprop sys.boot_completed)" = 1 ]; then '
+        line = Runtime.adb_line(process, 'if [ "$(getprop sys.boot_completed)" = 1 ]; then '
                 'framework=$(pidof system_server); '
                 'case "$framework" in ""|*[!0-9]*|0*) exit 1;; esac; '
                 '[ "${#framework}" -le 10 ] || exit 1; '
@@ -1285,26 +1579,16 @@ class Runtime:
                 'cmd wifi status 2>/dev/null | { IFS= read -r radio; [ "$radio" = "Wifi is enabled" ]; } && '
                 'cmd wifi connect-network AndroidWifi open >/dev/null 2>&1; then '
                 'printf "%s:submitted\\n" "$framework"; '
-                'else printf "%s:pending\\n" "$framework"; fi; fi')
-        if read(4) != b'OKAY':
+                'else printf "%s:pending\\n" "$framework"; fi; fi', timeout)
+        match = re.fullmatch(rb'([1-9][0-9]{0,9}):(ready|submitted|pending|missing)', line or b'')
+        if not match:
             return None, False
-        line = bytearray()
-        while len(line) < 1024:
-            byte = read(1)
-            if byte is None:
-                return None, False
-            line.extend(byte)
-            if byte == b'\n':
-                match = re.fullmatch(rb'([1-9][0-9]{0,9}):(ready|submitted|pending|missing)', line.strip())
-                if not match:
-                    return None, False
-                framework, state = match.groups()
-                if state == b'missing':
-                    wifi_state.pop('submitted_for', None)
-                elif state == b'submitted':
-                    wifi_state['submitted_for'] = framework.decode('ascii')
-                return (framework if state == b'ready' else None), state == b'submitted'
-        return None, False
+        framework, state = match.groups()
+        if state == b'missing':
+            wifi_state.pop('submitted_for', None)
+        elif state == b'submitted':
+            wifi_state['submitted_for'] = framework.decode('ascii')
+        return (framework if state == b'ready' else None), state == b'submitted'
 
     def start_network(self, slot, directory, cancel, namespace):
         pid = self.pid(slot)
@@ -1479,13 +1763,15 @@ class Pool:
         self.cancelled = {}
         self.boot_failures = {}
         self.runtime = runtime or Runtime(config)
+        self.headroom = (2 * config['size'] + 1) * 1024**3
         self.images = images or Images(self.root / 'images', config['sdk_root'],
-                                      config.get('java_home', '/opt/jdk-17'), (2 * config['size'] + 1) * 1024**3, config.get('image_policy', 'latest-stable'))
+                                      config.get('java_home', '/opt/jdk-17'), self.headroom, config.get('image_policy', 'latest-stable'))
         self.sdk_packages = SdkPackages(config['sdk_root'], config.get('java_home', '/opt/jdk-17'),
-                                        (2 * config['size'] + 1) * 1024**3,
-                                        self.sdk_lock)
+                                        self.headroom, self.sdk_lock)
         self.cancel, self.workers, self.connections, self.sdk_locks = {}, {}, {}, {}
         self.prepare_cancel = threading.Event()
+        self.prepared = Prepared(self.root / 'prepared', clock)
+        self.demand, self.idle_since = {}, clock()
         data = {}
         if self.state_path.exists():
             data = json.loads(self.state_path.read_text())
@@ -1597,8 +1883,9 @@ class Pool:
                     gap=gap, more=len(events) > count, observations=samples)
 
     def normalize(self, request):
-        require(isinstance(request, dict) and set(request) <= {'device', 'api', 'variant', 'abi'},
-                'request', 'allocation accepts only device, api, variant and abi')
+        require(isinstance(request, dict) and set(request) <= {'device', 'api', 'variant', 'abi', 'fresh'}
+                and type(request.get('fresh', False)) is bool,
+                'request', 'allocation accepts only device, api, variant, abi and fresh')
         defaults = self.config
         resolved = {name: request.get(name, defaults.get(name, value)) for name, value in
                     [('device', 'phone'), ('api', 36), ('variant', 'google_apis'), ('abi', 'x86_64')]}
@@ -1606,12 +1893,12 @@ class Pool:
         require(type(resolved['api']) is int and resolved['api'] in VERSIONS, 'unsupported', 'supported APIs: 34, 35, 36')
         require(resolved['variant'] in VARIANTS and resolved['abi'] == 'x86_64',
                 'unsupported', 'unsupported image variant or ABI')
-        return dict(resolved, android_version=VERSIONS[resolved['api']])
+        return dict(resolved, android_version=VERSIONS[resolved['api']], **({'fresh': True} if request.get('fresh') else {}))
 
     def public(self, slot):
         result = {key: slot[key] for key in ('slot_id', 'generation', 'state')}
         if slot['state'] != 'available':
-            for key in ('owner', 'request', 'failure'):
+            for key in ('owner', 'request', 'failure', 'start', 'start_reason'):
                 if key in slot:
                     result[key] = slot[key]
             for key in ('acquired_at', 'ready_at', 'last_heartbeat_at', 'expires_at'):
@@ -1632,7 +1919,7 @@ class Pool:
             result = dict(schema=SCHEMA, schema_version=1, resource_type='android-emulator', resource_id='emulator',
                         defaults=self.normalize({}), graphics_mode=self.config.get('gpu', 'host'), heartbeat_seconds=HEARTBEAT,
                         ttl_seconds=TTL, capabilities=['resource-observe-v1'],
-                        maintenance=in_maintenance(self.sdk_lock), slots=[self.public(s) for s in self.slots])
+                        maintenance=in_maintenance(self.sdk_lock), prepared=self.prepared_status(), slots=[self.public(s) for s in self.slots])
             try:
                 capacity = self.runtime.memory_capacity()
                 capacity['pending_bytes'] = sum(self.runtime.budget(s['request']) for s in self.slots
@@ -1688,6 +1975,7 @@ class Pool:
                     for v in owner.values()), 'owner', 'invalid owner attribution')
         # First, so that a waiting client is told to retry also while the service stops for its restart.
         require_no_maintenance(self.sdk_lock, ', or request a slot with --wait SECONDS')
+        self.interrupt()
         with self.lock:
             require(not self.closed, 'unavailable', 'Android pool is stopping')
             require(any(s['state'] != 'quarantined' for s in self.slots),
@@ -1709,26 +1997,32 @@ class Pool:
             self.runtime.preflight(request, [s for s in self.slots if 'request' in s], slot)
             sdk_lock = lock_sdk(self.sdk_lock, fcntl.LOCK_SH, 'Android SDK maintenance is in progress')
             self.sdk_locks[slot['slot_id']] = sdk_lock
-            slot.update(state='provisioning', generation=slot['generation'] + 1,
-                        credential=digest, observer=self.digest(self.observer_capability(token)), request=request, image=image, owner=owner,
-                        acquired_at=self.clock(), last_heartbeat_at=self.clock(), expires_at=self.clock() + TTL)
-            slot.pop('failure', None)
-            slot.pop('failure_message', None)
-            self.save()
-            self.record_observation(slot, 'acquired')
-            cancel = self.cancel[slot['slot_id']] = threading.Event()
-            worker = threading.Thread(target=self.provision, args=(slot, cancel), daemon=True)
-            self.workers[slot['slot_id']] = worker
-            worker.start()
+            base, reason = self.choose_base(request, image)
+            self.occupy(slot, self.provision, TTL, credential=digest, observer=self.digest(self.observer_capability(token)),
+                        request=request, image=image, owner=owner, base=base, start_reason=reason)
             return self.public(slot)
+
+    def occupy(self, slot, work, lifetime, **fields):
+        now = self.clock()
+        slot.pop('failure', None)
+        slot.pop('failure_message', None)
+        slot.update(fields, state='provisioning', generation=slot['generation'] + 1,
+                    acquired_at=now, last_heartbeat_at=now, expires_at=now + lifetime)
+        self.save()
+        self.record_observation(slot, 'acquired')
+        cancel = self.cancel[slot['slot_id']] = threading.Event()
+        worker = self.workers[slot['slot_id']] = threading.Thread(target=work, args=(slot, cancel), daemon=True)
+        worker.start()
 
     def provision(self, slot, cancel):
         try:
+            if self.prepared.bases() and not self.images.cached(slot['image']):
+                self.make_room(max(slot['image']['size'] * 6, 8 * 1024**3))
             image = self.images.ensure(slot['image'], cancel)
             with self.lock:
                 require(not cancel.is_set(), 'cancelled', 'allocation cancelled')
                 self.runtime.check_capacity(slot['request'], [s for s in self.slots if 'request' in s and s is not slot])
-            self.runtime.start(slot, image, cancel)
+            self.start(slot, image, cancel)
             with self.lock:
                 require(slot['state'] == 'provisioning' and not cancel.is_set(), 'cancelled', 'allocation cancelled')
                 slot.update(state='held', ready_at=self.clock())
@@ -1747,6 +2041,172 @@ class Pool:
             with self.lock:
                 if self.workers.get(slot['slot_id']) is threading.current_thread():
                     self.workers.pop(slot['slot_id'], None)
+                self.changed.notify_all()
+
+    def pins(self):
+        return {slot['base'] for slot in self.slots if slot.get('base')}
+
+    def make_room(self, needed=0):
+        with self.lock:
+            return self.prepared.make_room(needed + self.headroom, self.pins())
+
+    def choose_base(self, request, image):
+        """Return (base name or None, why this lease does not load a snapshot)."""
+        if request.get('fresh'):
+            return None, 'requested with --fresh'
+        if self.config.get('gpu', 'host') != 'software-gles':
+            return None, UNPREPARED
+        try:
+            key = self.runtime.prepared_key(request, image)
+        except (OSError, KeyError):
+            return None, 'the emulator or CPU identity is unreadable'
+        self.prepared.sweep(self.pins())
+        self.demand = {other: demand for other, demand in self.demand.items()
+                       if other == key or demand['request'] != request}
+        demand = self.demand.setdefault(key, dict(request=request, image=image, leases=0))
+        path, receipt = self.prepared.find(key)
+        # Count only leases that a new base would help, so an evicted base must be earned again.
+        current = path is not None and self.clock() - receipt['built'] < PREPARED_AGE
+        demand['leases'] = 0 if current else demand['leases'] + 1
+        if path is None:
+            return None, self.missing_reason(key)
+        self.prepared.used(path)
+        return path.name, None
+
+    def missing_reason(self, key):
+        demand = self.demand.get(key, {})
+        if failure := self.prepared.failed(key):
+            return (f"preparation failed at {utc(failure['at'])}: {failure['reason']}; "
+                    f"next attempt after {utc(failure['at'] + PREPARED_RETRY)}")
+        if any(slot.get('preparing') == key and slot['state'] == 'provisioning' for slot in self.slots):
+            return 'being prepared'
+        if demand.get('blocked'):
+            return 'cannot prepare: ' + demand['blocked']
+        return ('waiting until the pool is idle' if demand.get('leases', 0) > 1
+                else 'prepared after the second lease of this device and image')
+
+    def prepared_status(self):
+        def label(request):
+            return {name: request[name] for name in ('device', 'api', 'variant')}
+        bases = self.prepared.bases()
+        present = {receipt['key'] for _, receipt in bases}
+        wanted = {key: value['request'] for key, value in (self.prepared.failures | self.demand).items()
+                  if self.prepared.failed(key) or key in self.demand and key not in present}
+        result = dict(bases=[dict(label(receipt['request']), built_at=utc(receipt['built']),
+                                  last_used_at=utc(path.stat().st_mtime), bytes=receipt['bytes'],
+                                  in_use=path.name in self.pins()) for path, receipt in bases],
+                      missing=[dict(label(request), reason=self.missing_reason(key)) for key, request in wanted.items()])
+        if self.config.get('gpu', 'host') != 'software-gles':
+            result['unavailable'] = UNPREPARED
+        return result
+
+    def start(self, slot, image, cancel):
+        """Load the chosen base, or boot the image when that fails."""
+        started, limit = time.monotonic(), {}
+        if not self.make_room() and slot.get('base'):
+            # Its own base is what is left to give.
+            with self.lock:
+                slot.update(base=None, start_reason='low disk space')
+            self.make_room()
+        if slot.get('base'):
+            base = self.prepared.root / slot['base']
+            try:
+                self.runtime.start(slot, image, cancel, base)
+                with self.lock:
+                    self.prepared.load_failures.pop(base.name, None)
+                    slot['start'] = 'snapshot'
+                return
+            except PoolError as exc:
+                if cancel.is_set() or exc.code not in ('boot', 'boot_timeout'):
+                    raise
+                report_failure(exc)
+                self.runtime.kill(slot)
+                self.runtime.stop(slot)
+                with self.lock:
+                    self.prepared.load_failed(base, str(exc))
+                    slot.update(base=None, start_reason=f'the prepared emulator did not load: {exc}')
+                    self.prepared.sweep(self.pins())
+                limit = dict(timeout=BOOT_TIMEOUT - (time.monotonic() - started))
+        self.runtime.start(slot, image, cancel, **limit)
+        with self.lock:
+            slot['start'] = 'fresh'
+
+    def interrupt(self):
+        """Give the builder's slot and memory back; returns after its emulator is confirmed gone."""
+        with self.lock:
+            self.idle_since = self.clock()
+            builder = next((slot for slot in self.slots if slot.get('preparing')
+                            and slot['state'] != 'quarantined'), None)
+            generation = builder and builder['generation']
+        if builder:
+            # An unconfirmed stop quarantines that slot; the caller uses another one.
+            with contextlib.suppress(PoolError):
+                self.stop_slot(builder, generation)
+
+    def prepare_idle(self):
+        """Build one wanted base while nobody needs the pool; called from the owner's loop."""
+        with self.lock:
+            now, maintenance = self.clock(), in_maintenance(self.sdk_lock)
+            builder = next((slot for slot in self.slots if slot.get('preparing') and slot['state'] == 'provisioning'), None)
+            if builder and maintenance:
+                self.fence(builder)
+                self.runtime.kill(builder)
+            if maintenance or self.closed or self.workers or any(slot['state'] != 'available' for slot in self.slots):
+                self.idle_since = now
+                return
+            if now - self.idle_since < PREPARED_IDLE:
+                return
+            key = next((key for key, demand in self.demand.items() if not self.prepared.failed(key)
+                        and demand['leases'] >= (1 if self.prepared.find(key)[0] else 2)), None)
+            if key is None:
+                return
+            self.idle_since = now  # A refusal is checked again after the next idle period.
+            demand, slot = self.demand[key], self.slots[0]
+            try:
+                require(self.images.cached(demand['image']), 'cache', 'its Android image is no longer cached')
+                needed, free = PREPARED_SPACE + self.headroom, shutil.disk_usage(self.root).free
+                require(free > needed, 'capacity', f'low disk space: {free >> 30} GiB free, more than {needed >> 30} GiB needed')
+                self.runtime.preflight(demand['request'], [], slot)
+                self.sdk_locks[slot['slot_id']] = lock_sdk(self.sdk_lock, fcntl.LOCK_SH, 'Android SDK maintenance is in progress')
+            except (PoolError, OSError, subprocess.SubprocessError) as exc:
+                demand['blocked'] = str(exc) if isinstance(exc, PoolError) else type(exc).__name__
+                return
+            demand.pop('blocked', None)
+            self.occupy(slot, self.build, PREPARE_LIMIT, preparing=key, credential=self.digest(secrets.token_hex(32)),
+                        request=demand['request'], image=demand['image'],
+                        owner=dict(yard='pool', project='pool', run='pool', purpose='prepare-emulator'))
+
+    def build(self, slot, cancel):
+        stage, key, request, expires = None, slot['preparing'], slot['request'], slot['expires_at']
+        try:
+            stage = Path(tempfile.mkdtemp(prefix='build-', dir=self.prepared.root))
+            image = self.images.ensure(slot['image'], cancel)
+            facts = self.runtime.build_base(slot, image, cancel, stage)
+            receipt = self.prepared.seal(stage, dict(facts, key=key, request=request, image=slot['image']))
+            self.runtime.stop(slot)
+            # Only a base that loads is published.
+            self.runtime.start(slot, image, cancel, stage)
+            self.runtime.kill(slot)
+            self.runtime.stop(slot)
+            with self.lock:
+                require(not cancel.is_set(), 'cancelled', 'preparation cancelled')
+                self.prepared.publish(stage, receipt, self.pins())
+                stage = None
+                if key in self.demand:
+                    self.demand[key]['leases'] = 0
+        except Exception as exc:
+            report_failure(exc)
+            with self.lock:
+                if self.clock() >= expires:
+                    self.prepared.fail(key, request, f'it took longer than {PREPARE_LIMIT // 60} minutes')
+                elif not cancel.is_set():
+                    self.prepared.fail(key, request, str(exc) if isinstance(exc, PoolError) else type(exc).__name__)
+        finally:
+            self.finish_stop(slot)
+            if stage is not None:
+                self.prepared.remove(stage)
+            with self.lock:
+                self.workers.pop(slot['slot_id'], None)
                 self.changed.notify_all()
 
     def allocation(self, token, renew=False):
@@ -1824,6 +2284,8 @@ class Pool:
             generation = slot['generation']
             self.fence(slot)
             worker = self.workers.get(slot['slot_id'])
+            if slot.get('preparing'):
+                self.runtime.kill(slot)
         if worker:
             worker.join(timeout=360)
             require(not worker.is_alive(), 'quarantined', 'provisioning cancellation is still draining')
@@ -1854,6 +2316,7 @@ class Pool:
         require(isinstance(request, dict) and set(request) <= {'api', 'variant', 'abi'},
                 'request', 'cache preparation accepts only api, variant and abi')
         request = self.normalize(request)
+        self.interrupt()
         with self.lock:
             require(not self.closed and not self.prepare_cancel.is_set(), 'unavailable', 'Android pool is stopping')
             require(all(slot['state'] == 'available' for slot in self.slots), 'busy',
@@ -1912,6 +2375,8 @@ class Pool:
                 self.stop_slot(slot)
 
     def prune(self, dry_run):
+        if not dry_run:
+            self.interrupt()
         # Never wait for a download while holding the pool lock: renewals must stay responsive.
         if not self.images.lock.acquire(blocking=False):
             return dict(dry_run=dry_run, candidates=[], removed=[], skipped=['image cache busy'], bytes=0)
@@ -1919,7 +2384,9 @@ class Pool:
             # ponytail: pool-wide pin/prune transaction; shard only if measured contention matters.
             with self.lock:
                 pins = {s['image']['key'] for s in self.slots if 'image' in s}
-                return self.images.prune(pins, dry_run)
+                result = self.images.prune(pins, dry_run)
+                self.prepared.prune(self.pins(), dry_run, result)
+                return result
         finally:
             self.images.lock.release()
 
@@ -2074,6 +2541,7 @@ def serve():
         last = 0
         while not stopping.is_set():
             server.handle_request()
+            pool.prepare_idle()
             if time.monotonic() - last >= 5:
                 pool.reap()
                 last = time.monotonic()

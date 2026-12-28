@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Android emulators with the default `software-gles` graphics start in seconds from a prepared state after the second lease
+  of a device and image. Such leases share the Android and advertising IDs; `--fresh` boots a new device. See
+  [prepared emulators](android.md#prepared-emulators).
 - Bash completion offers the verbs of resource commands such as `yard emu` after a leading yard selector.
 
 ### Isolated yards beside a deleted Incus project
