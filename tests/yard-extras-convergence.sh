@@ -32,10 +32,11 @@ cat > "$TMP/bin/incus" <<'MOCK'
 set -euo pipefail
 case "${1:-} ${2:-} ${3:-}" in
   'info  ') exit 0 ;;
-  'info yard --project') exit 0 ;;
+  'list yard --project') printf 'yard,RUNNING\n' ;;
   'query /1.0/instances/yard?project=subyard ')
     [ ! -e "$MOCK_DEVICES.unreadable" ] || exit 1
-    jq -Rn '{devices: ([inputs | {key: ., value: {}}] | from_entries)}' < "$MOCK_DEVICES" ;;
+    jq -Rn --arg path "$(cat "$MOCK_DEVICES.fuse-path" 2>/dev/null)" '{devices: ([inputs | {key: ., value:
+      (if . == "yx-dev-fuse" then {type: "unix-char", source: $path, path: $path} else {} end)}] | from_entries)}' < "$MOCK_DEVICES" ;;
   'config device remove')
     device="${5:-}"
     # Incus mounts /dev/fuse itself, so the first detach only takes the upper of two mounts.
@@ -46,15 +47,11 @@ case "${1:-} ${2:-} ${3:-}" in
     sed -i "/^${device}$/d" "$MOCK_DEVICES"
     printf 'remove-device %s\n' "$device" >> "$MOCK_LOG"
     ;;
-  'config device get')
-    case "${5:-} ${6:-}" in
-      'yx-dev-fuse type') echo unix-char ;;
-      'yx-dev-fuse source' | 'yx-dev-fuse path') cat "$MOCK_DEVICES.fuse-path" ;;
-    esac ;;
   'config device add')
     printf '%s\n' "${5:-}" >> "$MOCK_DEVICES"; echo /dev/fuse > "$MOCK_DEVICES.fuse-path" ;;
   'config get yard')
     key="${4:-}"
+    [ ! -e "$MOCK_CONFIG.unreadable" ] || exit 1
     sed -n "s/^${key}=//p" "$MOCK_CONFIG"
     ;;
   'config unset yard')
@@ -70,6 +67,12 @@ chmod +x "$TMP/bin/incus"
 if "$ROOT/scripts/09-yard-extras.sh" --check; then
   fail "stale final extra was reported as converged"
 fi
+# An unreadable setting is not "already unset".
+touch "$MOCK_CONFIG.unreadable"
+if "$ROOT/scripts/09-yard-extras.sh" --yes >"$TMP/output" 2>&1; then fail 'an unreadable capability was taken for unset'; fi
+grep -Fq 'could not read yard setting security.idmap.size' "$TMP/output" || fail 'the failed setting read was not reported'
+[ ! -s "$MOCK_LOG" ] || fail 'a failed setting read changed the yard'
+rm "$MOCK_CONFIG.unreadable"
 # An unreadable device map stops the stage; it never means that nothing is attached.
 touch "$MOCK_DEVICES.unreadable"
 if "$ROOT/scripts/09-yard-extras.sh" --yes >"$TMP/output" 2>&1; then

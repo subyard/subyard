@@ -27,7 +27,6 @@ DEV_UID="${DEV_UID:-1000}"
 
 PROJ=(--project "$INCUS_PROJECT")
 device_exists() { incus_has_device instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$1"; }
-dev_get() { incus config device get "$YARD_INSTANCE_NAME" "$1" "$2" "${PROJ[@]}" 2>/dev/null || true; }
 
 # Parse HOST_MOUNTS once into parallel arrays; build the announce summary too.
 m_name=(); m_path=(); m_ro=(); m_mode=(); mount_summary=()
@@ -48,8 +47,7 @@ proceed_or_die
 require_root "the steps above create directories under /srv and attach host mounts to the yard"
 
 incus_preflight
-incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1 \
-  || die "instance '$YARD_INSTANCE_NAME' missing — run scripts/03-create-subyard.sh first"
+incus_require_yard scripts/03-create-subyard.sh
 
 # shift vs acl
 case "$SHIFT_MODE" in
@@ -82,18 +80,16 @@ echo "Host mounts → yard:"
 reconcile_mount() {
   local name="$1" path="$2" ro="$3"
   local src="$HOST_BASE/$name"
-  local want_ro=0; [ "$ro" = ro ] && want_ro=1
+  local want_ro=false; [ "$ro" = ro ] && want_ro=true
   if device_exists "$name"; then
-    local cur_ro=0; [ "$(dev_get "$name" readonly)" = true ] && cur_ro=1
-    if [ "$(dev_get "$name" source)" = "$src" ] && [ "$(dev_get "$name" path)" = "$path" ] \
-       && [ "$cur_ro" = "$want_ro" ]; then
+    if yard_device_is "$name" source="$src" path="$path" readonly="$want_ro"; then
       ok "$name → $path (${ro:-rw}) unchanged"; return
     fi
     warn "$name drifted from config — re-attaching"
     incus config device remove "$YARD_INSTANCE_NAME" "$name" "${PROJ[@]}" >/dev/null
   fi
   local opts=(source="$src" path="$path")
-  [ "$want_ro" = 1 ] && opts+=(readonly=true)
+  [ "$want_ro" = true ] && opts+=(readonly=true)
   [ -n "$SHIFT_OPT" ] && opts+=("$SHIFT_OPT")
   local err
   if ! err="$(incus config device add "$YARD_INSTANCE_NAME" "$name" disk "${PROJ[@]}" "${opts[@]}" 2>&1 >/dev/null)"; then
@@ -116,12 +112,12 @@ done
 # host is never touched). Scoped to the 'host-*' naming so project workspace devices
 # are never affected.
 wanted=" ${m_name[*]} "
-attached="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT")" \
-  || die "could not read the yard's devices"
-while IFS= read -r dev; do
+attached="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" |
+  jq -r '.devices | to_entries[] | "\(.key)\t\(.value.source // "")"')" || incus_unread "the yard's devices"
+while IFS=$'\t' read -r dev src; do
   case "$dev" in host-*) ;; *) continue ;; esac
   case "$wanted" in *" $dev "*) continue ;; esac
-  warn "detaching '$dev' — no longer in HOST_MOUNTS (source $(dev_get "$dev" source))"
+  warn "detaching '$dev' — no longer in HOST_MOUNTS (source $src)"
   incus config device remove "$YARD_INSTANCE_NAME" "$dev" "${PROJ[@]}" >/dev/null
 done <<<"$attached"
 # 'backups' stays host-side only (backup target) — not mounted into the yard.

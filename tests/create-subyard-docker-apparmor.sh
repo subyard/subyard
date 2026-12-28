@@ -87,8 +87,9 @@ cat > "$TMP/bin/incus" <<'MOCK'
 set -euo pipefail
 printf '%s\n' "$*" >> "$MOCK_INCUS_LOG"
 case "${1:-} ${2:-} ${3:-}" in
-  'info  ' | 'project show subyard') ;;
-  'info yard --project') [ "$(cat "$MOCK_INSTANCE_FILE")" = 1 ] ;;
+  'info  ') ;;
+  'query /1.0/projects ') printf '["/1.0/projects/subyard"]\n' ;;
+  'query /1.0/storage-pools/default/volumes/custom?project=subyard ') printf '["/1.0/storage-pools/default/volumes/custom/yard-srv"]\n' ;;
   'image list images:'|'image list cache:'|'image list --project')
     [ "$*" = "image list${MOCK_CATALOG_REMOTE:+ $MOCK_CATALOG_REMOTE} --project subyard --format=json" ] || exit 90
     [ "$(stat -Lc %a "/proc/$$/fd/1")" = 600 ] && [ "$(stat -Lc %a "/proc/$$/fd/2")" = 600 ] || exit 91
@@ -134,15 +135,8 @@ case "${1:-} ${2:-} ${3:-}" in
     removed="$(cat "$MOCK_INSTANCE_FILE.removed" 2>/dev/null || :)"
     jq -n --arg names "$MOCK_INCUS_DEVICES" --arg removed "$removed" \
       '{devices: ({eth0: {type: "nic", network: "incusbr0", "ipv4.address": "10.80.0.10"}} +
-        (($names | split(" ")) - ($removed | split("\n")) | map({key: ., value: {}}) | from_entries))}'
-    ;;
-  'config device get')
-    case "${5:-}:${6:-}" in
-      subyard-docker-apparmor:type) printf 'disk\n' ;;
-      subyard-docker-apparmor:source) printf '%s\n' "$MOCK_MASK_SOURCE" ;;
-      subyard-docker-apparmor:path) printf '/sys/module/apparmor/parameters/enabled\n' ;;
-      subyard-docker-apparmor:readonly) printf 'true\n' ;;
-    esac
+        (($names | split(" ")) - ($removed | split("\n")) | map({key: ., value: {type: "disk", source: env.MOCK_MASK_SOURCE,
+          path: "/sys/module/apparmor/parameters/enabled", readonly: "true"}}) | from_entries))}'
     ;;
   'config device remove') printf '%s\n' "$5" >> "$MOCK_INSTANCE_FILE.removed" ;;
   'config device add')
@@ -165,8 +159,9 @@ case "${1:-} ${2:-} ${3:-}" in
   'config set yard')
     [ "${4:-}" != raw.qemu.conf ] || printf '%s\n' "$5" > "$MOCK_INSTANCE_FILE.raw" ;;
   'config unset yard') ;;
-  'storage volume show') ;;
   'list yard --project')
+    [ "$MOCK_POWER_STATE" != unread ] || exit 1
+    [ "$(cat "$MOCK_INSTANCE_FILE")" = 1 ] || exit 0
     printf 'yard,'
     if [ -e "$MOCK_INSTANCE_FILE.fresh" ]; then
       printf 'STOPPED\n'
@@ -250,6 +245,11 @@ MOCK_MASK_SOURCE="$mask_file" MOCK_INCUS_DEVICES=subyard-docker-apparmor run_cre
 grep -Fxq 'config device remove yard subyard-docker-apparmor --project subyard' "$MOCK_INCUS_LOG" \
   && grep -Fxq "$(mask_add /dev/null)" "$MOCK_INCUS_LOG" \
   || fail 'ordinary host did not replace a file-backed mask with /dev/null'
+
+# An unreadable yard is neither new nor changed.
+if MOCK_POWER_STATE=unread run_create; then fail 'an unreadable yard state was accepted'; fi
+grep -Fq "could not read the state of yard instance 'yard'" "$TMP/output" || fail 'the failed state read was not reported'
+! grep -Eq '^(init|start|stop|config (set|device)) ' "$MOCK_INCUS_LOG" || fail 'a failed state read changed the yard'
 
 # A host inside a user namespace binds an empty regular file instead, and keeps that converged.
 SUBYARD_PROC_ROOT="$TMP/proc-namespaced"

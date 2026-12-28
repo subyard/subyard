@@ -49,14 +49,18 @@ ssh_listener_fence() {
     ' >/dev/null 2>&1
 }
 
-ssh_listener_running() {
-  # SSH_LISTENER_PROJECT is (--project NAME); incus_instance_columns comes from lib-power.sh.
-  [ "$(incus_instance_columns "${SSH_LISTENER_PROJECT[1]}" "$SSH_LISTENER_INSTANCE" s "$SSH_LISTENER_DEADLINE")" = RUNNING ]
+# Whether a successful read shows no running yard. An unknown state is not gone: the captured
+# listeners start again, which changes nothing when they run and cannot reach a stopped yard.
+ssh_listener_gone() {
+  local state
+  # SSH_LISTENER_PROJECT is (--project NAME); incus_instance_state comes from lib-power.sh.
+  state="$(incus_instance_state "${SSH_LISTENER_PROJECT[1]}" "$SSH_LISTENER_INSTANCE" "$SSH_LISTENER_DEADLINE" 2>/dev/null)" \
+    && [ "$state" != RUNNING ]
 }
 
 ssh_listener_restore() {
   [ "$SSH_LISTENER_RESTORE_NEEDED" = 1 ] || return 0
-  if ! ssh_listener_running || [ "$SSH_LISTENER_SERVICE:$SSH_LISTENER_SOCKET" = 0:0 ]; then
+  if ssh_listener_gone || [ "$SSH_LISTENER_SERVICE:$SSH_LISTENER_SOCKET" = 0:0 ]; then
     SSH_LISTENER_RESTORE_NEEDED=0
     return 0
   fi

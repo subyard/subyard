@@ -217,14 +217,14 @@ func TestShellTestsStayOutsideProductionTrees(t *testing.T) {
 }
 
 // The text that Incus prints for people changes between releases: 7.7 prints a table where 6.0
-// printed device names. Profile and agent scripts read state from the API, JSON or CSV columns.
-func TestProfilesReadIncusStateInMachineForm(t *testing.T) {
+// printed device names. Core, profile and agent scripts read state from the API, JSON or CSV columns.
+func TestScriptsReadIncusStateInMachineForm(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, directory := range []string{"profiles", "agents"} {
-		err := filepath.WalkDir(filepath.Join(root, "config", directory), func(path string, entry os.DirEntry, err error) error {
+	for _, directory := range []string{"scripts", "config/profiles", "config/agents"} {
+		err := filepath.WalkDir(filepath.Join(root, directory), func(path string, entry os.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
@@ -254,6 +254,9 @@ func TestProfilesReadIncusStateInMachineForm(t *testing.T) {
 		"incus project list \\\n  --format json":                   0,
 		`self.incus("list", name, "-f", "csv")`:                    0,
 		`warn "remove it: incus config device remove $yard route"`: 0,
+		"incus info >/dev/null 2>&1 && return 0":                   0,
+		`die "gone (inspect: incus project show $project)"`:        0,
+		"cat <<MSG\n  incus list $yard\nMSG\nincus list $yard":     1,
 	} {
 		if got := len(humanIncusReads(call)); got != want {
 			t.Errorf("humanIncusReads(%q) found %d calls, want %d", call, got, want)
@@ -262,8 +265,12 @@ func TestProfilesReadIncusStateInMachineForm(t *testing.T) {
 }
 
 var (
-	incusRead    = regexp.MustCompile(`(?m)(?:^|[\s(;|&!.])incus (?:[a-z-]+ ){0,2}(?:list|show|info)\b.*|(?:^|[\s(;|&!.])incus config device get\b.*`)
-	incusMachine = regexp.MustCompile(`(?:-f|--format)[ =](?:json|csv)\b`)
+	incusRead = regexp.MustCompile(`(?m)(?:^|[\s(;|&!.])incus (?:[a-z-]+ ){0,2}(?:list|show|info)\b.*|(?:^|[\s(;|&!.])incus config device get\b.*`)
+	// Without a name, info only shows by its status whether the daemon answers.
+	incusReachable = regexp.MustCompile(`\bincus info\s*(?:[>;&|)]|$)`)
+	// Commands that a message shows to the operator.
+	shownCommands = regexp.MustCompile(`(?ms)^cat <<MSG$.*?^MSG$|(?:die|warn|printf) (?:"[^"]*"|'[^']*')`)
+	incusMachine  = regexp.MustCompile(`(?:-f|--format)[ =](?:json|csv)\b`)
 	// A Python argument list reads like the command line it runs.
 	incusArguments = strings.NewReplacer("\\\n", " ", "['", " ", "[\"", " ", "('", " ", "(\"", " ", "', '", " ", "\", \"", " ", "',", " ", "\",", " ", ", '", " ", ", \"", " ")
 	spaces         = regexp.MustCompile(` +`)
@@ -271,9 +278,9 @@ var (
 
 func humanIncusReads(source string) []string {
 	var found []string
-	text := spaces.ReplaceAllString(incusArguments.Replace(uncommentShell(source)), " ")
+	text := spaces.ReplaceAllString(incusArguments.Replace(shownCommands.ReplaceAllString(uncommentShell(source), "")), " ")
 	for _, call := range incusRead.FindAllString(text, -1) {
-		if !incusMachine.MatchString(call) {
+		if !incusMachine.MatchString(call) && !incusReachable.MatchString(call) {
 			found = append(found, strings.TrimSpace(call))
 		}
 	}

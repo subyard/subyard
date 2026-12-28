@@ -12,8 +12,10 @@ teardown_ssh_state() {
 
 teardown_session_guard() {
   [ "${have_incus:-0}" = 1 ] || return 0
-  local instance="$1" capture_rc=0 result paused=""
-  [ "$(incus_instance_columns "$INCUS_PROJECT" "$instance" s 5s)" = RUNNING ] || return 0
+  local instance="$1" capture_rc=0 result paused="" state
+  state="$(incus_instance_state "$INCUS_PROJECT" "$instance" 5s)" \
+    || incus_unread "the state of yard instance '$instance'"
+  [ "$state" = RUNNING ] || return 0
   ssh_listener_capture "$instance" 5s || capture_rc=$?
   case "$capture_rc" in
     0) ;;
@@ -23,8 +25,8 @@ teardown_session_guard() {
   esac
   TEARDOWN_SESSION_PROFILES=""
   teardown_session_restore() {
-    ssh_listener_running || return 0
-    ssh_listener_restore || true
+    ! ssh_listener_gone || return 0
+    ssh_listener_restore || printf 'could not restore the yard SSH listener after the teardown stopped; restart the yard to reach it by SSH\n' >&2
     [ -z "$TEARDOWN_SESSION_PROFILES" ] || "$SCRIPT_DIR/profile-services.sh" --resume "$TEARDOWN_SESSION_PROFILES" || true
   }
   trap teardown_session_restore EXIT

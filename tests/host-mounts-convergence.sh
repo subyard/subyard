@@ -27,11 +27,11 @@ cat > "$TMP/bin/incus" <<'MOCK'
 set -euo pipefail
 edit() { jq "$@" < "$MOCK_INSTANCE" > "$MOCK_INSTANCE.new"; mv "$MOCK_INSTANCE.new" "$MOCK_INSTANCE"; }
 case "${1:-} ${2:-} ${3:-}" in
-  'info  ' | 'info yard --project') ;;
+  'info  ') ;;
+  'list yard --project') printf 'yard,RUNNING\n' ;;
   'query /1.0/instances/yard?project=subyard ')
     [ ! -e "$MOCK_INSTANCE.unreadable" ] || exit 1
     cat "$MOCK_INSTANCE" ;;
-  'config device get') jq -er --arg name "$5" --arg key "$6" '.devices[$name] | .[$key] // ""' "$MOCK_INSTANCE" ;;
   'config device remove')
     printf '%s\n' "$*" >> "$MOCK_LOG"
     edit --arg name "$5" 'del(.devices[$name])' ;;

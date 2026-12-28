@@ -4,6 +4,12 @@
 vm_storage_volume() {
   incus query "/1.0/storage-pools/$SRV_POOL/volumes/custom/$SRV_VOLUME?project=$INCUS_PROJECT"
 }
+vm_storage_volume_exists() {
+  incus_has_object 'storage volume' "/1.0/storage-pools/$SRV_POOL/volumes/custom?project=$INCUS_PROJECT" "$SRV_VOLUME"
+}
+vm_storage_device_is_exact() {
+  yard_device_is srv type=disk pool="$SRV_POOL" source="$SRV_VOLUME" path= io.bus=virtio-scsi
+}
 
 vm_storage_size_bytes() {
   [[ "${SRV_VOLUME_SIZE:-}" =~ ^[1-9][0-9]*(MiB|GiB)$ ]] || return 1
@@ -71,9 +77,7 @@ vm_storage_check() {
     [ "$(incus profile device get default root size --project "$INCUS_PROJECT")" = "$ROOT_DISK_SIZE" ] || return 10
   fi
   vm_storage_check_device_boundary false || return 10
-  [ "$(device_get srv type)" = disk ] && [ "$(device_get srv pool)" = "$SRV_POOL" ] \
-    && [ "$(device_get srv source)" = "$SRV_VOLUME" ] && [ -z "$(device_get srv path)" ] \
-    && [ "$(device_get srv io.bus)" = virtio-scsi ] || return 10
+  vm_storage_device_is_exact || return 10
   state="$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" || return 10
   case "$state" in
     RUNNING)
@@ -91,8 +95,8 @@ vm_storage_prepare() {
   size="$(incus profile device get default root size --project "$INCUS_PROJECT")"
   case "$size" in
     '')
-      incus info "$YARD_INSTANCE_NAME" --project "$INCUS_PROJECT" >/dev/null 2>&1 \
-        && die 'refusing to set a root disk limit on an existing VM without a prior limit'
+      incus_read_yard_state
+      [ -z "$YARD_STATE" ] || die 'refusing to set a root disk limit on an existing VM without a prior limit'
       incus profile device set default root "size=$ROOT_DISK_SIZE" --project "$INCUS_PROJECT" ;;
     "$ROOT_DISK_SIZE") ;;
     *) die 'VM root disk differs from ROOT_DISK_SIZE; refusing to resize an existing disk' ;;
@@ -104,7 +108,8 @@ vm_storage_attach() {
   [ "$YARD_KIND" = vm ] && [ -n "${SRV_VOLUME_SIZE:-}" ] \
     || die 'block SRV_VOLUME_TYPE requires a VM and SRV_VOLUME_SIZE'
   subyard_srv_create_config || die 'invalid original SRV settings'
-  if volume="$(vm_storage_volume 2>/dev/null)"; then
+  if vm_storage_volume_exists; then
+    volume="$(vm_storage_volume)" || incus_unread "storage volume '$SRV_VOLUME'"
     jq -e --arg size "$SRV_VOLUME_SIZE" '.content_type == "block" and
       .config.size == $size and .config["user.subyard.storage"] == "v1"' \
       >/dev/null <<<"$volume" || die 'refusing an unowned or differently sized VM state volume'
@@ -114,9 +119,7 @@ vm_storage_attach() {
       "${SUBYARD_SRV_CREATE_CONFIG[@]}" --project "$INCUS_PROJECT" >/dev/null
   fi
   if device_exists srv; then
-    [ "$(device_get srv type)" = disk ] && [ "$(device_get srv pool)" = "$SRV_POOL" ] \
-      && [ "$(device_get srv source)" = "$SRV_VOLUME" ] && [ -z "$(device_get srv path)" ] \
-      && [ "$(device_get srv io.bus)" = virtio-scsi ] \
+    vm_storage_device_is_exact \
       || die 'refusing to replace a conflicting VM srv device'
   else
     incus config device add "$YARD_INSTANCE_NAME" srv disk --project "$INCUS_PROJECT" \

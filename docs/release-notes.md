@@ -4,6 +4,8 @@
 
 - When `yard init` cannot continue a developer rename because of the `git-fetch` or `telemetry` profile,
   it now names the reason, for example that the yard is not running.
+- When Incus cannot be read, setup, start, stop, teardown and resource commands say so and stop. Before, some
+  of them took the yard for a missing or stopped one, and teardown could skip its check for open SSH sessions.
 - A test VM request that the broker cancels now says why, for example that no keepalive came
   from its client for 15 seconds.
 - The journal of the Android emulator service keeps the last lines of a failed SDK or image installation.

@@ -27,18 +27,66 @@ power_fail() {
 
 # The CSV <columns> of exactly <instance>, without its name, or nothing when it
 # is absent: `incus list NAME` also lists every instance whose name starts with NAME.
+# A bare return would keep the status from before an EXIT trap that calls this, so name it.
 # Column 4 (IPv4) prints only the first address line; an empty value means none.
 incus_instance_columns() { # <project> <instance> <columns> [timeout]
   local rows
   if [ -n "${4:-}" ]; then
-    rows="$(timeout "$4" incus list "$2" --project "$1" -f csv -c "n$3" 2>/dev/null)" || return
+    rows="$(timeout "$4" incus list "$2" --project "$1" -f csv -c "n$3" 2>/dev/null)" || return 1
   else
-    rows="$(incus list "$2" --project "$1" -f csv -c "n$3" 2>/dev/null)" || return
+    rows="$(incus list "$2" --project "$1" -f csv -c "n$3" 2>/dev/null)" || return 1
   fi
   printf '%s\n' "$rows" | awk -v prefix="$2," '!found && index($0, prefix) == 1 { print substr($0, length(prefix) + 1); found=1 }'
 }
 
 power_state() { incus_instance_columns "$1" "$2" s; } # <project> <instance>
+
+# The helpers below tell absence from a failed read: only a successful list without the object
+# means that it is absent. Those that name die or incus_unread end the script, so call them in
+# the script's own shell, never in $(...) or a pipeline.
+incus_unread() { die "$(incus_unread_text "$1")"; }
+incus_unread_text() {
+  local cause='once Incus answers'
+  command -v jq >/dev/null 2>&1 || cause="'jq' is not installed; after installing it"
+  printf 'could not read %s from Incus; %s, run the same command again' "$1" "$cause"
+}
+
+# Whether an API collection such as /1.0/projects lists <name>: 0 yes, 1 no, 2 unread.
+incus_lists() { # <collection> <name> [timeout]
+  local body rc=0
+  body="$(${3:+timeout "$3"} incus query "$1")" || return 2
+  jq -en --arg name "$2" 'input | if type == "array" then . else error("not a list") end
+    | any(.[]; (split("?")[0] | split("/")[-1]) == ($name | @uri))' <<<"$body" >/dev/null || rc=$?
+  [ "$rc" -le 1 ] || return 2
+  return "$rc"
+}
+
+# Dies when the collection cannot be read.
+incus_has_object() { # <kind> <collection> <name>
+  local rc=0
+  incus_lists "$2" "$3" || rc=$?
+  [ "$rc" != 2 ] || incus_unread "whether $1 '$3' exists"
+  return "$rc"
+}
+
+# power_state that is also empty when the whole project is absent.
+incus_instance_state() { # <project> <instance> [timeout]
+  local rc=0
+  incus_instance_columns "$1" "$2" s "${3:-}" && return 0
+  incus_lists /1.0/projects "$1" "${3:-}" || rc=$?
+  [ "$rc" = 1 ]
+}
+
+# Set YARD_STATE, empty when the yard does not exist. Dies when it cannot be read.
+incus_read_yard_state() {
+  YARD_STATE="$(incus_instance_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" \
+    || incus_unread "the state of yard instance '$YARD_INSTANCE_NAME'"
+}
+yard_is_running() { incus_read_yard_state; [ "$YARD_STATE" = RUNNING ]; }
+incus_require_yard() { # <what to run first>
+  incus_read_yard_state
+  [ -n "$YARD_STATE" ] || die "instance '$YARD_INSTANCE_NAME' missing — run $1 first"
+}
 
 # Succeeds only for a managed instance whose init has never finished:
 # initialized=false without the completion mark. A yard from a release before
@@ -432,7 +480,8 @@ power_start_guarded() { # <project> <instance> <bridge...>
       printf 'Optional owner publication waiting for address: %s\n' "$publication_wait"
     fi
   fi
-  current="$(power_state "$project" "$instance")"
+  current="$(power_state "$project" "$instance")" \
+    || { power_fail "could not read the power state of $project/$instance from Incus; it was not started, retry"; return 1; }
   if [ "$current" != RUNNING ]; then
     # QEMU reads raw.qemu.conf only when it starts, and Incus refuses to change
     # it on a running VM: the engine writes the owner value of a stopped VM here.

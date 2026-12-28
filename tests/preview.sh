@@ -29,17 +29,7 @@ set -euo pipefail
 case "$1" in
   info) ;;
   list) printf '%s,RUNNING\n' "$2" ;;
-  query) printf '{"devices":{"ssh":{}}}\n' ;;
-  config)
-    case "$3" in
-      get)
-        case "$6" in
-          type) printf 'proxy\n' ;;
-          listen) printf 'tcp:127.0.0.1:%s\n' "$SSH_PORT" ;;
-          connect) printf 'tcp:127.0.0.1:22\n' ;;
-        esac ;;
-      *) exit 90 ;;
-    esac ;;
+  query) printf '{"devices":{"ssh":{"type":"proxy","listen":"tcp:127.0.0.1:%s","connect":"tcp:127.0.0.1:22"}}}\n' "$SSH_PORT" ;;
   exec)
     for arg in "$@"; do
       case "$arg" in PUBKEY=*) printf '%s\n' "${arg#PUBKEY=}" > "$TEST_SSH_PROOF.pubkey" ;; esac

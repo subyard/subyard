@@ -14,7 +14,7 @@ subyard_require_engine_context
 # shellcheck source=scripts/lib-power.sh
 . "$SCRIPT_DIR/lib-power.sh"
 PROJ=(--project "$INCUS_PROJECT")
-[ "$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" = RUNNING ] \
+yard_is_running \
   || die "integration reconcile requires a running yard"
 [ "${ALLOWS_CODING_TOOLS:-true}" != false ] || [ -z "${CODING_TOOL_INTEGRATIONS:-}" ] \
   || die "coding integrations are forbidden by the yard role"

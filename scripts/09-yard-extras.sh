@@ -32,8 +32,6 @@ for arg in "$@"; do
 done
 
 device_exists() { incus_has_device instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$1"; }
-dev_get() { incus config device get "$YARD_INSTANCE_NAME" "$1" "$2" "${PROJ[@]}" 2>/dev/null || true; }
-cfg_get() { incus config get "$YARD_INSTANCE_NAME" "$1" "${PROJ[@]}" 2>/dev/null || true; }
 case "$SHIFT_MODE" in shift) SHIFT_OPT="shift=true" ;; *) SHIFT_OPT="" ;; esac
 
 read -r -a u_mounts <<<"${SUBYARD_EXTRAS_MOUNTS:-}"
@@ -73,67 +71,55 @@ done
 [ "$need_fuse" = 0 ] || [ ! -e /dev/fuse ] || want_device yx-dev-fuse
 
 unix_char_matches() { # <device-name> <host-source>
-  [ "$(dev_get "$1" type)" = unix-char ] \
-    && [ "$(dev_get "$1" source)" = "$2" ] \
-    && [ "$(dev_get "$1" path)" = "$2" ]
+  yard_device_is "$1" type=unix-char source="$2" path="$2"
 }
 
 extras_converged() {
   command -v incus >/dev/null 2>&1 \
     && incus info >/dev/null 2>&1 \
-    && incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1 \
     || return 1
+  incus_read_yard_state
+  [ -n "$YARD_STATE" ] || return 1
 
-  local listed devices entry name path access _mode dev actual_readonly want_readonly shift want_shift node
+  local listed entry name path access _mode dev want_readonly want_shift node
   listed="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" 2>/dev/null)" || return 1
-  devices=" $(printf '%s\n' "$listed" | tr '\n' ' ') "
 
   for entry in ${u_mounts[@]+"${u_mounts[@]}"}; do
     IFS=: read -r name path access _mode <<<"$entry"
     [ -n "$name" ] && [ -n "$path" ] || continue
     dev="yx-$name"
-    case "$devices" in *" $dev "*) ;; *) return 1 ;; esac
-    [ "$(dev_get "$dev" type)" = disk ] \
-      && [ "$(dev_get "$dev" source)" = "$HOST_BASE/$name" ] \
-      && [ "$(dev_get "$dev" path)" = "$path" ] \
-      || return 1
-    actual_readonly="$(dev_get "$dev" readonly)"; [ "$actual_readonly" = true ] || actual_readonly=false
     want_readonly=false; [ "$access" = ro ] && want_readonly=true
-    [ "$actual_readonly" = "$want_readonly" ] || return 1
-    shift="$(dev_get "$dev" shift)"; [ "$shift" = true ] || shift=false
     want_shift=false; [ "$SHIFT_MODE" = shift ] && want_shift=true
-    [ "$shift" = "$want_shift" ] || return 1
+    yard_device_is "$dev" type=disk source="$HOST_BASE/$name" path="$path" \
+      readonly="$want_readonly" shift="$want_shift" || return 1
   done
 
   if [ "$need_fuse" = 1 ] && [ -e /dev/fuse ]; then
-    case "$devices" in *' yx-dev-fuse '*) ;; *) return 1 ;; esac
     unix_char_matches yx-dev-fuse /dev/fuse || return 1
   fi
   for d in ${u_devs[@]+"${u_devs[@]}"}; do
     case "$d" in
       kvm)
         [ ! -e /dev/kvm ] && continue
-        case "$devices" in *' yx-dev-kvm '*) ;; *) return 1 ;; esac
         unix_char_matches yx-dev-kvm /dev/kvm || return 1 ;;
       gpu)
         for node in /dev/dri/renderD*; do
           [ -e "$node" ] || continue
           dev="yx-dev-dri-${node##*/}"
-          case "$devices" in *" $dev "*) ;; *) return 1 ;; esac
           unix_char_matches "$dev" "$node" || return 1
         done ;;
     esac
   done
 
   if [ "$need_rootless" = 1 ]; then
-    [ "$(cfg_get security.idmap.size)" = 1000000 ] \
-      && [ "$(cfg_get security.syscalls.intercept.mknod)" = true ] \
-      && [ "$(cfg_get security.syscalls.intercept.setxattr)" = true ] \
+    yard_config_is security.idmap.size 1000000 \
+      && yard_config_is security.syscalls.intercept.mknod true \
+      && yard_config_is security.syscalls.intercept.setxattr true \
       || return 1
   else
-    [ -z "$(cfg_get security.idmap.size)" ] \
-      && [ -z "$(cfg_get security.syscalls.intercept.mknod)" ] \
-      && [ -z "$(cfg_get security.syscalls.intercept.setxattr)" ] \
+    yard_config_is security.idmap.size '' \
+      && yard_config_is security.syscalls.intercept.mknod '' \
+      && yard_config_is security.syscalls.intercept.setxattr '' \
       || return 1
   fi
 
@@ -162,8 +148,7 @@ announce "Subyard Phase 2b — yard extras requested by projects ($YARD_INSTANCE
 proceed_or_die
 
 incus_preflight
-incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1 \
-  || die "instance '$YARD_INSTANCE_NAME' missing — run '$(yard_cmd_hint) init' first"
+incus_require_yard "'$(yard_cmd_hint) init'"
 
 # --- 1. mounts (yx-* devices, host dirs under HOST_BASE) ---------------------
 if [ "${#u_mounts[@]}" -gt 0 ]; then
@@ -174,23 +159,17 @@ for entry in ${u_mounts[@]+"${u_mounts[@]}"}; do
   [ -n "$mn" ] && [ -n "$mp" ] || { warn "bad YARD_MOUNTS entry '$entry' — skipping"; continue; }
   dev="yx-$mn"; src="$HOST_BASE/$mn"
   host_sudo install -d -m "${mmode:-0755}" -o "$DEV_UID" -g "$DEV_UID" "$src"
-  want_ro=0; [ "$mro" = ro ] && want_ro=1
+  want_ro=false; [ "$mro" = ro ] && want_ro=true
   want_shift=false; [ "$SHIFT_MODE" = shift ] && want_shift=true
   if device_exists "$dev"; then
-    cur_ro=0; [ "$(dev_get "$dev" readonly)" = true ] && cur_ro=1
-    cur_shift=false; [ "$(dev_get "$dev" shift)" = true ] && cur_shift=true
-    if [ "$(dev_get "$dev" type)" = disk ] \
-      && [ "$(dev_get "$dev" source)" = "$src" ] \
-      && [ "$(dev_get "$dev" path)" = "$mp" ] \
-      && [ "$cur_ro" = "$want_ro" ] \
-      && [ "$cur_shift" = "$want_shift" ]; then
+    if yard_device_is "$dev" type=disk source="$src" path="$mp" readonly="$want_ro" shift="$want_shift"; then
       ok "$dev → $mp (${mro:-rw}) unchanged"; continue
     fi
     warn "$dev drifted — re-attaching"
     incus config device remove "$YARD_INSTANCE_NAME" "$dev" "${PROJ[@]}" >/dev/null
   fi
   opts=(source="$src" path="$mp")
-  [ "$want_ro" = 1 ] && opts+=(readonly=true)
+  [ "$want_ro" = true ] && opts+=(readonly=true)
   [ -n "$SHIFT_OPT" ] && opts+=("$SHIFT_OPT")
   incus config device add "$YARD_INSTANCE_NAME" "$dev" disk "${PROJ[@]}" "${opts[@]}" >/dev/null
   ok "$dev → $mp (${mro:-rw})"
@@ -200,13 +179,13 @@ done
 restart_needed=0
 set_cfg() {  # <key> <value> — set if it differs; flag restart
   local k="$1" v="$2"
-  [ "$(cfg_get "$k")" = "$v" ] && { ok "$k=$v already"; return; }
+  yard_config_is "$k" "$v" && { ok "$k=$v already"; return; }
   incus config set "$YARD_INSTANCE_NAME" "$k" "$v" "${PROJ[@]}"
   ok "set $k=$v"; restart_needed=1
 }
 unset_cfg() { # <key> — clear an extras-owned key if it is still present
   local k="$1"
-  [ -n "$(cfg_get "$k")" ] || { ok "$k already unset"; return; }
+  ! yard_config_is "$k" '' || { ok "$k already unset"; return; }
   incus config unset "$YARD_INSTANCE_NAME" "$k" "${PROJ[@]}"
   ok "unset $k"; restart_needed=1
 }
@@ -241,9 +220,7 @@ ensure_unix_char() {  # <device-name> <host-source>
   local name="$1" source="$2" err
   [ -e "$source" ] || { warn "$source absent on host — skipping $name"; return; }
   if device_exists "$name"; then
-    if [ "$(dev_get "$name" type)" = unix-char ] \
-      && [ "$(dev_get "$name" source)" = "$source" ] \
-      && [ "$(dev_get "$name" path)" = "$source" ]; then
+    if unix_char_matches "$name" "$source"; then
       ok "$name → $source unchanged"
       return
     fi
@@ -288,7 +265,7 @@ done
 
 # One cleanup pass for every extras-owned device. Doing this after mounts and passthrough devices
 # are reconciled avoids detaching valid yx-dev-* entries just to add them again.
-attached="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT")" || die "could not read the yard's devices"
+attached="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT")" || incus_unread "the yard's devices"
 while IFS= read -r d; do
   case "$d" in yx-*) ;; *) continue ;; esac
   case " $want_devices " in *" $d "*) continue ;; esac
