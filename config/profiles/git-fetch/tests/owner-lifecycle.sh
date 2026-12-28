@@ -243,3 +243,15 @@ args=json.load(open(sys.argv[1]))
 assert args[:4]==['identity-apply','1','dev','0'] and len(args)==6 and args[-1]==sys.argv[2]
 PYIDENTITY
 expect_exit 2 env GIT_FETCH_FIXTURE_STATE=STOPPED bash "$root/config/profiles/git-fetch/runtime.sh" identity-apply "$expected"
+# A refusal before the guest program runs names its reason in the line that core shows.
+expect_refusal() {
+  local reason=$1 output rc=0
+  shift
+  output="$(env "$@" bash "$root/config/profiles/git-fetch/runtime.sh" identity-observe fixture-next "$expected" 2>&1)" || rc=$?
+  [ "$rc" = 2 ] && grep -Fxq "Git-fetch identity: $reason" <<<"$output" \
+    || { printf 'identity refusal exit %s without "%s": %s\n' "$rc" "$reason" "$output" >&2; exit 1; }
+}
+expect_refusal 'the yard is not running' GIT_FETCH_FIXTURE_STATE=STOPPED
+expect_refusal 'the yard is in state ERROR' GIT_FETCH_FIXTURE_STATE=ERROR
+expect_refusal 'the yard state could not be read from Incus' GIT_FETCH_FIXTURE_FAIL=list
+expect_refusal 'the command in the yard ended with status 1' GIT_FETCH_FIXTURE_FAIL=exec

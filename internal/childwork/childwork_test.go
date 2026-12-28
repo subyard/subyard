@@ -66,7 +66,11 @@ func TestMain(m *testing.M) {
 	if own := os.Getenv(helperVariable + "_BODY"); own != "" {
 		body = own
 	}
-	if err := RunScript(ctx, script(directory, body)); !errors.Is(err, context.Canceled) {
+	command := script(directory, body)
+	if os.Getenv(helperVariable+"_RECORD") != "" {
+		command.Stderr = &Recorded{Output: os.Stderr, Copy: io.Discard}
+	}
+	if err := RunScript(ctx, command); !errors.Is(err, context.Canceled) {
 		panic(err)
 	}
 }

@@ -16,6 +16,8 @@ fail() { printf 'android-pool-remote: %s\n' "$*" >&2; exit 1; }
 root="$1" state="$2" yard_name="$3" project="$4" instance="$5"
 # shellcheck source=config/profiles/android/tests/e2e/android-candidate.sh
 . "$root/config/profiles/android/tests/e2e/android-candidate.sh"
+# shellcheck source=config/profiles/android/tests/e2e/android-failure-capture.sh
+. "$root/config/profiles/android/tests/e2e/android-failure-capture.sh"
 YARD_BIN="$(android_candidate_owner "$root" "$state")" || exit
 unset YARD_ENGINE_PATH
 owner_adb="${6:-}"
@@ -76,12 +78,20 @@ remote_stage=owner-config
 work="$(mktemp -d "$state/android-remote.XXXXXX")"
 printf '%s\n' subyard-android-remote-v1 > "$work/.marker"
 sshd_job=''
+report_viewer_output() {
+  local log
+  log="$(find "$work" -maxdepth 1 -name 'viewer-*.log' -printf '%T@ %p\n' | sort -n | tail -n 1 | cut -d ' ' -f 2-)"
+  [ -n "$log" ] || return 0
+  printf 'android-pool-remote: %s (last 60 lines)\n' "${log##*/}" >&2
+  android_capture_evidence tail -n 60 -- "$log" || true
+}
 cleanup() {
   local original=$? result pid='' watchdog='' cleanup_status=0
   result="$original"
   trap - EXIT INT TERM
   set +e
   report_remote "$original"
+  if [ "$original" -ne 0 ] && [ -n "$viewer_tools" ]; then report_viewer_output; fi
   if [ -f "$work/sshd.pid" ]; then
     pid="$(cat "$work/sshd.pid")"
     if [[ "$pid" =~ ^[0-9]+$ ]] && [ -f "/proc/$pid/cmdline" ]; then

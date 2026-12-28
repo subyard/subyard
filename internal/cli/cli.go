@@ -37,6 +37,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/security"
 	"github.com/Subyard/Subyard/internal/application/yardstatus"
 	"github.com/Subyard/Subyard/internal/audit"
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/clientprojects"
 	"github.com/Subyard/Subyard/internal/command"
@@ -222,6 +223,8 @@ type callResources struct {
 	ownerAdmissionMutex       *sync.Mutex
 	// configGitSSH shares one SSH connection across a configuration command.
 	configGitSSH ports.GitConnection
+	// runOutput keeps what an init or provision prints.
+	runOutput *runOutput
 }
 
 func (cli *CLI) rpcOperation(operationID string) *CLI {
@@ -1933,7 +1936,7 @@ func (cli *CLI) prepareSudoPrivileges(
 		cli.setSudoPreauthorized()
 		return nil
 	}
-	stdin, stdout, stderr := cli.options.Stdin, cli.options.Stdout, cli.options.Stderr
+	stdin, stdout, stderr := cli.options.Stdin, childwork.Unrecorded(cli.options.Stdout), childwork.Unrecorded(cli.options.Stderr)
 	terminal, ok := cli.rootTerminal()
 	if !ok {
 		rerun := operation

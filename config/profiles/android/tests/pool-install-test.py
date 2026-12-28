@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Host-free contract of the pool installer: resizing, busy refusals and repeats."""
+import contextlib
+import importlib.util
+import io
 import json
 from pathlib import Path
 import re
 import socket
 import subprocess
 import tempfile
+import threading
 import unittest
 
 PROFILE = Path(__file__).resolve().parents[1]
@@ -129,6 +133,26 @@ class PoolInstallTest(unittest.TestCase):
         self.assertEqual((self.root / 'accounts').read_text().split(),
                          [f'subyard-android-{index:03}' for index in range(1, (accounts or size) + 1)])
         self.assertTrue((self.root / 'active').exists())
+
+    def test_failed_sdk_manager_logs_its_last_lines_without_credentials(self):
+        spec = importlib.util.spec_from_file_location('android_pool', PROFILE / 'pool.py')
+        pool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pool)
+        manager = self.root / 'cmdline-tools/latest/bin/sdkmanager'
+        manager.parent.mkdir(parents=True)
+        manager.write_text("#!/bin/sh\nprintf '[===      ] 10%% Computing updates...\\r[====     ] 20%%\\r\\n'\n"
+                           "echo 'Warning: Observed package id in inconsistent location'\n"
+                           "echo 'Download https://user:canary@dl.example.test/image.zip?sig=canary failed'\n"
+                           "echo 'Authorization: Bearer canary'\nexit 7\n")
+        manager.chmod(0o755)
+        with contextlib.redirect_stderr(io.StringIO()) as journal, self.assertRaises(pool.PoolError) as raised:
+            pool.SdkManagerRun().run(self.root, self.root, ['platforms;android-36'], '/opt/jdk', self.root, self.root,
+                                     threading.Event(), 30, self.root, 0, 'image installation', 'cancelled')
+        self.assertEqual(journal.getvalue().splitlines(), [
+            'Android SDK image installation: Warning: Observed package id in inconsistent location',
+            'Android SDK image installation: Download https://dl.example.test/image.zip failed',
+            'Android SDK image installation: <redacted>'])
+        self.assertNotIn('inconsistent location', str(raised.exception))
 
     def test_default_grow_shrink_and_repeat(self):
         self.apply()

@@ -14,7 +14,7 @@ Yard lifecycle:
   status               summarize all yards or show one selected yard in detail
   space                show disk usage for local yards
   cleanup [--soft] [--hard] [--yes] clear declared disposable caches or recreate the yard from an independent project backup
-  logs                 tail yard runtime logs or show host update/audit/RPC error history
+  logs                 tail yard runtime logs or show host update/audit/RPC error history or the output of failed init/provision runs
   usage [args]         show coding-agent token usage
   keys [command]       manage the host-only encrypted and versioned credential ledger
   access <command>     let other computers into the yard by SSH key, list them and take access back

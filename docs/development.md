@@ -282,8 +282,9 @@ shows their phase progression, verified source and target versions when availabl
 status codes. It deliberately excludes installer output, error text, environment values, and recovery
 journal JSON; detailed diagnostics remain on the invoking console. `yard logs --audit [-n N]` reads
 the host command audit log across the current file and five 1 MiB rotations. Both local viewers work
-without a usable yard configuration or Incus, while an explicit `-Y` selector preserves ordinary
-owner routing. `yard logs` without either selector continues to show the selected yard's runtime log.
+without a usable yard configuration or Incus, as does the viewer of
+[failed init and provision runs](control-plane.md#output-of-failed-runs), while an explicit `-Y`
+selector preserves ordinary owner routing. `yard logs` without a selector continues to show the selected yard's runtime log.
 
 Verify a built candidate with the unmodified supported updater before release:
 
