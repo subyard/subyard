@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- When `yard init` cannot continue a developer rename because of the `git-fetch` or `telemetry` profile,
+  it now names the reason, for example that the yard is not running.
+- A test VM request that the broker cancels now says why, for example that no keepalive came
+  from its client for 15 seconds.
+- The journal of the Android emulator service keeps the last lines of a failed SDK or image installation.
 - Bash completion offers the verbs of resource commands such as `yard emu` after a leading yard selector.
 - Subyard now keeps the output of an init or provision that failed or was interrupted. `yard logs --runs`
   lists the runs and `yard logs --runs RUN` prints the output of one; a failed command prints the
