@@ -231,7 +231,7 @@ func TestOfficialClientMapsEventsAndDisconnect(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	events, errorsOut := New(server.SocketPath).Events(ctx, []string{"lifecycle"})
-	waitContext, stopWaiting := context.WithTimeout(context.Background(), time.Second)
+	waitContext, stopWaiting := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stopWaiting()
 	if err := server.WaitForEventClient(waitContext); err != nil {
 		t.Fatal(err)
@@ -254,7 +254,7 @@ func TestOfficialClientMapsEventsAndDisconnect(t *testing.T) {
 		if _, leaked := event.Data["apiToken"]; leaked {
 			t.Fatalf("secret-like Incus metadata escaped event projection: %#v", event)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Incus event was not delivered")
 	}
 	server.DisconnectEvents()
@@ -263,7 +263,7 @@ func TestOfficialClientMapsEventsAndDisconnect(t *testing.T) {
 		if disconnect == nil {
 			t.Fatal("event disconnect returned no error")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Incus event disconnect was not reported")
 	}
 }
@@ -284,7 +284,7 @@ func TestOfficialClientExecUsesAsyncWebsocketsAndFlushesOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitContext, cancel := context.WithTimeout(context.Background(), time.Second)
+	waitContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := server.WaitForExecInput(waitContext, 0); err != nil {
 		t.Fatal(err)
@@ -353,7 +353,7 @@ func TestOfficialClientExecMapsStartOperationExitAndCancellation(t *testing.T) {
 		_, callErr := client.Exec(ctx, "subyard", "yard", request)
 		finished <- callErr
 	}()
-	waitContext, stopWaiting := context.WithTimeout(context.Background(), time.Second)
+	waitContext, stopWaiting := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stopWaiting()
 	if err := server.WaitForExecCount(waitContext, 3); err != nil {
 		t.Fatal(err)

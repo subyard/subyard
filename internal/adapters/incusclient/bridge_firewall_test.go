@@ -182,12 +182,11 @@ func TestReconcileBridgeFirewallBoundsAStalledPoll(t *testing.T) {
 		// Hold the connection open until the caller's poll deadline cancels it.
 		select {
 		case <-r.Context().Done():
-		case <-time.After(4 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Error("stalled bridge poll did not honor the deadline")
 		}
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
+	ctx := testkit.ContextExpiringWhen(t, func() bool { return reads.Load() == 2 })
 	err := client.ReconcileBridgeFirewall(ctx, bridge.Name, owner)
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), `last observed state "Unavailable"`) || reads.Load() != 2 {
 		t.Fatalf("stalled poll returned %v after %d reads", err, reads.Load())

@@ -683,7 +683,7 @@ func TestBootPowerReconcilerBoundsBlockedIncusInventory(t *testing.T) {
 			!strings.Contains(err.Error(), "within 20ms") {
 			t.Fatalf("blocked readiness error = %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("blocked Incus inventory outlived its readiness budget")
 	}
 }

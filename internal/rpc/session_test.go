@@ -356,7 +356,7 @@ func TestDisconnectCancelsOperation(t *testing.T) {
 	_ = client.Close()
 	select {
 	case <-cancelled:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("disconnect did not cancel operation")
 	}
 	if err := <-done; err != nil && !errors.Is(err, io.ErrClosedPipe) {
@@ -365,38 +365,41 @@ func TestDisconnectCancelsOperation(t *testing.T) {
 }
 
 func TestBackpressureDisconnectsClientThatStopsReading(t *testing.T) {
-	var emitted atomic.Int64
-	handler := HandlerFunc(func(ctx context.Context, _ Call, emit Emit) (any, error) {
-		for ctx.Err() == nil {
-			if _, err := emit("progress", map[string]any{"index": emitted.Load()}); err != nil {
-				return nil, err
+	synctest.Test(t, func(t *testing.T) {
+		var emitted atomic.Int64
+		handler := HandlerFunc(func(ctx context.Context, _ Call, emit Emit) (any, error) {
+			for ctx.Err() == nil {
+				if _, err := emit("progress", map[string]any{"index": emitted.Load()}); err != nil {
+					return nil, err
+				}
+				emitted.Add(1)
+				time.Sleep(time.Millisecond) // The bubble's clock moves only while everybody waits.
 			}
-			emitted.Add(1)
+			return nil, ctx.Err()
+		})
+		client, server := net.Pipe()
+		defer client.Close()
+		done := make(chan error, 1)
+		go func() {
+			done <- (Session{Capabilities: CapabilitiesForSession("workspace"), Handler: handler, Buffer: 1, WriteStallTimeout: 50 * time.Millisecond}).Serve(
+				context.Background(), server, server)
+		}()
+		codec := NewCodec(client, client)
+		writeRequest(t, codec, Request{Version: 1, Type: "request", ID: "n", Method: "rpc.negotiate"})
+		_ = readResponse(t, codec)
+		writeRequest(t, codec, Request{Version: 1, Type: "request", ID: "flood", Method: MethodIncusEvents})
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "write stall timeout") {
+				t.Fatalf("unread client was not disconnected for a write stall: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("client that stopped reading was not disconnected")
 		}
-		return nil, ctx.Err()
+		if emitted.Load() == 0 {
+			t.Fatal("event producer was blocked by the unread client")
+		}
 	})
-	client, server := net.Pipe()
-	defer client.Close()
-	done := make(chan error, 1)
-	go func() {
-		done <- (Session{Capabilities: CapabilitiesForSession("workspace"), Handler: handler, Buffer: 1, WriteStallTimeout: 50 * time.Millisecond}).Serve(
-			context.Background(), server, server)
-	}()
-	codec := NewCodec(client, client)
-	writeRequest(t, codec, Request{Version: 1, Type: "request", ID: "n", Method: "rpc.negotiate"})
-	_ = readResponse(t, codec)
-	writeRequest(t, codec, Request{Version: 1, Type: "request", ID: "flood", Method: MethodIncusEvents})
-	select {
-	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), "write stall timeout") {
-			t.Fatalf("unread client was not disconnected for a write stall: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("client that stopped reading was not disconnected")
-	}
-	if emitted.Load() == 0 {
-		t.Fatal("event producer was blocked by the unread client")
-	}
 }
 
 func TestOutboxBoundsQueuedFramesAndCoalescesEvents(t *testing.T) {
@@ -524,7 +527,7 @@ func TestContextCancellationInterruptsBlockedRead(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		_ = client.Close()
 		t.Fatal("context cancellation did not interrupt RPC read")
 	}
@@ -889,34 +892,36 @@ func (reader slowReader) Read(target []byte) (int, error) {
 }
 
 func TestSlowSteadyReaderReceivesLargeFrameWithoutStall(t *testing.T) {
-	large := strings.Repeat("x", 256*1024)
-	handler := HandlerFunc(func(context.Context, Call, Emit) (any, error) {
-		return map[string]any{"large": large}, nil
+	synctest.Test(t, func(t *testing.T) {
+		large := strings.Repeat("x", 256*1024)
+		handler := HandlerFunc(func(context.Context, Call, Emit) (any, error) {
+			return map[string]any{"large": large}, nil
+		})
+		client, server := net.Pipe()
+		defer client.Close()
+		done := make(chan error, 1)
+		go func() {
+			done <- (Session{Capabilities: CapabilitiesForSession("workspace"), Handler: handler, WriteStallTimeout: 100 * time.Millisecond}).Serve(
+				context.Background(), server, server)
+		}()
+		codec := NewCodec(slowReader{reader: client, delay: 10 * time.Millisecond}, client)
+		writeRequest(t, codec, Request{Version: 1, Type: "request", ID: "n", Method: "rpc.negotiate"})
+		_ = readResponse(t, codec)
+		started := time.Now()
+		writeRequest(t, codec, Request{Version: 1, Type: "request", ID: "large", Method: MethodOwnerInventory})
+		response := readResponse(t, codec)
+		result, _ := response.Result.(map[string]any)
+		if response.Error != nil || result["large"] != large {
+			t.Fatalf("large frame was not delivered intact: %v", response.Error)
+		}
+		if elapsed := time.Since(started); elapsed < 300*time.Millisecond {
+			t.Fatalf("reader was not slower than the stall timeout: %v", elapsed)
+		}
+		_ = client.Close()
+		if err := <-done; err != nil && !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("slow steady reader was treated as stalled: %v", err)
+		}
 	})
-	client, server := net.Pipe()
-	defer client.Close()
-	done := make(chan error, 1)
-	go func() {
-		done <- (Session{Capabilities: CapabilitiesForSession("workspace"), Handler: handler, WriteStallTimeout: 100 * time.Millisecond}).Serve(
-			context.Background(), server, server)
-	}()
-	codec := NewCodec(slowReader{reader: client, delay: 10 * time.Millisecond}, client)
-	writeRequest(t, codec, Request{Version: 1, Type: "request", ID: "n", Method: "rpc.negotiate"})
-	_ = readResponse(t, codec)
-	started := time.Now()
-	writeRequest(t, codec, Request{Version: 1, Type: "request", ID: "large", Method: MethodOwnerInventory})
-	response := readResponse(t, codec)
-	result, _ := response.Result.(map[string]any)
-	if response.Error != nil || result["large"] != large {
-		t.Fatalf("large frame was not delivered intact: %v", response.Error)
-	}
-	if elapsed := time.Since(started); elapsed < 300*time.Millisecond {
-		t.Fatalf("reader was not slower than the stall timeout: %v", elapsed)
-	}
-	_ = client.Close()
-	if err := <-done; err != nil && !errors.Is(err, io.ErrClosedPipe) {
-		t.Fatalf("slow steady reader was treated as stalled: %v", err)
-	}
 }
 
 func TestFaultOfReportsAClientCancelledRequestAsCancelled(t *testing.T) {

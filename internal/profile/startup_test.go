@@ -53,11 +53,9 @@ fi`, root, startingFixture))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
 	environment := startupEnvironment()
-	environment[StartupRemainingEnvironment] = "1000"
-	if err := waitStartupReadiness(ctx, root, definitions, environment, time.Millisecond); err != nil {
+	environment[StartupRemainingEnvironment] = "30000"
+	if err := waitStartupReadiness(context.Background(), root, definitions, environment, time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	budgets, err := os.ReadFile(filepath.Join(root, "budgets"))
@@ -70,7 +68,7 @@ fi`, root, startingFixture))
 	}
 	first, firstErr := strconv.Atoi(values[0])
 	second, secondErr := strconv.Atoi(values[1])
-	if firstErr != nil || secondErr != nil || first > 1000 || second > first || second < 0 {
+	if firstErr != nil || secondErr != nil || first > 30000 || second > first || second < 0 {
 		t.Fatalf("startup budget was reset between probes: %q", budgets)
 	}
 }
@@ -78,10 +76,11 @@ fi`, root, startingFixture))
 func TestStartupReadinessDeadlineRefusesTransientProfile(t *testing.T) {
 	root := testkit.TempDir(t)
 	startupFixture(t, root, "synthetic", startingFixture)
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
+	// The remaining budget ends the polling but not a slow observation.
+	environment := startupEnvironment()
+	environment[StartupRemainingEnvironment] = "100"
 	var output bytes.Buffer
-	err := RunServices(ctx, root, []string{"--wait-ready"}, startupEnvironment(), &output, &output)
+	err := RunServices(context.Background(), root, []string{"--wait-ready"}, environment, &output, &output)
 	var refusal *StartupRefusal
 	if !errors.As(err, &refusal) || !errors.Is(err, context.DeadlineExceeded) ||
 		refusal.Profile != "synthetic" || refusal.Reason != "transport is starting" ||
@@ -101,7 +100,7 @@ printf '%%s\n' '{"state":"%s","reason":"service is reconnecting","hint":"run yar
 `, root, state))
 			environment := startupEnvironment()
 			environment[StartupRemainingEnvironment] = "0"
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			err := RunServices(ctx, root, []string{"--wait-ready"}, environment, &bytes.Buffer{}, &bytes.Buffer{})
 			if state == "starting" {
@@ -126,7 +125,7 @@ func TestStartupSliverBudgetDoesNotKillReadyObservation(t *testing.T) {
 printf '%s\n' '{"state":"ready"}'`)
 	environment := startupEnvironment()
 	environment[StartupRemainingEnvironment] = "1"
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := RunServices(ctx, root, []string{"--wait-ready"}, environment, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
 		t.Fatalf("polling deadline killed a ready observation: %v", err)
@@ -135,8 +134,9 @@ printf '%s\n' '{"state":"ready"}'`)
 
 func TestStartupReadinessDeadlineCollectsEveryProfileInStableOrder(t *testing.T) {
 	root := testkit.TempDir(t)
+	calls := func(name string) string { return filepath.Join(root, name+"-calls") }
 	for _, name := range []string{"zeta", "alpha"} {
-		startupFixture(t, root, name, startingFixture)
+		startupFixture(t, root, name, fmt.Sprintf("printf x >> %q\n", calls(name))+startingFixture)
 	}
 	// A blocked observer must not prevent independent owners from being checked.
 	startupFixture(t, root, "hung", "sleep 60")
@@ -144,8 +144,12 @@ func TestStartupReadinessDeadlineCollectsEveryProfileInStableOrder(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
+	// A second call of an observer follows its first answer.
+	ctx := testkit.ContextExpiringWhen(t, func() bool {
+		zeta, _ := os.ReadFile(calls("zeta"))
+		alpha, _ := os.ReadFile(calls("alpha"))
+		return len(zeta) > 1 && len(alpha) > 1
+	})
 	err = waitStartupReadiness(ctx, root, definitions, startupEnvironment(), time.Millisecond)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected deadline refusal, got %v", err)
@@ -175,9 +179,8 @@ func TestStartupReadinessObservesAppliedDisabledProfile(t *testing.T) {
 	fixture(t, root, "retained", "#!/bin/sh\nprintf '%s\\n' '{\"state\":\"starting\",\"reason\":\"service is activating\",\"hint\":\"inspect service\"}'\n", Definition{Disabled: true, StartupReadiness: "owner.sh"})
 	environment := startupEnvironment()
 	environment["ENVIRONMENT_PROFILES"] = "retained"
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	err := RunServices(ctx, root, []string{"--wait-ready"}, environment, &bytes.Buffer{}, &bytes.Buffer{})
+	environment[StartupRemainingEnvironment] = "100"
+	err := RunServices(context.Background(), root, []string{"--wait-ready"}, environment, &bytes.Buffer{}, &bytes.Buffer{})
 	var refusal *StartupRefusal
 	if !errors.As(err, &refusal) || refusal.Profile != "retained" || refusal.Reason != "service is activating" {
 		t.Fatalf("applied disabled owner was skipped: %v", err)

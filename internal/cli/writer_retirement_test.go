@@ -293,7 +293,7 @@ func TestStartupRecoveryQueuesBeforeAnyControllerWrite(t *testing.T) {
 			release()
 		}
 	}()
-	base, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	base, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	ctx := &writerBarrierWait{Context: base, waiting: make(chan struct{})}
 	done := make(chan int, 1)
@@ -370,7 +370,7 @@ func TestProjectStateUsesInheritedOwnerBarrier(t *testing.T) {
 		t.Setenv("SUBYARD_OWNER_LOCK_FD", strconv.Itoa(int(test.fd.Fd())))
 		var stderr bytes.Buffer
 		program := fixture.New(Options{Arguments: []string{"_state", "upsert-yard", test.name, test.name, "sync", "yard", "yard"}, Stderr: &stderr})
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		code := program.Run(ctx)
 		cancel()
 		if test.name == "nested" && code != 0 {
@@ -425,13 +425,13 @@ func TestAdmittedSSHInputWaitSerializesBeforeFullRemoval(t *testing.T) {
 	program.env["TEST_SSH_INPUT_WAIT"] = waiting
 	program.options.Prompt = &testkit.Prompt{Answers: []bool{true}}
 	definition, _ := program.manifest.Lookup("ssh-agent")
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	done := make(chan int, 1)
 	go func() {
 		done <- program.runSSHAgent(ctx, loaded, definition, []string{"unlock", "--key", key, "--ttl", "1h"})
 	}()
-	until := time.Now().Add(3 * time.Second)
+	until := time.Now().Add(30 * time.Second)
 	for {
 		if _, err = os.Lstat(waiting); err == nil {
 			break
@@ -502,13 +502,13 @@ func TestRemoteAddGapRetainsOriginalOwnerAuthority(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
 			done := make(chan int, 1)
 			go func() { done <- program.Run(ctx) }()
 			// Always release the finite fixture command even if an assertion fails.
 			defer testkit.WriteFile(t, filepath.Join(gap, "release"), nil, 0600)
-			deadline := time.Now().Add(time.Second)
+			deadline := time.Now().Add(30 * time.Second)
 			for {
 				if _, err := os.Stat(filepath.Join(gap, "entered")); err == nil {
 					break
@@ -543,7 +543,7 @@ func TestRemoteAddGapRetainsOriginalOwnerAuthority(t *testing.T) {
 				if code == 0 {
 					t.Fatal("changed original authority unexpectedly committed")
 				}
-			case <-time.After(3 * time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("remote gap did not return")
 			}
 			for _, path := range []string{filepath.Join(runtime.ConfigHome, "yards", "self-fixture", "config.env"), filepath.Join(runtime.Home, ".ssh", "subyard-self-fixture.config"), filepath.Join(runtime.DataHome, "remote-self-fixture.cache")} {

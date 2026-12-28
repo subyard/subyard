@@ -370,7 +370,7 @@ func TestApplySerializesMutationsForTheSameOperatorHome(t *testing.T) {
 	}()
 	select {
 	case <-firstEntered:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("first mutation did not reach owner authorization")
 	}
 	go func() {
@@ -390,7 +390,7 @@ func TestApplySerializesMutationsForTheSameOperatorHome(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "authorization stopped") {
 				t.Fatalf("mutation %d returned %v", index, err)
 			}
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("mutation %d did not finish", index)
 		}
 	}
@@ -420,13 +420,13 @@ func TestRemoteMutationLockStopsWaitingWhenContextEnds(t *testing.T) {
 	select {
 	case waitErr = <-done:
 		returnedBeforeUnlock = true
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 	}
 	unlock()
 	if !returnedBeforeUnlock {
 		select {
 		case waitErr = <-done:
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("lock waiter did not finish after release")
 		}
 	}
@@ -647,7 +647,7 @@ func remoteFixture(t *testing.T) Runtime {
 		ConfigHome: filepath.Join(root, "config-home"),
 		DataHome:   filepath.Join(root, "data"),
 		PublicKey:  public,
-		Timeout:    time.Second,
+		Timeout:    30 * time.Second,
 	}
 }
 
@@ -739,7 +739,7 @@ func TestOwnerAuthorizationCancellationPreservesLocalRegistration(t *testing.T) 
 			defer cancel()
 			started := time.Now()
 			_, err := runtime.Apply(ctx, domain.RemotePrepared{Action: domain.RemoteAdd, Spec: spec, Owner: domain.RemoteInfo{SSHPort: 2222, DevUser: "dev"}, Scanned: []domain.RemoteKey{remoteFixtureKey(t, "subyard-remote-demo")}})
-			if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) > 3*time.Second {
+			if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) > 9*time.Second {
 				t.Fatalf("owner cancellation did not stop promptly: %v", err)
 			}
 			for _, path := range paths {
@@ -762,14 +762,14 @@ func TestOwnerExecutionBudgetKeepsConnectionAndProbeBudgets(t *testing.T) {
 				want = 10 * time.Minute
 			}
 			if kind == "owner override" {
-				runtime.Timeout = 750 * time.Millisecond
+				runtime.Timeout = 4500 * time.Millisecond
 				want = runtime.Timeout
-				connect = "ConnectTimeout=1"
+				connect = "ConnectTimeout=4"
 			}
 			ctx := context.Background()
 			cancel := func() {}
 			if kind == "owner parent" {
-				want = 75 * time.Millisecond
+				want = 5 * time.Second
 				ctx, cancel = context.WithTimeout(ctx, want)
 			}
 			defer cancel()
@@ -791,7 +791,7 @@ func TestOwnerExecutionBudgetKeepsConnectionAndProbeBudgets(t *testing.T) {
 					t.Fatal("process seam lost execution deadline")
 				}
 				remaining := time.Until(deadline)
-				if remaining <= 0 || remaining > want || want-remaining > time.Second {
+				if remaining <= 0 || remaining > want || want-remaining > 5*time.Second {
 					t.Fatalf("execution budget=%s, want at most%s", remaining, want)
 				}
 				if !strings.Contains(strings.Join(args, " "), connect) {
@@ -857,7 +857,7 @@ func TestAdmittedAddRevalidatesGapAndKeepsStrictTrust(t *testing.T) {
 				held = true
 				return func() { held = false; unlock() }, nil
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			ctx = transport.WithSSHTrust(ctx, func(ctx context.Context, _, _ string) ([]string, error) {
 				gateCalls++
@@ -881,7 +881,7 @@ func TestAdmittedAddRevalidatesGapAndKeepsStrictTrust(t *testing.T) {
 					if held {
 						t.Fatal("authorization retained owner barrier")
 					}
-					lockCtx, done := context.WithTimeout(ctx, 100*time.Millisecond)
+					lockCtx, done := context.WithTimeout(ctx, 10*time.Second)
 					defer done()
 					_, release, err := uninstall.OwnerLock(lockCtx, runtime.DataHome, nil)
 					if err != nil {
@@ -967,20 +967,19 @@ func TestAdmittedOwnerExecutionBudgetKeepsConnectionAndProbeBudgets(t *testing.T
 			runtime.Timeout = 0
 			ownerWant, probeWant := 10*time.Minute, 10*time.Second
 			connect := "ConnectTimeout=10"
-			slack := time.Second
+			slack := 5 * time.Second // Absorbs scheduling under -race.
 			ctx := context.Background()
 			cancel := func() {}
 			if kind == "override" {
-				runtime.Timeout = 750 * time.Millisecond
+				runtime.Timeout = 4500 * time.Millisecond
 				ownerWant = runtime.Timeout
 				probeWant = runtime.Timeout
-				connect = "ConnectTimeout=1"
+				connect = "ConnectTimeout=4"
 			}
 			if kind == "parent" {
-				// Shorter than both default budgets; slack absorbs scheduling under -race.
+				// Shorter than both default budgets.
 				ownerWant = 5 * time.Second
 				probeWant = ownerWant
-				slack = 4 * time.Second
 				ctx, cancel = context.WithTimeout(ctx, ownerWant)
 			}
 			defer cancel()

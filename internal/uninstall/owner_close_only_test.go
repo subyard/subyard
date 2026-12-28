@@ -34,7 +34,7 @@ func TestOwnerDonorCloseKeepsBorrowedChildBarrierUntilChildDeath(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { child.Process.Kill(); child.Wait() }()
-	end := time.Now().Add(3 * time.Second)
+	end := time.Now().Add(10 * time.Second)
 	for {
 		if _, err := os.Stat(filepath.Join(root, "ready")); err == nil {
 			break
@@ -60,7 +60,7 @@ func TestOwnerDonorCloseKeepsBorrowedChildBarrierUntilChildDeath(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = child.Wait()
-	ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_, finalRelease, err := OwnerLock(ctx, home, nil)
 	if err != nil {
@@ -95,7 +95,7 @@ func TestQueuedOwnerLockRejectsReplacedInodeAfterAcquisition(t *testing.T) {
 		return n
 	}
 	before := count()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
@@ -105,7 +105,7 @@ func TestQueuedOwnerLockRejectsReplacedInodeAfterAcquisition(t *testing.T) {
 		}
 		result <- err
 	}()
-	end := time.Now().Add(time.Second)
+	end := time.Now().Add(10 * time.Second)
 	for count() == before {
 		if time.Now().After(end) {
 			t.Fatal("waiter never opened the original coordination inode")

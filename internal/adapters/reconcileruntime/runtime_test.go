@@ -1953,7 +1953,7 @@ func TestVMIPv4PinWaitsBoundedForTheGuestAddress(t *testing.T) {
 	vmIPv4PollInterval = 10 * time.Millisecond
 	t.Cleanup(func() { vmIPv4PollInterval = interval })
 	runtime := Runtime{Yard: domain.Context{YardName: "vpn", IncusProject: "subyard-vpn", YardInstanceName: "yard-vpn", YardKind: domain.YardVM},
-		Environment: []string{"SUBYARD_VM_IPV4_TIMEOUT=2"}}
+		Environment: []string{"SUBYARD_VM_IPV4_TIMEOUT=60"}}
 	late := &pendingVMPinner{pending: 3}
 	if err := runtime.pinVMIPv4AfterBoot(context.Background(), late); err != nil || late.calls != 4 {
 		t.Fatalf("pin did not wait for the guest address: calls=%d err=%v", late.calls, err)
@@ -1962,7 +1962,7 @@ func TestVMIPv4PinWaitsBoundedForTheGuestAddress(t *testing.T) {
 	never := &pendingVMPinner{pending: 1 << 30}
 	started := time.Now()
 	err := runtime.pinVMIPv4AfterBoot(context.Background(), never)
-	if elapsed := time.Since(started); elapsed < time.Second || elapsed > 3*time.Second {
+	if elapsed := time.Since(started); elapsed < time.Second || elapsed > 10*time.Second {
 		t.Fatalf("pin wait ignored its bound: %s", elapsed)
 	}
 	if err == nil || !errors.Is(err, yardnetwork.ErrVMIPv4Pending) ||
@@ -1981,7 +1981,7 @@ func TestVMIPv4PinWaitsBoundedForTheGuestAddress(t *testing.T) {
 	for _, slow := range []*slowVMPinner{{honorDeadline: true}, {}} {
 		started = time.Now()
 		err = runtime.pinVMIPv4AfterBoot(context.Background(), slow)
-		if elapsed := time.Since(started); elapsed > 2500*time.Millisecond || slow.calls != 1 {
+		if elapsed := time.Since(started); elapsed > 10*time.Second || slow.calls != 1 {
 			t.Fatalf("slow probe exceeded the wait bound: honor=%v %s calls=%d", slow.honorDeadline, elapsed, slow.calls)
 		}
 		if err == nil || !strings.Contains(err.Error(), "no pinnable IPv4 address after 1s") {

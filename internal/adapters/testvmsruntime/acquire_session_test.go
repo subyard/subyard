@@ -54,7 +54,7 @@ func TestAcquireSessionCancellationDrainsNativeWork(t *testing.T) {
 			if err := decoder.Decode(&reservation); err != nil || reservation.Grant == nil {
 				t.Fatalf("reservation: %v", err)
 			}
-			deadline := time.Now().Add(3 * time.Second)
+			deadline := time.Now().Add(10 * time.Second)
 			for {
 				if _, err := os.Stat(ready); err == nil {
 					break
@@ -88,7 +88,7 @@ func TestAcquireSessionCancellationDrainsNativeWork(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-				case <-time.After(time.Second):
+				case <-time.After(10 * time.Second):
 					t.Fatal("release did not finish")
 				}
 			}

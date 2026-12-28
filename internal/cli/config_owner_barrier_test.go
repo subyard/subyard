@@ -20,7 +20,7 @@ func TestConfigApplierOwnerBarrierProcess(t *testing.T) {
 	if home == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_, release, err := uninstall.OwnerLock(ctx, home, nil)
 	if err != nil {

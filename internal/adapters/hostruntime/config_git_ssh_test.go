@@ -80,7 +80,7 @@ func TestConfigGitSSHClosesPromptly(t *testing.T) {
 	lsRemote(t, git, environment, connection, remote)
 	start := time.Now()
 	connection.Close()
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+	if elapsed := time.Since(start); elapsed > 4*time.Second {
 		t.Fatalf("closing a responsive master took %v", elapsed)
 	}
 	if live := testkit.SSHMasters(t, log); len(live) != 0 {

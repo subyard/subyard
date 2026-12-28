@@ -109,7 +109,7 @@ for scenario in free busy occupied-address container-seeded container-first-init
           fi
           : >"$STATE/initialized" ;;
         start) [ -f "$STATE/initialized" ] ;;
-        dashboard) timeout 1 true ;;
+        dashboard) timeout 10 true ;;
         *) fail 'unexpected fixture operation' ;;
       esac
     }

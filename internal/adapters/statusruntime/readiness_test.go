@@ -154,16 +154,18 @@ func TestResourceReadinessSkipsStoppedYardAndUnansweredIsUp(t *testing.T) {
 	root := testkit.TempDir(t)
 	calls := filepath.Join(root, "calls")
 	definitions := readinessResources(t, root, map[string]string{
-		"alpha": "[ \"$1\" = is-up ] && exec sleep 2\nprintf '{\"state\":\"ready\"}\\n'\n",
+		"alpha": "[ \"$1\" = is-up ] && exec sleep 30\nprintf '{\"state\":\"ready\"}\\n'\n",
 	}, "alpha")
-	runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": calls}, Resources: definitions}, ProbeTimeout: 50 * time.Millisecond}
+	runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": calls}, Resources: definitions}, ProbeTimeout: time.Minute}
 	if got := runtime.resourceStatus(context.Background(), false); len(got) != 1 || got[0].State != "?" {
 		t.Fatalf("stopped yard: %+v", got)
 	}
 	if got := readCalls(t, calls); got != nil {
 		t.Fatalf("stopped yard was probed: %v", got)
 	}
-	if got := runtime.resourceStatus(context.Background(), true); len(got) != 1 || got[0].State != "?" || got[0].Hint != "" {
+	// The probe runs out of time only after it recorded its call.
+	ctx := testkit.ContextExpiringWhen(t, func() bool { return len(readCalls(t, calls)) > 0 })
+	if got := runtime.resourceStatus(ctx, true); len(got) != 1 || got[0].State != "?" || got[0].Hint != "" {
 		t.Fatalf("unanswered is-up: %+v", got)
 	}
 	if got := readCalls(t, calls); !reflect.DeepEqual(got, []string{"alpha_is-up"}) {
@@ -181,12 +183,14 @@ func TestResourceReadinessSharesBudgetAndKillsDescendants(t *testing.T) {
 	runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": calls, "CHILD_PID": pidFile}}}
 	// One phase context serves every resource: a hung probe spends the
 	// budget and the next resource is not run.
-	phase, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
+	phase := testkit.ContextExpiringWhen(t, func() bool {
+		data, _ := os.ReadFile(pidFile)
+		return strings.HasSuffix(string(data), "\n")
+	})
 	started := time.Now()
 	first := runtime.resourceReadiness(phase, definitions[0])
 	second := runtime.resourceReadiness(phase, definitions[1])
-	if elapsed := time.Since(started); elapsed > 4*time.Second {
+	if elapsed := time.Since(started); elapsed > 10*time.Second {
 		t.Fatalf("readiness outlived its budget: %s", elapsed)
 	}
 	for name, rows := range map[string][]domain.SharedResourceStatus{"alpha-readiness": first, "beta-readiness": second} {
@@ -205,7 +209,7 @@ func TestResourceReadinessSharesBudgetAndKillsDescendants(t *testing.T) {
 	if err != nil || pid <= 0 {
 		t.Fatalf("child pid: %q", data)
 	}
-	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
 		if err != nil {
 			return

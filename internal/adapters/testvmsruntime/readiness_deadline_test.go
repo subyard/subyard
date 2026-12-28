@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -29,33 +30,37 @@ func (blockedReadinessRunner) Run(ctx context.Context, _ string, _ []string, _ [
 	return nil, nil, context.Cause(ctx)
 }
 func TestAgentReadinessBoundsBlockedProbe(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	rt := &Runtime{Config: Config{BootTimeout: 20 * time.Millisecond}, Runner: blockedReadinessRunner{}, Stdout: io.Discard, Now: time.Now, Sleep: sleepContext}
-	started := time.Now()
-	err := rt.waitAgent(ctx, "diagnostic-vm", nil, true)
-	elapsed := time.Since(started)
-	if err == nil {
-		t.Fatal("blocked agent probe unexpectedly succeeded")
-	}
-	if elapsed < 150*time.Millisecond || elapsed > 400*time.Millisecond {
-		t.Fatalf("blocked agent and diagnostics returned after %s, want near the 200ms parent deadline", elapsed)
-	}
-	if errors.Is(err, context.Canceled) {
-		t.Fatal("unexpected cancellation")
-	}
-	var failure *readinessFailure
-	if !errors.As(err, &failure) || !strings.Contains(failure.bootDiagnostics["boot_qemu_process"], "error_kind=context_deadline_exceeded") {
-		t.Fatalf("no diagnostic after blocked agent probe: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		rt := &Runtime{Config: Config{BootTimeout: 20 * time.Millisecond}, Runner: blockedReadinessRunner{}, Stdout: io.Discard, Now: time.Now, Sleep: sleepContext}
+		started := time.Now()
+		err := rt.waitAgent(ctx, "diagnostic-vm", nil, true)
+		elapsed := time.Since(started)
+		if err == nil {
+			t.Fatal("blocked agent probe unexpectedly succeeded")
+		}
+		if elapsed < 150*time.Millisecond || elapsed > 400*time.Millisecond {
+			t.Fatalf("blocked agent and diagnostics returned after %s, want near the 200ms parent deadline", elapsed)
+		}
+		if errors.Is(err, context.Canceled) {
+			t.Fatal("unexpected cancellation")
+		}
+		var failure *readinessFailure
+		if !errors.As(err, &failure) || !strings.Contains(failure.bootDiagnostics["boot_qemu_process"], "error_kind=context_deadline_exceeded") {
+			t.Fatalf("no diagnostic after blocked agent probe: %v", err)
+		}
+	})
 }
 
 func TestWaitForPreservesFailedProbeOnSleepDeadline(t *testing.T) {
-	rt := &Runtime{Config: Config{BootTimeout: 20 * time.Millisecond}, Stdout: io.Discard, Now: time.Now, Sleep: sleepContext}
-	err := rt.waitFor(context.Background(), "diagnostic-agent", func(context.Context) error { return errors.New("sensitive diagnostic input") })
-	if err == nil || !strings.Contains(err.Error(), "diagnostic-agent did not become ready") || !strings.Contains(err.Error(), "last readiness probe: error_kind=probe_error") || strings.Contains(err.Error(), "sensitive") {
-		t.Fatalf("lost or unsafe timeout metadata: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		rt := &Runtime{Config: Config{BootTimeout: 20 * time.Millisecond}, Stdout: io.Discard, Now: time.Now, Sleep: sleepContext}
+		err := rt.waitFor(context.Background(), "diagnostic-agent", func(context.Context) error { return errors.New("sensitive diagnostic input") })
+		if err == nil || !strings.Contains(err.Error(), "diagnostic-agent did not become ready") || !strings.Contains(err.Error(), "last readiness probe: error_kind=probe_error") || strings.Contains(err.Error(), "sensitive") {
+			t.Fatalf("lost or unsafe timeout metadata: %v", err)
+		}
+	})
 }
 func TestWaitForCanceledRequestDoesNotProbe(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())

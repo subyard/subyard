@@ -810,7 +810,7 @@ runpy.run_path(bridge, run_name='__main__')
                 self.assertEqual(self.cli('wait', root, '--timeout', '0.3', success=False).returncode, 124)
             finally:
                 release.touch()
-            self.assertEqual(sender.wait(timeout=4), 0)
+            self.assertEqual(sender.wait(timeout=10), 0)
         self.assertEqual(self.done(root), 'first result\n\nmessage:racing message')
         self.assertEqual(list((root / 'inbox').iterdir()), [])
 
@@ -1619,7 +1619,7 @@ runpy.run_path(bridge, run_name='__main__')
                                    env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.workers.append(root)
         try:
-            self.assertEqual(process.wait(timeout=3), 0)
+            self.assertEqual(process.wait(timeout=10), 0)
         finally:
             process.stdin.close()
             process.stdout.close()
@@ -1661,14 +1661,14 @@ runpy.run_path(bridge, run_name='__main__')
             self.cli('resume', root)
             self.approval(root)
             self.assertNotEqual(previous, self.state(root)['generation'])
-            _, diagnostic = sender.communicate('stale message', timeout=3)
+            _, diagnostic = sender.communicate('stale message', timeout=10)
             self.assertEqual(sender.returncode, 1)
             self.assertIn('active turn changed', diagnostic)
             self.assertFalse(list((root / 'inbox').iterdir()))
         finally:
             if sender.poll() is None:
                 sender.kill()
-                sender.communicate(timeout=2)
+                sender.communicate(timeout=10)
 
     def test_lock_timeouts(self):
         timeout = ('--timeout', '0.1')
@@ -2054,7 +2054,8 @@ main()
 
         self.addCleanup(clean_up_descendant)
         self.assertTrue(process_alive(pid))
-        self.assertEqual((Path('/proc') / str(pid) / 'environ').read_bytes(), b'')
+        # For a moment after its start the child still shows the environment of its parent.
+        self.until(lambda: (Path('/proc') / str(pid) / 'environ').read_bytes() == b'')
         if new_session:
             self.assertEqual(os.getsid(pid), pid)
             self.assertIn(old['scope'], (Path('/proc') / str(pid) / 'cgroup').read_text())

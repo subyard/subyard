@@ -119,13 +119,23 @@ func TestScriptedTransportReconnectsWithFullResync(t *testing.T) {
 	}
 }
 
+func processWithArgument(argument string) bool {
+	paths, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	return slices.ContainsFunc(paths, func(path string) bool {
+		data, _ := os.ReadFile(path) // The process may have ended.
+		return slices.Contains(strings.Split(string(data), "\x00"), argument)
+	})
+}
+
 func TestTransportTimeoutAndTargetValidation(t *testing.T) {
 	if _, err := SSHYard("ssh", "-oProxyCommand=bad", "", time.Second); err == nil {
 		t.Fatal("unsafe SSH target was accepted")
 	}
 	root := t.TempDir()
 	program := filepath.Join(root, "slow")
-	if err := os.WriteFile(program, []byte("#!/bin/sh\nsleep 30\n"), 0o700); err != nil {
+	// The call returns two seconds after a surviving child too, so look for the child itself.
+	seconds := fmt.Sprintf("30.%09d", os.Getpid())
+	if err := os.WriteFile(program, []byte("#!/bin/sh\nsleep "+seconds+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	transport := Process{Program: program, Timeout: 50 * time.Millisecond}
@@ -133,8 +143,13 @@ func TestTransportTimeoutAndTargetValidation(t *testing.T) {
 	if _, err := transport.Call(context.Background(), "", nil); err == nil {
 		t.Fatal("timeout was ignored")
 	}
-	if time.Since(started) > 2*time.Second {
+	if time.Since(started) > 10*time.Second {
 		t.Fatal("timed-out transport was not killed")
+	}
+	for deadline := time.Now().Add(10 * time.Second); processWithArgument(seconds); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed-out transport left its child running")
+		}
 	}
 }
 

@@ -74,7 +74,7 @@ wait
 	if err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
 		t.Fatalf("expected deadline, got %v", err)
 	}
-	if time.Since(started) > 2*time.Second {
+	if time.Since(started) > 10*time.Second {
 		t.Fatal("adapter process group was not killed promptly")
 	}
 }
@@ -249,7 +249,7 @@ func TestRunnerActionTimeoutOverridesTheDefault(t *testing.T) {
 	runner.Timeout = 20 * time.Millisecond
 	action := runner.Actions["fixture"]["run"]
 	action.Direct = true
-	action.Timeout = time.Second
+	action.Timeout = 30 * time.Second
 	runner.Actions["fixture"]["run"] = action
 
 	if _, _, err := runner.Run(context.Background(), fixtureRequest(), nil); err != nil {
@@ -268,7 +268,7 @@ func fixtureRunner(t *testing.T, script string) Runner {
 		RepositoryRoot: root,
 		Actions:        map[string]map[string]Action{"fixture": {"run": {Path: path}}},
 		ContextKeys:    map[string]struct{}{"yard": {}},
-		Timeout:        time.Second,
+		Timeout:        30 * time.Second,
 	}
 }
 

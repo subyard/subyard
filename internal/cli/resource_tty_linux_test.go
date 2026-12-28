@@ -81,8 +81,12 @@ while :; do wait; done
 					}()
 				}
 				done := make(chan error, 1)
-				go func() { done <- childwork.RunSession(command, 500*time.Millisecond) }()
-				deadline := time.Now().Add(3 * time.Second)
+				grace := 500 * time.Millisecond
+				if cooperative {
+					grace = 30 * time.Second
+				}
+				go func() { done <- childwork.RunSession(command, grace) }()
+				deadline := time.Now().Add(10 * time.Second)
 				for time.Now().Before(deadline) {
 					if _, err := os.Stat(filepath.Join(root, "ready")); err == nil {
 						break
@@ -97,7 +101,7 @@ while :; do wait; done
 					if err == nil {
 						t.Fatal("cancelled session returned success")
 					}
-				case <-time.After(3 * time.Second):
+				case <-time.After(10 * time.Second):
 					t.Fatal("session escalation did not finish")
 				}
 				_, cleanupErr := os.Stat(filepath.Join(root, "cleaned"))
@@ -157,7 +161,7 @@ esac
 	go func() { done <- program.Run(ctx) }()
 
 	pidPath := filepath.Join(root, "resource-tty.pid")
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case code := <-done:
@@ -182,7 +186,7 @@ esac
 				cancel()
 				select {
 				case <-done:
-				case <-time.After(3 * time.Second):
+				case <-time.After(10 * time.Second):
 					t.Fatal("cancel did not reap stopped resource handler group")
 				}
 				if _, statErr := os.Stat("/proc/" + strconv.Itoa(pid)); !errors.Is(statErr, os.ErrNotExist) {
@@ -197,7 +201,7 @@ esac
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("cancel did not terminate resource command after diagnostic timeout")
 	}
 	t.Fatal("resource command neither completed nor entered the expected stopped state")
@@ -252,11 +256,11 @@ esac
 		if code != 0 {
 			t.Fatalf("resource session exited with code %d: %s", code, stderr.String())
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(3 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("cancel did not reap stopped resource session")
 		}
 		t.Fatal("resource session did not read input from its controlling terminal")
@@ -324,7 +328,7 @@ esac
 		if code != 1 || !strings.Contains(stderr.String(), context.Canceled.Error()) {
 			t.Fatalf("cancelled resource command code=%d stderr=%q", code, stderr.String())
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("cancelled resource command did not return")
 	}
 
@@ -393,7 +397,7 @@ esac
 		if code != 1 || !strings.Contains(stderr.String(), context.Canceled.Error()) {
 			t.Fatalf("cancelled resource session code=%d stderr=%q", code, stderr.String())
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("cancelled resource session did not return")
 	}
 	restoredForeground, err := testForegroundProcessGroup(int(tty.Fd()))
@@ -409,7 +413,7 @@ esac
 // awaitPublishedFields waits for the complete line a handler writes to path: the
 // shell creates the file before it writes the line.
 func awaitPublishedFields(path string) []string {
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if value, err := os.ReadFile(path); err == nil && bytes.HasSuffix(value, []byte("\n")) {
 			return strings.Fields(string(value))
 		}
@@ -419,7 +423,7 @@ func awaitPublishedFields(path string) []string {
 
 func assertNoLiveProcesses(t *testing.T, pids []string) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		allStopped := true
 		for _, pid := range pids {
@@ -500,7 +504,7 @@ esac
 				if code != wantCode {
 					t.Fatalf("interrupted session code=%d stderr=%q", code, stderr.String())
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("terminal interrupt did not stop session")
 			}
 			if ctx.Err() != nil {
@@ -543,7 +547,7 @@ esac
 	writeCLIFile(t, filepath.Join(root, "config", "profiles", "fixture", "resources", "demo", "handler.sh"), handler, 0o700)
 	var stderr bytes.Buffer
 	program := fixture.New(Options{Arguments: []string{"demo", "view"}, Stdin: tty, Stdout: tty, Stderr: &stderr})
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	code := program.Run(ctx)
 	child := resourceTestChildProcess(t, filepath.Join(root, "session-child.pid"))
@@ -767,7 +771,7 @@ func runResourceTTYHelper(t *testing.T, helper ...string) {
 		input = helper[1]
 	}
 	arguments := []string{os.Args[0], "-test.run", "^" + testName + "$", "-test.v"}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, scriptPath, "-qefc", shellquote.Command(arguments), "/dev/null")
 	command.WaitDelay = 2 * time.Second
