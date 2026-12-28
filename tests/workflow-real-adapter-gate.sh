@@ -1460,6 +1460,7 @@ esac
 """
 FAKE_SUDO = r"""#!/bin/bash
 [ ! -e "$RUNNER_TEMP/stall" ] || exec sleep 60
+case "$*" in *' -- bash -s') exec cat "$RUNNER_TEMP/broker-state.txt" ;; esac
 echo '[]'
 """
 def broker_lane(directory, state="available"):
@@ -1475,17 +1476,33 @@ def broker_lane(directory, state="available"):
     (lane / "state").write_text(state + "\n")
     return lane, bin_dir
 
-def lease_event(sequence):
-    return f'{{\\"sequence\\": {sequence}, \\"kind\\": \\"lease.granted\\"}}'
+def lease_event(sequence, extra=""):
+    return f'{{\\"sequence\\": {sequence}, \\"kind\\": \\"lease.granted\\"{extra}}}'
 
 fast = {"READ_SECONDS": 1, "SLOT_POLL_SECONDS": 0, "KILL_GRACE_SECONDS": 0, "DIAGNOSTICS_SECONDS": 0}
 with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     lane, bin_dir = broker_lane(directory)
+    # b's slot incident names the builder incident that holds the QMP record; both reach its log.
+    (lane / "broker-state.sh").write_text("true\n")
+    (lane / "broker-state.txt").write_text(dedent("""\
+        -- 01-other.json
+        other check
+        -- 02-slot.json
+        builder_incident:
+        03-builder
+        -- 03-builder.json
+        vm_1_qmp_log:
+        host-qmp-quit
+
+        == Incus and broker journal
+        journal
+        """))
+    incident = ', \\"incident_id\\": \\"02-slot\\"'
     # b fails after its own lease and leaves a quarantined slot that recovers on the third status read.
     result, rows, logs, _ = run_batch(lane, batch_wrapper(**fast, SLOT_WAIT_SECONDS=20), [
         ("periodic:a", 60, ["--image", debian, "bash", "-c", f'echo "[{lease_event(1)},{lease_event(2)}]" > events.json']),
         ("periodic:b", 60, ["--image", debian, "bash", "-c",
-                            f'echo "[{lease_event(1)},{lease_event(2)},{lease_event(3)}]" > events.json; '
+                            f'echo "[{lease_event(1)},{lease_event(2)},{lease_event(3, incident)}]" > events.json; '
                             'echo quarantined > state; echo 2 > recover; exit 1']),
         ("periodic:c", 60, ["--image", debian, "bash", "-c", "test \"$(cat state)\" = available"]),
     ], bin_dir)
@@ -1496,9 +1513,13 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
                     ["check:periodic:c", "pass"], ["clean:periodic:c", "pass"],
                     ["facts-after", "pass"]], evidence
     assert json.loads((logs / "periodic-b-service-events.json").read_text()) == [
-        {"sequence": 3, "kind": "lease.granted"}], evidence
+        {"sequence": 3, "kind": "lease.granted", "incident_id": "02-slot"}], evidence
     assert (logs / "periodic-b-events-scope.txt").read_text() == "Lease events after broker sequence 2\n"
-    assert '{"sequence":3,"kind":"lease.granted"}' in (logs / "check-periodic-b.log").read_text()
+    log = (logs / "check-periodic-b.log").read_text()
+    assert '{"sequence":3,"kind":"lease.granted","incident_id":"02-slot"}' in log
+    assert [line for line in log.splitlines() if line.startswith("incident: ") and len(line) > 10] == [
+        "incident: " + line for line in ("-- 02-slot.json", "builder_incident:", "03-builder",
+                                         "-- 03-builder.json", "vm_1_qmp_log:", "host-qmp-quit")], log
     assert '"sequence":1' not in (logs / "check-periodic-b.log").read_text()
 with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     # An empty project in a slot that stays quarantined is not clean.

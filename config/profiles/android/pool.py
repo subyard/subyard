@@ -167,10 +167,23 @@ def sdk_output_labels(output):
     ) if re.search(pattern, output, re.IGNORECASE)) or 'unknown'
 
 
+def log_sdk_output(subject, output):
+    """Log the installer's last lines to the service journal, without credentials or progress bars."""
+    text = re.sub(r'(?i)([a-z][a-z0-9+.-]*://)[^\s/@]*@', r'\1', output.decode('utf-8', 'replace'))
+    text = re.sub(r'(?i)([a-z][a-z0-9+.-]*://[^\s?#]+)[?#]\S*', r'\1', text)
+    text = re.sub(r'(?im)^.*(?:authorization|bearer|token|secret|password|cookie|credential|api[_-]?key).*$', '<redacted>', text)
+    lines = [''.join(c for c in line if c.isprintable()).strip()[:300] for line in re.split(r'[\r\n]+', text)]
+    lines = [line for line in lines if line and not re.match(r'\[[= ]*\] \d+%', line)]
+    for line in lines[-20:] or ['no output']:
+        print(f'Android SDK {subject}: {line}', file=sys.stderr)
+    sys.stderr.flush()
+
+
 class SdkManagerRun:
     """One bounded installed-SDK-manager run into a private staging root.
 
-    Output is drained without blocking guards and retained only as bounded labels."""
+    Output is drained without blocking guards. Clients see only bounded labels of it; the
+    service journal keeps the last lines of a failed run."""
     def __init__(self):
         self.process = None
         self.prefix, self.tail, self.seen = b'', b'', 0
@@ -234,6 +247,7 @@ class SdkManagerRun:
             truncated = self.seen > len(self.prefix) + len(self.tail)
             output = self.prefix + (b'\n' if truncated else b'') + self.tail
             observed = sdk_output_labels(output)
+            log_sdk_output(subject, output)
             try:
                 free_bytes = shutil.disk_usage(disk_root).free
             except OSError:

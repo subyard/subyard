@@ -2,10 +2,22 @@
 
 ## Unreleased
 
+- When `yard init` cannot continue a developer rename because of the `git-fetch` or `telemetry` profile,
+  it now names the reason, for example that the yard is not running.
+- A test VM request that the broker cancels now says why, for example that no keepalive came
+  from its client for 15 seconds.
+- The journal of the Android emulator service keeps the last lines of a failed SDK or image installation.
+- Bash completion offers the verbs of resource commands such as `yard emu` after a leading yard selector.
+- Subyard now keeps the output of an init or provision that failed or was interrupted. `yard logs --runs`
+  lists the runs and `yard logs --runs RUN` prints the output of one; a failed command prints the
+  command to use. For a remote yard add `-Y NAME`. Runs started from Desktop are kept too.
+- Each yard keeps the last 512 KiB of its ten newest such runs, readable only by you, in
+  `~/.subyard/logs/runs`. **Read an output before you share it:** installers of other
+  projects may print a secret, and Subyard hides only credentials in URLs.
+- Warnings of Subyard's host scripts now go to standard error, except those in a status report.
 - Android emulators with the default `software-gles` graphics start in seconds from a prepared state after the second lease
   of a device and image. Such leases share the Android and advertising IDs; `--fresh` boots a new device. See
   [prepared emulators](android.md#prepared-emulators).
-- Bash completion offers the verbs of resource commands such as `yard emu` after a leading yard selector.
 
 ### Isolated yards beside a deleted Incus project
 
