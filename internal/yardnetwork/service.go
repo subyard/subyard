@@ -53,6 +53,8 @@ type Service struct {
 	// UnreadIDs are the yards whose stable ID is unknown, for a report whose
 	// Host leaves them out of its IDs. Only StatusOf consults it.
 	UnreadIDs func() ([]UnreadYard, error)
+	// Warn, when set, reports findings that do not refuse a start.
+	Warn func(error)
 	// DefaultOn lets the network-policy stage of yard init turn isolation on
 	// for a new host: one without a saved policy or any Incus instance.
 	DefaultOn bool
@@ -199,22 +201,30 @@ func (s Service) StatusOf(ctx context.Context, stored StoredPolicy, yards []Yard
 		return Status{Policy: stored.Policy, Diagnostic: strings.Join(diagnostics, "; "), HostFirewall: hostFirewall,
 			Unread: unread, Drifted: unchecked == nil, Unchecked: unchecked}, nil
 	}
-	status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed && len(unread) == 0, HostFirewall: hostFirewall,
-		Unread: unread, Drifted: plan.Changed}
+	status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed && len(plan.Missing) == 0 && len(unread) == 0, HostFirewall: hostFirewall,
+		Unread: unread, Drifted: plan.Changed || len(plan.Missing) != 0}
 	var diagnostics []string
+	for _, binding := range plan.Missing {
+		diagnostics = append(diagnostics, MissingProject(binding).Error())
+	}
 	if s.PairSource != nil && !slices.Equal(plan.Before.Policy.Pairs, plan.Policy.Pairs) {
 		diagnostics = append(diagnostics, ErrPairsNotSaved.Error())
 	}
 	if s.ServiceSource != nil && !slices.Equal(plan.Before.Policy.Services, plan.Policy.Services) {
 		diagnostics = append(diagnostics, ErrServicesNotSaved.Error())
 	}
-	// Beside unread yards, Converged alone does not tell that others drifted.
-	if len(unread) != 0 && plan.Changed {
+	// Beside unread or missing yards, Converged alone does not tell that others drifted.
+	if len(unread)+len(plan.Missing) != 0 && plan.Changed {
 		drifted := "the saved network policy is not fully applied"
 		if names := plan.updatedYards(); len(names) != 0 {
 			drifted = "the network settings of " + yardList(names) + " are not converged"
 		}
-		diagnostics = append(diagnostics, drifted+"; repair the yards that could not be checked, then run yard network reconcile")
+		if len(unread) != 0 {
+			drifted += "; repair the yards that could not be checked, then"
+		} else {
+			drifted += ";"
+		}
+		diagnostics = append(diagnostics, drifted+" run yard network reconcile")
 	}
 	status.Diagnostic = strings.Join(diagnostics, "; ")
 	return status, nil
@@ -422,7 +432,7 @@ func applyApprovedBootIngress(snapshot *Snapshot, policy Policy) error {
 	for index := range snapshot.Yards {
 		yard := &snapshot.Yards[index]
 		binding, exists := bindings[yard.Yard]
-		if !exists {
+		if !exists || !yard.ProjectFound {
 			continue
 		}
 		approvedDevices := make(map[string]bool, len(binding.ApprovedIngress))
@@ -746,7 +756,7 @@ func (s Service) Check(ctx context.Context, y Yard) error {
 	if err != nil {
 		return err
 	}
-	var refusals []error
+	refusals := []error{plan.missingYard(y)}
 	if plan.Changed || len(plan.Policy.PendingStart) > 0 {
 		refusals = append(refusals, ErrNotConverged)
 	}
@@ -758,7 +768,13 @@ func (s Service) Check(ctx context.Context, y Yard) error {
 		refusals = append(refusals, err)
 	}
 	// A lone ErrNotConverged keeps its identity for the ACL restore in WithStart.
-	return domain.CollectRefusals(refusals...)
+	err = domain.CollectRefusals(refusals...)
+	if err == nil && s.Warn != nil {
+		for _, binding := range plan.Missing {
+			s.Warn(MissingProject(binding))
+		}
+	}
+	return err
 }
 
 // pairChanges are the pairs from yard name that the plan saves and the saved
@@ -849,7 +865,7 @@ func (s *Service) PlanStage(ctx context.Context, y Yard) (StagePlan, error) {
 	if quiet || egressActive(p) {
 		bridges = append(bridges, bridgeFinding(y.Network, snapshot.Networks[y.Network]))
 	}
-	refusals := []error{planErr}
+	refusals := []error{planErr, plan.missingYard(y)}
 	egressErr := error(nil)
 	if quiet {
 		_, egressErr = PrepareEgress(plan.FinalPolicy(), y.Network, plan.Snapshot.Networks)
@@ -951,6 +967,9 @@ func (s Service) Ensure(ctx context.Context, y Yard) error {
 		return nil
 	}
 	plan, err := s.Prepare(ctx, []Yard{y}, Change{})
+	if err == nil {
+		err = plan.missingYard(y)
+	}
 	if err != nil {
 		return err
 	}
