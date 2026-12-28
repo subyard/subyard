@@ -49,7 +49,9 @@ if [ "$gpu" = host ]; then
   exec cage -- "$ANDROID_HOME/emulator/emulator" -avd managed -port 5554 -accel on -gpu host \
     -no-audio -no-snapshot -no-boot-anim -wipe-data -no-metrics -logcat '*:S' "${kernel_console[@]}"
 fi
+storage=(-no-snapshot -wipe-data)
+[ -z "${SUBYARD_EMULATOR_SNAPSHOT:-}" ] || storage=(-read-only -snapshot base -no-snapshot-save -force-snapshot-load)
 graphics=()
 [ "$gpu" != software-gles ] || graphics=(-feature -Vulkan)
 exec "$ANDROID_HOME/emulator/emulator" -avd managed -port 5554 -accel on -gpu swiftshader "${graphics[@]}" -no-window \
-  -no-audio -no-snapshot -no-boot-anim -wipe-data -no-metrics -logcat '*:S' "${kernel_console[@]}"
+  -no-audio "${storage[@]}" -no-boot-anim -no-metrics -logcat '*:S' "${kernel_console[@]}"

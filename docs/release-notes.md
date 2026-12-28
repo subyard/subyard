@@ -21,6 +21,9 @@
   `~/.subyard/logs/runs`. **Read an output before you share it:** installers of other
   projects may print a secret, and Subyard hides only credentials in URLs.
 - Warnings of Subyard's host scripts now go to standard error, except those in a status report.
+- Android emulators with the default `software-gles` graphics start in seconds from a prepared state after the second lease
+  of a device and image. Such leases share the Android and advertising IDs; `--fresh` boots a new device. See
+  [prepared emulators](android.md#prepared-emulators).
 - Orca and Herdr find new nested repositories within about a minute and use much less CPU for the search.
   They no longer search directories named `.cache`, `node_modules`, `vendor`, `.venv`, `venv` or
   `__pycache__`; repositories already listed there stay, and `.build` is still searched. `yard orca status`
