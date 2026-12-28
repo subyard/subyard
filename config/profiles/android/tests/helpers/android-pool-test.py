@@ -3522,12 +3522,56 @@ class PreparedEmulators(unittest.TestCase):
         self.assertTrue(0 < limit <= poolmod.BOOT_TIMEOUT)
         self.runtime.load_error = None
         self.assertEqual(self.lease()['start'], 'snapshot')  # A load that works forgives the failure.
-        self.runtime.load_error = poolmod.PoolError('boot_timeout', 'no answer')
+        self.runtime.load_error = poolmod.PoolError('boot', 'no answer')
         self.lease()
         self.assertEqual(self.names(), [base])
         self.lease()
         self.assertEqual(self.names(), [])
         self.assertIn('failed to start twice', self.reason())
+
+    def test_busy_host_after_a_proven_load_is_no_failure_of_the_base(self):
+        self.runtime.load_error = poolmod.PoolError('boot_timeout', 'Android boot did not settle')
+        self.build()
+        base, = self.names()
+        token, starts = secrets.token_hex(32), len(self.runtime.starts)
+        self.pool.reserve({}, token, self.owner)
+        self.settle()
+        with self.assertRaisesRegex(poolmod.PoolError, 'did not settle'):
+            self.pool.allocation(token)
+        self.assertEqual((len(self.runtime.starts), self.names()), (starts + 1, [base]))
+        self.assertEqual((self.pool.prepared.load_failures, self.pool.prepared.failures), ({}, {}))
+
+    def test_build_that_ends_with_an_error_frees_its_slot_after_its_files(self):
+        self.config['size'] = 1
+        self.restart()
+        real_sync, real_remove = poolmod.sync, self.pool.prepared.remove
+        states = []
+
+        def publish_fails(path):
+            if Path(path) == self.store:
+                raise OSError(5, 'I/O error')
+            real_sync(path)
+
+        def remove(directory):
+            states.append((self.pool.slots[0]['state'], set(self.runtime.running)))
+            real_remove(directory)
+
+        def remove_fails(_directory):
+            raise OSError(5, 'I/O error')
+
+        for broken in (patch.object(poolmod, 'sync', publish_fails), patch.object(self.pool.prepared, 'remove', remove_fails)):
+            self.runtime.build_error = None if broken.attribute == 'sync' else poolmod.PoolError('downloads', 'still downloading')
+            with broken:
+                self.build()
+            self.assertEqual((self.pool.workers, self.pool.slots[0]['state']), ({}, 'available'))
+            self.assertEqual(self.pool.sdk_locks, {})
+            self.lease(fresh=True)
+            self.now += poolmod.PREPARED_RETRY
+            self.pool.prune(False)
+        self.runtime.build_error = poolmod.PoolError('downloads', 'still downloading')
+        with patch.object(self.pool.prepared, 'remove', remove):
+            self.build()
+        self.assertEqual(states, [('provisioning', set())])
 
     def test_cancelled_load_neither_boots_fresh_nor_counts(self):
         self.build()
@@ -3677,7 +3721,11 @@ class PreparedRuntime(unittest.TestCase):
         self.assertEqual([command[-6:-1] for command in commands[2:]], [['-u', '-b', 'userdata-qemu.img', '-F', 'raw']])
         self.assertEqual(commands[1][-4:-1], ['snapshot', '-a', 'base'])
         store = poolmod.Prepared(self.root / 'store', lambda: 1)
-        store.seal(stage, dict(key='a' * 64, boot_id=self.BOOT))
+        with patch.object(poolmod, 'sync', side_effect=poolmod.sync) as synced:
+            store.seal(stage, dict(key='a' * 64, boot_id=self.BOOT))
+        # Every file and directory reaches the disk before the base can get its name.
+        self.assertLessEqual({stage, *stage.rglob('*')}, {Path(call.args[0]) for call in synced.call_args_list})
+        store.remove(self.root / 'already-gone')
         poolmod.shutil.rmtree(self.home)
 
         account = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid(), pw_name='subyard-android-001')
@@ -3692,7 +3740,8 @@ class PreparedRuntime(unittest.TestCase):
             self.runtime.root.joinpath('subyard-android-slot-001-1').rmdir()
             self.runtime.start(self.slot, self.root / 'image', cancel, stage)
         verify.assert_called_with(self.slot, cancel, self.BOOT)
-        self.assertEqual(wait.call_args.args[4:], (poolmod.SNAPSHOT_READY_LIMIT, poolmod.SNAPSHOT_SETTLE_SECONDS))
+        self.assertTrue(poolmod.BOOT_TIMEOUT - 60 < wait.call_args.args[4] <= poolmod.BOOT_TIMEOUT)
+        self.assertEqual(wait.call_args.args[5:], (poolmod.SNAPSHOT_SETTLE_SECONDS, poolmod.SNAPSHOT_SILENCE_LIMIT))
         mount = self.home.parent / 'prepared'
         for name in ('userdata-qemu.img', 'userdata-qemu.img.qcow2', 'snapshots/base/ram.bin'):
             self.assertEqual(os.readlink(avd / name), str(mount / name))
@@ -3723,6 +3772,55 @@ class PreparedRuntime(unittest.TestCase):
                 self.runtime.verify_snapshot(self.slot, cancel, self.BOOT)
         with patch.object(self.runtime, 'pid', return_value=0), self.assertRaisesRegex(poolmod.PoolError, 'exited'):
             self.runtime.verify_snapshot(self.slot, cancel, self.BOOT)
+
+    def test_loaded_guest_may_settle_slowly_but_not_stop_answering(self):
+        @contextlib.contextmanager
+        def adb(_slot, _deadline):
+            yield object()
+
+        # (seconds until the CPU calms down, second of the last answer, expected end)
+        for busy, answers, expected in ((200, 9999, None), (9999, 9999, 'boot_timeout'), (200, 30, 'boot')):
+            clock = [0]
+            cancel = SimpleNamespace(is_set=lambda: False, wait=lambda seconds: clock.__setitem__(0, clock[0] + max(seconds, 1)))
+            with self.subTest(busy=busy, answers=answers), patch.object(poolmod.time, 'monotonic', lambda: clock[0]), \
+                 patch.object(self.runtime, 'pid', return_value=1), patch.object(self.runtime, 'adb', adb), \
+                 patch.object(self.runtime, 'adb_ready', side_effect=lambda *_, **__: (b'7' if clock[0] <= answers else None, False)), \
+                 patch.object(self.runtime, 'boot_pressure',
+                              side_effect=lambda _, name: 35 if name == 'cpu' and clock[0] < busy else 0), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                def wait():
+                    self.runtime.wait_for_boot(self.slot, cancel, 2, 0, poolmod.BOOT_TIMEOUT - 10,
+                                               poolmod.SNAPSHOT_SETTLE_SECONDS, poolmod.SNAPSHOT_SILENCE_LIMIT)
+                if expected is None:
+                    wait()
+                    self.assertGreaterEqual(clock[0], busy)
+                else:
+                    with self.assertRaises(poolmod.PoolError) as error:
+                        wait()
+                    self.assertEqual(error.exception.code, expected)
+
+    def test_killed_emulator_that_unloads_before_the_stop_is_stopped(self):
+        unit, state = self.runtime.unit(self.slot), {}
+        loaded = b'LoadState=loaded\nActiveState=%s\nMainPID=%s\nControlGroup=\n'
+
+        def systemctl(arguments, check=True, timeout=60):
+            if arguments[1] == 'kill':
+                raise subprocess.TimeoutExpired(arguments, timeout)
+            if arguments[1] == 'show':
+                return subprocess.CompletedProcess(arguments, 0, state['shown'].pop(0), b'')
+            self.assertEqual(arguments, ['systemctl', 'stop', unit])
+            if check:
+                raise subprocess.CalledProcessError(5, arguments, stderr=b'Unit not loaded.')
+            return subprocess.CompletedProcess(arguments, 5, b'', b'Unit not loaded.')
+
+        with patch.object(poolmod, 'run', side_effect=systemctl):
+            self.runtime.kill(self.slot)  # A slow systemd must not end the service.
+            for after in (b'LoadState=not-found\n', loaded % (b'failed', b'0')):
+                state['shown'] = [loaded % (b'active', b'7'), after]
+                self.runtime.stop_unit(unit)
+            state['shown'] = [loaded % (b'active', b'7')] * 2
+            with self.assertRaisesRegex(poolmod.PoolError, 'could not be confirmed'):
+                self.runtime.stop_unit(unit)
 
     def test_downloads_must_end_but_a_busy_cpu_only_delays(self):
         busy, idle, minute = 90 * 10**9, 10**9, poolmod.QUIET_WINDOW

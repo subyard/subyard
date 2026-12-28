@@ -60,7 +60,7 @@ PREPARED_SPACE = 6 * 1024**3
 PREPARE_LIMIT = 1800
 # A failed load and the fresh boot after it share BOOT_TIMEOUT.
 SNAPSHOT_LOAD_LIMIT = 60
-SNAPSHOT_READY_LIMIT = 120
+SNAPSHOT_SILENCE_LIMIT = 120
 SNAPSHOT_SETTLE_SECONDS = 5
 QUIET_WINDOW = 60
 QUIET_BYTES = 50_000 * QUIET_WINDOW
@@ -88,8 +88,8 @@ def sdk_properties(directory):
     return properties
 
 
-def sync_directory(path):
-    fd = os.open(path, os.O_DIRECTORY)
+def sync(path):
+    fd = os.open(path, os.O_RDONLY)
     try:
         os.fsync(fd)
     finally:
@@ -105,7 +105,7 @@ def atomic(path, value):
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(temporary, path)
-    sync_directory(path.parent)
+    sync(path.parent)
 
 
 def in_maintenance(sdk_lock):
@@ -415,7 +415,7 @@ class Images:
                 require(not destination.exists(), 'cache', 'unrecognized image cache entry; refusing replacement')
                 phase = 'publish'
                 stage.rename(destination)
-                sync_directory(self.root)
+                sync(self.root)
                 return destination / 'image'
             except PoolError:
                 raise
@@ -489,6 +489,8 @@ class Prepared:
         return next((item for item in self.bases() if item[1]['key'] == key), (None, None))
 
     def remove(self, directory):
+        if not directory.exists():
+            return
         # Leave the published name first: an interrupted removal is never used later.
         doomed = self.root / ('build-' + secrets.token_hex(12))
         directory.rename(doomed)
@@ -525,14 +527,16 @@ class Prepared:
             for name in names:
                 os.chown(Path(parent) / name, os.geteuid(), os.getegid())
                 os.chmod(Path(parent) / name, 0o444)
+                sync(Path(parent) / name)
             os.chmod(parent, 0o555)
+            sync(parent)
         return receipt
 
     def publish(self, stage, receipt, pinned):
         destination = self.root / f"{receipt['key']}-{receipt['built']}"
         stage.rename(destination)
         self.used(destination)
-        sync_directory(self.root)
+        sync(self.root)
         # A base of the same device and image goes first, then the least recently used one.
         for path, other in sorted(self.unused(pinned | {destination.name}),
                                   key=lambda item: item[1]['request'] != receipt['request']):
@@ -1321,7 +1325,9 @@ class Runtime:
         self.start_network(slot, directory, cancel, namespace)
         if base:
             self.verify_snapshot(slot, cancel, json.loads((base / 'prepared.json').read_text())['boot_id'])
-            self.wait_for_boot(slot, cancel, GUEST_CORES, launched, SNAPSHOT_READY_LIMIT, SNAPSHOT_SETTLE_SECONDS)
+            # The load is proven: a busy host may only delay the lease now, as it delays a boot.
+            self.wait_for_boot(slot, cancel, GUEST_CORES, launched, (timeout or BOOT_TIMEOUT) - (time.monotonic() - launched),
+                               SNAPSHOT_SETTLE_SECONDS, SNAPSHOT_SILENCE_LIMIT)
         else:
             self.wait_for_boot(slot, cancel, GUEST_CORES, launched, timeout)
 
@@ -1362,7 +1368,7 @@ class Runtime:
             if (value := self.boot_id(slot, min(5, remaining))) not in (None, previous):
                 return value
             cancel.wait(0.5)
-        raise PoolError('boot_timeout', f'the guest did not answer within {limit} seconds')
+        raise PoolError('boot', f'the guest did not answer within {limit} seconds')
 
     def verify_snapshot(self, slot, cancel, expected):
         started = time.monotonic()
@@ -1445,11 +1451,12 @@ class Runtime:
 
     def kill(self, slot):
         """End an emulator nobody uses at once; stop() still confirms that it is gone."""
-        run(['systemctl', 'kill', '--signal=SIGKILL', self.unit(slot)], check=False)
+        with contextlib.suppress(subprocess.SubprocessError):
+            run(['systemctl', 'kill', '--signal=SIGKILL', self.unit(slot)], check=False, timeout=10)
 
-    def wait_for_boot(self, slot, cancel, cores, launched, timeout=None, settle=None):
+    def wait_for_boot(self, slot, cancel, cores, launched, timeout=None, settle=None, silence=None):
         timeout, settle = timeout or BOOT_TIMEOUT, settle or BOOT_SETTLE_SECONDS
-        started = time.monotonic()
+        started = answered = time.monotonic()
         deadline = started + timeout
         wifi_state = {}
         stable_since = stable_framework = first_package = peak_pressure = peak_memory_pressure = None
@@ -1469,6 +1476,10 @@ class Runtime:
             except (subprocess.SubprocessError, OSError):
                 pass
             now = time.monotonic()
+            if framework is not None:
+                answered = now
+            elif silence and now - answered >= silence:
+                raise PoolError('boot', f'Android stopped answering for {silence} seconds')
             if framework is not None and first_package is None:
                 first_package = round(now - started, 1)
             # The emulator cgroup covers the runtime and renderer, and can be read without guest privileges.
@@ -1711,7 +1722,8 @@ class Runtime:
         before = inspect()
         group = before.get('ControlGroup') or '/system.slice/' + unit
         if before.get('LoadState') != 'not-found':
-            run(['systemctl', 'stop', unit], timeout=45)
+            # A killed unit can unload before this call, which then fails: only the state below proves the stop.
+            run(['systemctl', 'stop', unit], check=False, timeout=45)
             after = inspect()
             # --collect may unload a transient unit immediately after confirmed stop.
             require(after.get('LoadState') == 'not-found' or
@@ -2117,7 +2129,7 @@ class Pool:
                     slot['start'] = 'snapshot'
                 return
             except PoolError as exc:
-                if cancel.is_set() or exc.code not in ('boot', 'boot_timeout'):
+                if cancel.is_set() or exc.code != 'boot':
                     raise
                 report_failure(exc)
                 self.runtime.kill(slot)
@@ -2126,7 +2138,7 @@ class Pool:
                     self.prepared.load_failed(base, str(exc))
                     slot.update(base=None, start_reason=f'the prepared emulator did not load: {exc}')
                     self.prepared.sweep(self.pins())
-                limit = dict(timeout=BOOT_TIMEOUT - (time.monotonic() - started))
+                limit = dict(timeout=max(1, BOOT_TIMEOUT - (time.monotonic() - started)))
         self.runtime.start(slot, image, cancel, **limit)
         with self.lock:
             slot['start'] = 'fresh'
@@ -2184,8 +2196,12 @@ class Pool:
             facts = self.runtime.build_base(slot, image, cancel, stage)
             receipt = self.prepared.seal(stage, dict(facts, key=key, request=request, image=slot['image']))
             self.runtime.stop(slot)
-            # Only a base that loads is published.
-            self.runtime.start(slot, image, cancel, stage)
+            # Only a base that loads and keeps answering is published; a busy host may keep it from settling.
+            try:
+                self.runtime.start(slot, image, cancel, stage, 2 * SNAPSHOT_SILENCE_LIMIT)
+            except PoolError as exc:
+                if exc.code != 'boot_timeout':
+                    raise
             self.runtime.kill(slot)
             self.runtime.stop(slot)
             with self.lock:
@@ -2202,12 +2218,20 @@ class Pool:
                 elif not cancel.is_set():
                     self.prepared.fail(key, request, str(exc) if isinstance(exc, PoolError) else type(exc).__name__)
         finally:
-            self.finish_stop(slot)
-            if stage is not None:
-                self.prepared.remove(stage)
-            with self.lock:
-                self.workers.pop(slot['slot_id'], None)
-                self.changed.notify_all()
+            try:
+                if stage is not None:
+                    # Delete before the slot is free: a lease must not find it still busy.
+                    self.runtime.stop(slot)
+                    self.prepared.remove(stage)
+            except Exception as exc:
+                report_failure(exc)  # The next pool start removes what is left.
+            finally:
+                try:
+                    self.finish_stop(slot)
+                finally:
+                    with self.lock:
+                        self.workers.pop(slot['slot_id'], None)
+                        self.changed.notify_all()
 
     def allocation(self, token, renew=False):
         with self.lock:
