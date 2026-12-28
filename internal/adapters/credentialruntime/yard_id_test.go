@@ -3,6 +3,7 @@ package credentialruntime
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -466,5 +467,148 @@ func TestExchangeAnswersOlderPeers(t *testing.T) {
 	}
 	if _, err := runtime.Prepare(t.Context(), "_exchange", []string{"stop-consumer", "fixture-env", "demo"}); err == nil || !strings.Contains(err.Error(), `"stop-consumer"`) {
 		t.Fatalf("removed action: %v", err)
+	}
+}
+
+// Yards of one host share the default consumer root. A yard leaves the file of
+// a key assigned to another one alone, and only then.
+func TestYardLeavesTheFileOfAnotherYardWithItsRoot(t *testing.T) {
+	unreadable := errors.New("yard other: settings are unreadable")
+	for name, item := range map[string]struct {
+		change      func(*Runtime, *domain.CredentialMetadata)
+		shares      bool
+		sharesError error
+		kept        bool
+	}{
+		"same root":    {shares: true, kept: true},
+		"another root": {},
+		"unknown":      {sharesError: unreadable, kept: true},
+		"another host": {shares: true, change: func(_ *Runtime, head *domain.CredentialMetadata) { head.AssignedYard = "host-other/other" }},
+		"removed profile": {shares: true, change: func(runtime *Runtime, _ *domain.CredentialMetadata) {
+			runtime.retiredConsumers, runtime.consumers = runtime.consumers, nil
+			runtime.retiredOwners = map[string]string{"fixture-env": "removed-profile"}
+		}},
+		"revoked": {shares: true, change: func(_ *Runtime, head *domain.CredentialMetadata) { head.State = "revoked" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runtime := credentialFixture(t)
+			actor := installCredentialIdentity(t, runtime).ActorID
+			runtime.config.ConsumerRootYard = func(yard string) (string, error) {
+				if yard != "other" {
+					t.Errorf("asked for yard %q", yard)
+				}
+				if item.shares {
+					return "other", nil
+				}
+				return "", item.sharesError
+			}
+			head := credentialMetadata(actor+"-000000000001-aaaaaaaa", actor, 1)
+			head.Zone, head.RecipientActors = "demo", []string{actor}
+			head.Exclusive, head.AuthorityHost, head.AssignedYard, head.AssignmentEpoch = true, actor, actor+"/other", 1
+			if item.change != nil {
+				item.change(runtime, &head)
+			}
+			writeCredentialRecord(t, runtime, sharedLedger, head)
+			file, err := runtime.ConsumerPath("fixture-env", "demo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeCredentialFile(t, file, "TOKEN=file\n", 0o600)
+			var output bytes.Buffer
+			runtime.config.Stderr = &output
+			if err := runtime.materializeAll(t.Context(), "", true); !errors.Is(err, item.sharesError) {
+				t.Fatal(err)
+			}
+			if warned := strings.Contains(output.String(), file) && strings.Contains(output.String(), unreadable.Error()); warned != (item.sharesError != nil) {
+				t.Fatalf("a sync says %q", output.String())
+			}
+			if _, err := os.Lstat(file); (err == nil) != item.kept {
+				t.Fatalf("file kept = %t, want %t", err == nil, item.kept)
+			}
+		})
+	}
+}
+
+// The value of a key deleted here may stay in the file of another yard's key;
+// delete names the yard that replaces it.
+func TestDeleteNamesTheYardThatHoldsTheFile(t *testing.T) {
+	ctx := t.Context()
+	runtime, self := pqLedgerFixture(t)
+	actor := self.identity.ActorID
+	runtime.config.ConsumerRootYard = func(string) (string, error) { return "holder", nil }
+	spec := revisionSpec{Label: "one", Kind: "token", Zone: "demo", Consumer: "fixture-env", State: "active",
+		RecipientActors: []string{actor}, Syncable: true}
+	deleted, err := runtime.publish(ctx, sharedLedger, spec, []byte("TOKEN=one\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runKeys(t, runtime, "materialize", "--all")
+	spec.Label, spec.Exclusive, spec.AuthorityHost, spec.AssignedYard, spec.AssignmentEpoch = "two", true, actor, actor+"/0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b", 1
+	if _, err := runtime.publish(ctx, sharedLedger, spec, []byte("TOKEN=two\n")); err != nil {
+		t.Fatal(err)
+	}
+	file, err := runtime.ConsumerPath("fixture-env", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := runtime.Prepare(ctx, "", []string{"delete", deleted.CredentialID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prepared.Execute(ctx); err == nil || !strings.Contains(err.Error(), file+" may still hold its value") ||
+		!strings.Contains(err.Error(), "-Y holder keys materialize --all") {
+		t.Fatalf("delete beside another yard's key: %v", err)
+	}
+	// The deleted key does not stop later commands.
+	runKeys(t, runtime, "materialize", "--all")
+	// A revoked key gave up its file before, so its deletion has nothing to report.
+	revoked, err := runtime.publish(ctx, sharedLedger, revisionSpec{Label: "old", Kind: "token", Zone: "demo", Consumer: "fixture-env", State: "revoked",
+		RecipientActors: []string{actor}, Syncable: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runKeys(t, runtime, "delete", revoked.CredentialID)
+	if _, err := os.Lstat(file); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// When it is unknown which yard uses one file, the other keys are still written.
+func TestUnknownHolderDoesNotStopOtherKeys(t *testing.T) {
+	ctx := t.Context()
+	runtime, self := pqLedgerFixture(t)
+	actor := self.identity.ActorID
+	unreadable := errors.New("settings are unreadable")
+	runtime.config.ConsumerRootYard = func(string) (string, error) { return "", unreadable }
+	for _, spec := range []revisionSpec{
+		{Zone: "demo", State: "tombstone"},
+		{Zone: "demo", State: "active", Exclusive: true, AuthorityHost: actor, AssignedYard: actor + "/other", AssignmentEpoch: 1},
+		{Zone: "unrelated", State: "active"},
+	} {
+		spec.Label, spec.Kind, spec.Consumer, spec.RecipientActors, spec.Syncable = "key", "token", "fixture-env", []string{actor}, true
+		if _, err := runtime.publish(ctx, sharedLedger, spec, []byte("TOKEN=new\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept, err := runtime.ConsumerPath("fixture-env", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCredentialFile(t, kept, "TOKEN=kept\n", 0o600)
+	prepared, err := runtime.Prepare(ctx, "", []string{"materialize", "--all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prepared.Execute(ctx); !errors.Is(err, unreadable) || !strings.Contains(err.Error(), kept) {
+		t.Fatalf("materialize = %v", err)
+	}
+	unrelated, err := runtime.ConsumerPath("fixture-env", "unrelated")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]string{kept: "TOKEN=kept\n", unrelated: "TOKEN=new\n"} {
+		if content, err := os.ReadFile(file); err != nil || string(content) != want {
+			t.Fatalf("%s = %q, %v", file, content, err)
+		}
 	}
 }

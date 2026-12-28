@@ -574,3 +574,43 @@ func assertCredentialRecordCount(t *testing.T, keysRoot string, want int) {
 		t.Fatalf("credential record count=%d, want %d", count, want)
 	}
 }
+
+// The yards registered on this host and their settings tell whether the
+// assignee of a credential uses the same consumer root.
+func TestConsumerRootYard(t *testing.T) {
+	fixture := newFixture(t, withCheckoutConfig(), withWorkingDir(""))
+	program := fixture.New(Options{RepositoryRoot: fixture.Root, Program: "yard", Environment: fixture.Environment,
+		Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard})
+	loaded, err := program.loadInventoryLoaded("default", config.Loaded{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := loaded.Context.Paths.ConfigHome
+	if err := os.MkdirAll(filepath.Join(home, "generated"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	own := testkit.TempDir(t)
+	writeConfigCommandFile(t, filepath.Join(home, "yards", "work", "config.env"), "SSH_PORT=2231\n")
+	writeConfigCommandFile(t, config.YardIdentityPath(home, "work"), `{"schema":1,"id":"`+yardIDOne+`"}`+"\n")
+	writeConfigCommandFile(t, filepath.Join(home, "yards", "own", "config.env"), "SSH_PORT=2232\nSUBYARD_KEYS_CONSUMER_ROOT="+own+"\n")
+	check := func(yard, holder string, unknown bool) {
+		t.Helper()
+		if got, err := program.consumerRootYard(yard, filepath.Join(home, "generated"), loaded); got != holder || (err != nil) != unknown {
+			t.Fatalf("yard %s = %q, %v; want %q, unknown = %t", yard, got, err, holder, unknown)
+		}
+	}
+	check("default", "default", false)
+	check("work", "work", false)
+	check(yardIDOne, "work", false)
+	check("own", "", false)
+	check("gone", "", false)
+
+	// An ID that cannot be read may be the one asked for. It changes nothing for a yard that is found.
+	writeConfigCommandFile(t, config.YardIdentityPath(home, "default"), "{not json\n")
+	check(yardIDOne, "work", false)
+	check("own", "", false)
+	check("0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5c", "", true)
+	// The assignee's own settings cannot be read.
+	writeConfigCommandFile(t, filepath.Join(home, "yards", "work", "config.env"), "not a setting\n")
+	check("work", "", true)
+}

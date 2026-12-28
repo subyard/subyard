@@ -69,7 +69,10 @@ type Config struct {
 	// ContextID is the yard's stable ID. Exclusive credentials are assigned
 	// to HostID/ContextID when the yard has one, so they stay assigned to it
 	// across a rename; consumers also accept HostID/Context.
-	ContextID         string
+	ContextID string
+	// ConsumerRootYard is the name of the yard of this host with a name or stable
+	// ID if it uses ConsumerRoot too. It fails when this host's settings do not tell.
+	ConsumerRootYard  func(yard string) (string, error)
 	Dispatcher        string
 	Environment       []string
 	TargetEnvironment []string

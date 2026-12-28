@@ -77,6 +77,9 @@ func (cli *CLI) credentialRuntimeWithStreams(
 		Stdin:             stdin,
 		Stdout:            stdout,
 		Stderr:            stderr,
+		ConsumerRootYard: func(yard string) (string, error) {
+			return cli.consumerRootYard(yard, consumerRoot, loaded)
+		},
 		Resolve: func(_ context.Context, name string) (credentialruntime.Target, error) {
 			return cli.credentialYard(name, loaded)
 		},
@@ -87,6 +90,32 @@ func (cli *CLI) credentialRuntimeWithStreams(
 			return cli.hosts().CredentialSSH(ctx, loaded, destination)
 		},
 	})
+}
+
+// consumerRootYard is the name of the local yard with this name or stable ID if
+// its consumer root is root. A yard whose ID cannot be read may be the one.
+func (cli *CLI) consumerRootYard(yard, root string, loaded config.Loaded) (string, error) {
+	var unknown error
+	for range 2 { // a rename may move the yard between the list and its ID
+		names, err := config.YardNames(loaded.Context.Paths.ConfigHome)
+		unknown = err
+		for _, name := range names {
+			id, err := yards.KeysID(domain.Context{YardName: name, Paths: loaded.Context.Paths})
+			if name == yard || err == nil && id == yard {
+				other, err := cli.loadInventoryLoaded(name, loaded)
+				own, _ := os.Stat(root) // it exists: a file in it is in question
+				its, _ := os.Stat(other.Environment["SUBYARD_KEYS_CONSUMER_ROOT"])
+				if err != nil || other.Context.AccessKind != domain.AccessLocal || !os.SameFile(own, its) {
+					return "", err
+				}
+				return name, nil
+			}
+			if domain.YardIDShape(yard) {
+				unknown = errors.Join(unknown, err)
+			}
+		}
+	}
+	return "", unknown
 }
 
 func (cli *CLI) printSummaryCredentialRotationHint(ctx context.Context, loaded config.Loaded) {

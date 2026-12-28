@@ -755,21 +755,26 @@ func (runtime *Runtime) prepareTerminal(
 			if _, err := runtime.publish(ctx, scope, spec, nil); err != nil {
 				return err
 			}
-			if err := runtime.materializeCredential(ctx, scope, credentialID, true); err != nil {
+			if err := runtime.materializeCredential(ctx, scope, credentialID, true); err != nil && !errors.Is(err, errFileKept) {
 				return err
 			}
-			// A file left to another key may still hold the deleted value.
+			// A file left to another key may still hold the deleted value. A key
+			// that was already revoked gave up its file then.
+			wasActive := slices.ContainsFunc(heads, func(head domain.CredentialMetadata) bool { return head.State == "active" })
 			path, _, err := runtime.consumerPath(spec.Consumer, spec.Zone)
 			if err != nil {
 				return err
 			}
-			if _, statErr := os.Lstat(path); statErr == nil {
-				ownerScope, owner, err := runtime.pathOwner(ctx, path)
+			if _, statErr := os.Lstat(path); statErr == nil && wasActive {
+				ownerScope, owner, holder, err := runtime.pathOwner(ctx, path)
 				if err == nil && owner != "" {
 					err = runtime.materializeCredential(ctx, ownerScope, owner, true)
+					if err == nil && holder != runtime.config.Context {
+						err = fmt.Errorf("the file belongs to yard %s", holder)
+					}
 				}
 				if err != nil {
-					return fmt.Errorf("credential %q is %s, but %s may still hold its value; fix the cause, then run %s keys materialize --all: %w", credentialID, state, path, YardCommand(runtime.config.Program, runtime.config.Context), err)
+					return fmt.Errorf("credential %q is %s, but %s may still hold its value; run %s keys materialize --all to replace it: %w", credentialID, state, path, YardCommand(runtime.config.Program, firstNonEmpty(holder, runtime.config.Context)), err)
 				}
 			}
 			fmt.Fprintf(runtime.config.Stderr, "  [ ok ] credential %q is %s\n", credentialID, state)
@@ -1001,10 +1006,11 @@ func (runtime *Runtime) materializationChanged(ctx context.Context, zone string)
 				continue
 			}
 			destination, mapped, err := runtime.materializedPath(ctx, head)
-			if err != nil {
+			if err != nil && !errors.Is(err, errFileKept) {
 				return false, err
 			}
-			if !mapped {
+			if err != nil || !mapped {
+				changed = changed || err != nil // materializeAll reports the kept file
 				continue
 			}
 			if runtime.removesConsumerFile(head) {
@@ -2171,36 +2177,54 @@ func (runtime *Runtime) consumerConflict(ctx context.Context, consumerName, zone
 	return "", nil
 }
 
-// pathOwner is the live key whose file belongs at path on this host, if any. A
-// deleted key, or one assigned elsewhere, leaves that file alone. A conflict or
-// a stale authority only delays the owner's next write.
-func (runtime *Runtime) pathOwner(ctx context.Context, path string) (ledgerScope, string, error) {
+// errFileKept marks a consumer file that stays although it may have to go.
+var errFileKept = errors.New("the consumer file is kept")
+
+// pathOwner is the live key whose file belongs at path on this host, if any,
+// and the yard that writes it. A deleted key, or one assigned elsewhere, leaves
+// that file alone. A conflict or a stale authority only delays the next write.
+func (runtime *Runtime) pathOwner(ctx context.Context, path string) (ledgerScope, string, string, error) {
 	all, err := runtime.allRecords(ctx)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
+	var unknown error
 	for scope, revisions := range all {
 		for _, credentialID := range credentialIDs(revisions) {
 			for _, head := range credential.Heads(revisions, credentialID) {
 				target, mapped, err := runtime.consumerPath(head.Consumer, head.Zone)
-				if err == nil && mapped && target == path && runtime.writesFile(head) {
-					return scope, credentialID, nil
+				if err != nil || !mapped || target != path {
+					continue
+				}
+				if holder, err := runtime.fileHolder(head); holder != "" {
+					return scope, credentialID, holder, nil
+				} else if err != nil {
+					unknown = fmt.Errorf("%w: cannot tell which yard uses %s: %w", errFileKept, path, err)
 				}
 			}
 		}
 	}
-	return "", "", nil
+	return "", "", "", unknown
 }
 
-// writesFile reports whether this yard writes the consumer file of head. The
-// file of a removed profile's consumer is never written, so it has no owner.
-func (runtime *Runtime) writesFile(head domain.CredentialMetadata) bool {
+// fileHolder is the yard that writes the consumer file of head: this one, or
+// another yard of this host with the same consumer root. The file of a removed
+// profile's consumer is never written, so it has no holder.
+func (runtime *Runtime) fileHolder(head domain.CredentialMetadata) (string, error) {
 	actor := runtime.actorID()
-	if head.State != "active" || runtime.retiredConsumer(head.Consumer) || !contains(head.RecipientActors, actor) {
-		return false
-	}
 	_, trusted, err := runtime.peerByActor(head.AuthorityHost) // unreadable: keep the file
-	return !head.Exclusive || runtime.ownAssignment(head.AssignedYard) && (head.AuthorityHost == actor || err != nil || trusted)
+	if head.State != "active" || runtime.retiredConsumer(head.Consumer) || !contains(head.RecipientActors, actor) ||
+		head.Exclusive && head.AuthorityHost != actor && err == nil && !trusted {
+		return "", nil
+	}
+	if !head.Exclusive || runtime.ownAssignment(head.AssignedYard) {
+		return runtime.config.Context, nil
+	}
+	assignee, yard, _ := strings.Cut(head.AssignedYard, "/")
+	if assignee != actor || runtime.config.ConsumerRootYard == nil {
+		return "", nil
+	}
+	return runtime.config.ConsumerRootYard(yard)
 }
 
 func (runtime *Runtime) materializeAll(ctx context.Context, zone string, automatic bool) error {
@@ -2220,6 +2244,9 @@ func (runtime *Runtime) materializeAll(ctx context.Context, zone string, automat
 				continue
 			}
 			if err := runtime.materializeCredential(ctx, scope, credentialID, automatic); err != nil {
+				if automatic && errors.Is(err, errFileKept) { // a sync reports no other failure
+					fmt.Fprintf(runtime.config.Stderr, "  [warn] credential %q: %v\n", credentialID, err)
+				}
 				failures = append(failures, err)
 			}
 		}
@@ -2277,13 +2304,13 @@ func (runtime *Runtime) materializeCredential(ctx context.Context, scope ledgerS
 		switch decision.Reason {
 		case "authority-local", "authority-fresh":
 		case "not-assigned":
-			if _, owner, err := runtime.pathOwner(ctx, destination); err != nil || owner != "" {
+			if _, statErr := os.Lstat(destination); errors.Is(statErr, os.ErrNotExist) {
+				return nil
+			}
+			if _, owner, _, err := runtime.pathOwner(ctx, destination); err != nil || owner != "" {
 				return err
 			}
-			if err := os.Remove(destination); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			return nil
+			return os.Remove(destination)
 		case "authority-untrusted":
 			return fmt.Errorf("%s has no trusted authority", credentialID)
 		case "authority-stale":
@@ -2320,7 +2347,7 @@ func (runtime *Runtime) materializedPath(ctx context.Context, head domain.Creden
 	path, mapped, err := runtime.consumerPath(head.Consumer, head.Zone)
 	if err == nil && mapped && head.State != "active" {
 		if _, statErr := os.Lstat(path); statErr == nil {
-			_, owner, err := runtime.pathOwner(ctx, path)
+			_, owner, _, err := runtime.pathOwner(ctx, path)
 			return path, owner == "", err
 		}
 	}
@@ -2694,10 +2721,10 @@ func (runtime *Runtime) materializationSnapshot(ctx context.Context, zone string
 					continue
 				}
 				path, mapped, err := runtime.materializedPath(ctx, head)
-				if err != nil {
+				if err != nil && !errors.Is(err, errFileKept) {
 					return nil, err
 				}
-				if !mapped {
+				if err != nil || !mapped {
 					continue
 				}
 				facts = append(facts, materializationFact{scope, head, path, runtime.removesConsumerFile(head)})
