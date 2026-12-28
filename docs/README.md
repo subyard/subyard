@@ -36,6 +36,8 @@ choices that widen it.
 - [Testing](testing.md) — select and run checks in proportion to a change.
 - [Agent E2E VM pool](test-vms.md) — use the real GNU/Linux test hosts and their lease contract.
 - [Real-host acceptance](real-host-acceptance.md) — verify physical host and release boundaries.
+- [Adding a profile](control-plane.md#adding-a-profile) or [a coding agent](control-plane.md#adding-a-coding-agent)
+  — files, required fields, hooks and checks.
 - [Control-plane reference](control-plane.md) — current command, adapter, reconciliation and extension
   contracts.
 

@@ -3461,6 +3461,106 @@ Capture results outside the public repository and never include credentials or p
 
 Choose validation for these changes using the skill's risk-based test-selection policy.
 
+## Adding a profile
+
+A profile is the directory `config/profiles/<name>/`; the name has lowercase letters, digits, `-` and
+`_`. The engine, the test runner and the release bundle discover it there. This one installs a package:
+
+```sh
+#!/usr/bin/env bash
+# subyard-provision-check-v1
+set -euo pipefail
+ready() { command -v tree >/dev/null; }
+if [ "${1:-}" = --check ]; then ready || exit 10; exit 0; fi
+ready || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tree; }
+ready
+```
+
+| File | Content |
+| --- | --- |
+| `profile.conf` | `PROFILE_NAME=sample` |
+| `provision.sh` | The script above. |
+| `tests/run.sh` | [Host-free checks](testing.md#run-the-core-checks), here `shellcheck config/profiles/sample/provision.sh`. |
+| `tests/e2e/acceptance.not-applicable` | The reason why the profile has no live check. |
+| `tests/shell-owners.json` | `{"schema_version": 1, "owners": [{"path": "config/profiles/sample/provision.sh", "kind": "profile", "owner": "internal/profile/packages.go", "reference": "\"provision.sh\""}]}` |
+
+- `profile.conf` is required, except in a profile that only has resources. It holds shell assignments,
+  which `provision.sh` and project environments receive; none is mandatory. Core itself reads the names
+  for [placement and devices](#dedicated-profiles-and-vm-capabilities),
+  [network access](#yard-network-policy), [project environments](#profile-extensions) and
+  [caches](configuration.md#disposable-profile-caches).
+- `profile.json` is optional and requires only `"schema_version": 1`; [Profile extensions](#profile-extensions)
+  describes its fields. A `settings` entry requires `name`, `type`, `scopes` and `application`, and a
+  `port` also `minimum` and `maximum`; add a `summary` for operators. To pass a setting to
+  `provision.sh`, assign it in `profile.conf` as `NAME="${NAME:-default}"`.
+- `shell-owners.json` names the caller of each production shell file that `profile.json` does not name.
+- For a live check, replace the exemption with `tests/e2e/acceptance.sh` and declare its lanes and
+  host-free `preflight` in [`acceptance-lanes.json`](reference/release-publication.md#acceptance-collector).
+
+| Hook | Runs |
+| --- | --- |
+| `provision.sh` | As root in the yard on `yard provision NAME`; it must be repeatable. With `--check`, exit 0 means installed and 10 means work to do. The marker comment is mandatory. |
+| `owner_service`, with `init_refresh` | On the owner host during init, profile enable and disable, yard stop and teardown. |
+| `startup_readiness` | On the owner host after an explicit `yard start`. |
+| [`runtime`](#profile-settings-and-installed-runtime-hooks) | On the owner host during init, update and migrate, for what is already installed. |
+| [`guest_environment`](#profile-settings-and-installed-runtime-hooks) | In the yard, as part of the SSH setup of init and of SSH-key grants. |
+| [`resources/*.res`](#profile-resources) handler | For the yard command that the resource declares. |
+
+Without `default_yards`, a profile is [selected by name](configuration.md#adding-and-removing-profiles-by-level),
+for example with `yard provision NAME`. Core code must not name it. Outside its directory only the
+operator guide, the golden files and, for a release lane, `CI_HOSTED_CHECKS` in
+`dev/release-acceptance.py` change. [hermes](../config/profiles/hermes/) is a small example,
+[android](../config/profiles/android/) a rich one.
+
+## Adding a coding agent
+
+An agent is the package `config/agents/<id>/` with an `integration.json`, which supplies the
+`AGENT_<id>_*` settings. Do not add them to `config/agents.env`.
+
+```json
+{
+  "schema_version": 2,
+  "provision": "provision.sh",
+  "command": "sample-agent",
+  "persist": "\n.sample-agent/sessions:/mnt/host/agent-sessions/sample-agent/sessions\n",
+  "artifacts": [{"id": "config", "kind": "config", "source": "settings.json",
+    "destination": ".sample-agent/settings.json", "format": "destination"}]
+}
+```
+
+- Only `schema_version` is required. An artifact requires all five fields shown, and its `id` is `config`
+  or `rules`; see the [artifact contract](reference/integration-artifacts.md).
+- `provision` is an executable script that runs as root in the yard and must be repeatable. It arrives on
+  standard input after [`download.sh`](development.md#downloads-in-product-scripts), so it cannot read
+  files beside it. It requires `command`, an executable on the system `PATH`, or `check`, a guest command
+  that exits 0 when the installation is complete.
+- `persist` links paths in the developer's home to state that survives a yard reset. Start and end it with
+  a newline: the values of all selected agents are joined. Never persist credentials.
+- Do not pin a version: run the official installer only when the agent is missing and let the agent
+  [update itself](configuration.md#coding-agent-compatibility).
+- Permission defaults belong in the shipped config; `approval_sources` adds JSON overlays for the
+  [`git` and `sudo` prompts](configuration.md#commit-and-push-approval-prompts).
+- Tests go to `tests/<id>-*.sh`, each named in one list under `tests/suites/`.
+
+Operators select an agent with `yard integration enable ID`. These files outside the package name agents:
+
+- `internal/architecture/shell_ownership_test.go`: add the owner of `provision.sh`;
+- `config/release-rollback.json`: add an `agents` [rollback boundary](#declared-rollback-boundaries) with
+  the digest that `TestPublishedRollbackGate` prints;
+- `internal/config/integration_artifacts_test.go`: add the agent to the shipped list;
+- `agentStatus` in `internal/adapters/statusruntime/runtime.go`: add its approval state for `yard status`;
+- `config/skills/deliver.py`, if it reads skills from another directory, and the
+  [credential import exclusions](reference/integration-consumer-compatibility.md), if it has its own login store;
+- the [permission modes](configuration.md#other-agent-permission-modes) for operators.
+
+Regenerate the golden files with `python3 -B tests/test-lane-matrices.py --update` (profile) and
+`go test ./internal/cli -run TestGolden -update` (both), and review the diff. Then check a profile or an agent:
+
+```sh
+bash dev/test-profiles.sh --list && bash dev/test-profiles.sh --e2e --list
+bash config/profiles/NAME/tests/run.sh
+go test -timeout=20m ./internal/architecture ./internal/profile ./internal/config ./internal/releasetransition ./internal/cli
+```
 
 ## Profile extensions
 
