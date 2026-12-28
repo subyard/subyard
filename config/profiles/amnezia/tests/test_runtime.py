@@ -526,14 +526,7 @@ verify_boot_result() {
   fi
   [ "$scenario" != verification-failed ] || return 23
 }
-seq() {
-  if [ "$2" = 180 ]; then
-    command seq 1 5
-  else
-    command seq "$@"
-  fi
-}
-sleep() { :; }
+sleep() { SECONDS=$((SECONDS + $1 * 100)); }
 quote_ssh_command() { printf '%q ' "$@"; }
 guest() {
   [ "$scenario" != initial-read-failed ] || return 42
@@ -547,6 +540,10 @@ ssh() {
       case "$scenario" in
         missing) return 255 ;;
         unready) printf 'BootID=new-boot\nstarting\n'; return 1 ;;
+        slow)
+          printf 'x' >> "$fixture/samples"
+          [ "$(wc -c < "$fixture/samples")" -gt 6 ] || return 255
+          printf 'BootID=new-boot\nrunning\n' ;;
         transient)
           sample=$(cat "$fixture/samples"); sample=$((sample + 1))
           printf '%s\n' "$sample" > "$fixture/samples"
@@ -577,7 +574,7 @@ timeout() {
 }
 '''
         for scenario, expected in (('returned', 0), ('transient', 0), ('missing', 2), ('unready', 2),
-                                   ('initial-read-failed', 42),
+                                   ('slow', 2), ('initial-read-failed', 42),
                                    ('stayed-up', 2), ('verification-failed', 23)):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory(dir='/tmp') as temporary:
                 (Path(temporary) / 'samples').write_text('0\n')
@@ -594,6 +591,8 @@ timeout() {
                     self.assertEqual((Path(temporary) / 'ssh-calls').read_text().splitlines(),
                                      ['reboot'] + ['down-check'] * 60)
                     self.assertIn(b'owner host did not go down for reboot', evidence)
+                if scenario == 'slow':
+                    self.assertIn(b'needed more than 210 seconds to restart', evidence)
                 if expected != 0:
                     self.assertEqual(evidence.count(b'diagnostic-call'), 3)
                     self.assertEqual(evidence.count(b'amnezia_owner_boot_evidence_attempt='), 3)
