@@ -561,6 +561,13 @@ func TestDeleteNamesTheYardThatHoldsTheFile(t *testing.T) {
 	}
 	// The deleted key does not stop later commands.
 	runKeys(t, runtime, "materialize", "--all")
+	// A revoked key gave up its file before, so its deletion has nothing to report.
+	revoked, err := runtime.publish(ctx, sharedLedger, revisionSpec{Label: "old", Kind: "token", Zone: "demo", Consumer: "fixture-env", State: "revoked",
+		RecipientActors: []string{actor}, Syncable: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runKeys(t, runtime, "delete", revoked.CredentialID)
 	if _, err := os.Lstat(file); err != nil {
 		t.Fatal(err)
 	}

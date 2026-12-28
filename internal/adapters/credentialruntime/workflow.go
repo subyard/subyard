@@ -758,12 +758,14 @@ func (runtime *Runtime) prepareTerminal(
 			if err := runtime.materializeCredential(ctx, scope, credentialID, true); err != nil && !errors.Is(err, errFileKept) {
 				return err
 			}
-			// A file left to another key may still hold the deleted value.
+			// A file left to another key may still hold the deleted value. A key
+			// that was already revoked gave up its file then.
+			wasActive := slices.ContainsFunc(heads, func(head domain.CredentialMetadata) bool { return head.State == "active" })
 			path, _, err := runtime.consumerPath(spec.Consumer, spec.Zone)
 			if err != nil {
 				return err
 			}
-			if _, statErr := os.Lstat(path); statErr == nil {
+			if _, statErr := os.Lstat(path); statErr == nil && wasActive {
 				ownerScope, owner, holder, err := runtime.pathOwner(ctx, path)
 				if err == nil && owner != "" {
 					err = runtime.materializeCredential(ctx, ownerScope, owner, true)
