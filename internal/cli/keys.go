@@ -57,15 +57,11 @@ func (cli *CLI) credentialRuntimeWithStreams(
 	stdout io.Writer,
 	stderr io.Writer,
 ) (*credentialruntime.Runtime, error) {
-	consumerRoot := loaded.Environment["SUBYARD_KEYS_CONSUMER_ROOT"]
-	if consumerRoot == "" {
-		consumerRoot = filepath.Join(loaded.Context.Paths.ConfigHome, "generated")
-	}
 	yardID, _ := yards.KeysID(loaded.Context)
 	return credentialruntime.New(credentialruntime.Config{
 		RepositoryRoot:    cli.options.RepositoryRoot,
 		Root:              credentialKeysRoot(loaded),
-		ConsumerRoot:      consumerRoot,
+		ConsumerRoot:      credentialConsumerRoot(loaded),
 		ToolsDirectory:    loaded.Environment["SUBYARD_KEYS_TOOLS_DIR"],
 		HostBase:          loaded.Context.Paths.HostBase,
 		Context:           loaded.Context.YardName,
@@ -77,6 +73,9 @@ func (cli *CLI) credentialRuntimeWithStreams(
 		Stdin:             stdin,
 		Stdout:            stdout,
 		Stderr:            stderr,
+		SharesConsumerRoot: func(yard string) (bool, error) {
+			return cli.sharesConsumerRoot(yard, loaded)
+		},
 		Resolve: func(_ context.Context, name string) (credentialruntime.Target, error) {
 			return cli.credentialYard(name, loaded)
 		},
@@ -87,6 +86,36 @@ func (cli *CLI) credentialRuntimeWithStreams(
 			return cli.hosts().CredentialSSH(ctx, loaded, destination)
 		},
 	})
+}
+
+func credentialConsumerRoot(loaded config.Loaded) string {
+	if root := loaded.Environment["SUBYARD_KEYS_CONSUMER_ROOT"]; root != "" {
+		return root
+	}
+	return filepath.Join(loaded.Context.Paths.ConfigHome, "generated")
+}
+
+// sharesConsumerRoot reports whether a local yard with this name or stable ID
+// has the consumer root of loaded. A yard whose ID or settings cannot be read
+// may be the one, unless another yard is.
+func (cli *CLI) sharesConsumerRoot(yard string, loaded config.Loaded) (bool, error) {
+	root, _ := os.Stat(credentialConsumerRoot(loaded)) // it exists: a file in it is in question
+	names, unknown := config.YardNames(loaded.Context.Paths.ConfigHome)
+	for _, name := range names {
+		id, err := config.ReadYardID(loaded.Context.Paths.ConfigHome, name)
+		if name == yard || err == nil && id == yard {
+			var other config.Loaded
+			other, err = cli.loadInventoryLoaded(name, loaded)
+			otherRoot, _ := os.Stat(credentialConsumerRoot(other))
+			if err == nil && other.Context.AccessKind == domain.AccessLocal && os.SameFile(root, otherRoot) {
+				return true, nil
+			}
+		}
+		if err != nil {
+			unknown = errors.Join(unknown, fmt.Errorf("yard %s: %w", name, err))
+		}
+	}
+	return false, unknown
 }
 
 func (cli *CLI) printSummaryCredentialRotationHint(ctx context.Context, loaded config.Loaded) {

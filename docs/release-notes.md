@@ -12,6 +12,8 @@
   yard, [delete it and add it there](keys.md#automatic-synchronization).
 - A deleted credential no longer removes the consumer file of the credential that replaced it, and no longer
   stops a yard rename.
+- `yard keys materialize` and key syncs no longer remove the file of an exclusive credential assigned to another
+  yard of the host.
 - Subyard now keeps the output of an init or provision that failed or was interrupted. `yard logs --runs`
   lists the runs and `yard logs --runs RUN` prints the output of one; a failed command prints the
   command to use. For a remote yard add `-Y NAME`. Runs started from Desktop are kept too.

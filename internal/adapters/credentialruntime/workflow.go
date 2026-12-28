@@ -755,8 +755,9 @@ func (runtime *Runtime) prepareTerminal(
 			if _, err := runtime.publish(ctx, scope, spec, nil); err != nil {
 				return err
 			}
-			if err := runtime.materializeCredential(ctx, scope, credentialID, true); err != nil {
-				return err
+			materializeErr := runtime.materializeCredential(ctx, scope, credentialID, true)
+			if materializeErr != nil && !errors.Is(materializeErr, errFileKept) {
+				return materializeErr
 			}
 			// A file left to another key may still hold the deleted value.
 			path, _, err := runtime.consumerPath(spec.Consumer, spec.Zone)
@@ -765,8 +766,9 @@ func (runtime *Runtime) prepareTerminal(
 			}
 			if _, statErr := os.Lstat(path); statErr == nil {
 				ownerScope, owner, err := runtime.pathOwner(ctx, path)
-				if err == nil && owner != "" {
-					err = runtime.materializeCredential(ctx, ownerScope, owner, true)
+				err = firstError(materializeErr, err)
+				if err == nil && owner != nil {
+					err = runtime.materializeCredential(ctx, ownerScope, owner.CredentialID, true)
 				}
 				if err != nil {
 					return fmt.Errorf("credential %q is %s, but %s may still hold its value; fix the cause, then run %s keys materialize --all: %w", credentialID, state, path, YardCommand(runtime.config.Program, runtime.config.Context), err)
@@ -2171,36 +2173,53 @@ func (runtime *Runtime) consumerConflict(ctx context.Context, consumerName, zone
 	return "", nil
 }
 
+// errFileKept marks a consumer file that stays although it may have to go.
+var errFileKept = errors.New("the consumer file is kept")
+
 // pathOwner is the live key whose file belongs at path on this host, if any. A
 // deleted key, or one assigned elsewhere, leaves that file alone. A conflict or
 // a stale authority only delays the owner's next write.
-func (runtime *Runtime) pathOwner(ctx context.Context, path string) (ledgerScope, string, error) {
+func (runtime *Runtime) pathOwner(ctx context.Context, path string) (ledgerScope, *domain.CredentialMetadata, error) {
 	all, err := runtime.allRecords(ctx)
 	if err != nil {
-		return "", "", err
+		return "", nil, err
 	}
+	var unknown error
 	for scope, revisions := range all {
 		for _, credentialID := range credentialIDs(revisions) {
 			for _, head := range credential.Heads(revisions, credentialID) {
 				target, mapped, err := runtime.consumerPath(head.Consumer, head.Zone)
-				if err == nil && mapped && target == path && runtime.writesFile(head) {
-					return scope, credentialID, nil
+				if err != nil || !mapped || target != path {
+					continue
+				}
+				if writes, err := runtime.writesFile(head); writes {
+					return scope, &head, nil
+				} else if err != nil {
+					unknown = fmt.Errorf("%w: cannot tell which yard uses %s: %w", errFileKept, path, err)
 				}
 			}
 		}
 	}
-	return "", "", nil
+	return "", nil, unknown
 }
 
-// writesFile reports whether this yard writes the consumer file of head. The
-// file of a removed profile's consumer is never written, so it has no owner.
-func (runtime *Runtime) writesFile(head domain.CredentialMetadata) bool {
+// writesFile reports whether this yard, or another yard of this host with the
+// same consumer root, writes the consumer file of head. The file of a removed
+// profile's consumer is never written, so it has no owner.
+func (runtime *Runtime) writesFile(head domain.CredentialMetadata) (bool, error) {
 	actor := runtime.actorID()
 	if head.State != "active" || runtime.retiredConsumer(head.Consumer) || !contains(head.RecipientActors, actor) {
-		return false
+		return false, nil
 	}
 	_, trusted, err := runtime.peerByActor(head.AuthorityHost) // unreadable: keep the file
-	return !head.Exclusive || runtime.ownAssignment(head.AssignedYard) && (head.AuthorityHost == actor || err != nil || trusted)
+	if !head.Exclusive || head.AuthorityHost != actor && err == nil && !trusted {
+		return !head.Exclusive, nil
+	}
+	assignee, yard, _ := strings.Cut(head.AssignedYard, "/")
+	if runtime.ownAssignment(head.AssignedYard) || assignee != actor || runtime.config.SharesConsumerRoot == nil {
+		return runtime.ownAssignment(head.AssignedYard), nil
+	}
+	return runtime.config.SharesConsumerRoot(yard)
 }
 
 func (runtime *Runtime) materializeAll(ctx context.Context, zone string, automatic bool) error {
@@ -2220,6 +2239,9 @@ func (runtime *Runtime) materializeAll(ctx context.Context, zone string, automat
 				continue
 			}
 			if err := runtime.materializeCredential(ctx, scope, credentialID, automatic); err != nil {
+				if automatic && errors.Is(err, errFileKept) { // a sync reports no other failure
+					fmt.Fprintf(runtime.config.Stderr, "  [warn] credential %q: %v\n", credentialID, err)
+				}
 				failures = append(failures, err)
 			}
 		}
@@ -2277,7 +2299,10 @@ func (runtime *Runtime) materializeCredential(ctx context.Context, scope ledgerS
 		switch decision.Reason {
 		case "authority-local", "authority-fresh":
 		case "not-assigned":
-			if _, owner, err := runtime.pathOwner(ctx, destination); err != nil || owner != "" {
+			if _, statErr := os.Lstat(destination); errors.Is(statErr, os.ErrNotExist) {
+				return nil
+			}
+			if _, owner, err := runtime.pathOwner(ctx, destination); err != nil || owner != nil {
 				return err
 			}
 			if err := os.Remove(destination); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -2319,9 +2344,12 @@ func (runtime *Runtime) materializeCredential(ctx context.Context, scope ledgerS
 func (runtime *Runtime) materializedPath(ctx context.Context, head domain.CredentialMetadata) (string, bool, error) {
 	path, mapped, err := runtime.consumerPath(head.Consumer, head.Zone)
 	if err == nil && mapped && head.State != "active" {
-		if _, statErr := os.Lstat(path); statErr == nil {
+		if info, statErr := os.Lstat(path); statErr == nil {
 			_, owner, err := runtime.pathOwner(ctx, path)
-			return path, owner == "", err
+			if owner != nil && owner.Exclusive && !runtime.ownAssignment(owner.AssignedYard) && info.ModTime().Before(head.Timestamp) {
+				err = fmt.Errorf("%w: %s belongs to another yard but may hold the value of the deleted %s; run keys materialize --all in the yard of %s", errFileKept, path, head.CredentialID, owner.CredentialID)
+			}
+			return path, owner == nil, err
 		}
 	}
 	if err != nil || !mapped || head.State != "active" || !runtime.retiredConsumer(head.Consumer) {

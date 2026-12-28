@@ -136,11 +136,15 @@ credential synchronization.
 Exclusive credentials have an authority host and a `host-id/yard-context` assignment epoch.
 The yard that runs `keys add --exclusive` holds the credential, and its host is the authority.
 
-Yards of one host share the default consumer root, and `keys materialize` or a sync in one yard removes
-the file of an exclusive credential assigned to another. So give each yard that uses exclusive credentials
-its own `SUBYARD_KEYS_CONSUMER_ROOT` in its yard file before you add the first one. If the yard already has
-such a file, delete the credential before you change the root: later commands look only in the new root and
-leave the old file, with its value, on disk.
+Yards of one host share the default consumer root. `keys materialize` or a sync in one yard leaves the file
+of an exclusive credential alone while the credential is assigned to another yard of this host with the same
+root. If the settings on this host do not tell which yard uses the file, it stays and the command names it.
+Ordinary `yard teardown` keeps the file, as it keeps the yard's settings; delete the credential to remove it.
+After `yard teardown --reset-config`, the next `keys materialize --all` or sync in another yard with that root
+removes the file.
+
+Before you change `SUBYARD_KEYS_CONSUMER_ROOT` of a yard, delete the credentials that have a file there: later
+commands look only in the new root and leave the old file, with its value, on disk.
 
 To give the credential to another yard, delete it and add it there:
 

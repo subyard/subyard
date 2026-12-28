@@ -69,13 +69,16 @@ type Config struct {
 	// ContextID is the yard's stable ID. Exclusive credentials are assigned
 	// to HostID/ContextID when the yard has one, so they stay assigned to it
 	// across a rename; consumers also accept HostID/Context.
-	ContextID         string
-	Dispatcher        string
-	Environment       []string
-	TargetEnvironment []string
-	Stdin             io.Reader
-	Stdout            io.Writer
-	Stderr            io.Writer
+	ContextID string
+	// SharesConsumerRoot reports whether the yard of this host with a name or
+	// stable ID uses ConsumerRoot too. It fails when this host's settings do not tell.
+	SharesConsumerRoot func(yard string) (bool, error)
+	Dispatcher         string
+	Environment        []string
+	TargetEnvironment  []string
+	Stdin              io.Reader
+	Stdout             io.Writer
+	Stderr             io.Writer
 	// Resolve finds a yard by name. ResolveTrust also finds a connected host by
 	// HostID and proves its identity.
 	Resolve, ResolveTrust Resolver

@@ -3,6 +3,7 @@ package credentialruntime
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -466,5 +467,99 @@ func TestExchangeAnswersOlderPeers(t *testing.T) {
 	}
 	if _, err := runtime.Prepare(t.Context(), "_exchange", []string{"stop-consumer", "fixture-env", "demo"}); err == nil || !strings.Contains(err.Error(), `"stop-consumer"`) {
 		t.Fatalf("removed action: %v", err)
+	}
+}
+
+// Yards of one host share the default consumer root. A yard leaves the file of
+// a key assigned to another one alone, and only then.
+func TestYardLeavesTheFileOfAnotherYardWithItsRoot(t *testing.T) {
+	unreadable := errors.New("yard other: settings are unreadable")
+	for name, item := range map[string]struct {
+		change      func(*Runtime, *domain.CredentialMetadata)
+		shares      bool
+		sharesError error
+		kept        bool
+	}{
+		"same root":    {shares: true, kept: true},
+		"another root": {},
+		"unknown":      {sharesError: unreadable, kept: true},
+		"another host": {shares: true, change: func(_ *Runtime, head *domain.CredentialMetadata) { head.AssignedYard = "host-other/other" }},
+		"removed profile": {shares: true, change: func(runtime *Runtime, _ *domain.CredentialMetadata) {
+			runtime.retiredConsumers, runtime.consumers = runtime.consumers, nil
+			runtime.retiredOwners = map[string]string{"fixture-env": "removed-profile"}
+		}},
+		"revoked": {shares: true, change: func(_ *Runtime, head *domain.CredentialMetadata) { head.State = "revoked" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runtime := credentialFixture(t)
+			actor := installCredentialIdentity(t, runtime).ActorID
+			runtime.config.SharesConsumerRoot = func(yard string) (bool, error) {
+				if yard != "other" {
+					t.Errorf("asked for yard %q", yard)
+				}
+				return item.shares, item.sharesError
+			}
+			head := credentialMetadata(actor+"-000000000001-aaaaaaaa", actor, 1)
+			head.Zone, head.RecipientActors = "demo", []string{actor}
+			head.Exclusive, head.AuthorityHost, head.AssignedYard, head.AssignmentEpoch = true, actor, actor+"/other", 1
+			if item.change != nil {
+				item.change(runtime, &head)
+			}
+			writeCredentialRecord(t, runtime, sharedLedger, head)
+			file, err := runtime.ConsumerPath("fixture-env", "demo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeCredentialFile(t, file, "TOKEN=file\n", 0o600)
+			var output bytes.Buffer
+			runtime.config.Stderr = &output
+			if err := runtime.materializeAll(t.Context(), "", true); !errors.Is(err, item.sharesError) {
+				t.Fatal(err)
+			}
+			if warned := strings.Contains(output.String(), file) && strings.Contains(output.String(), unreadable.Error()); warned != (item.sharesError != nil) {
+				t.Fatalf("a sync says %q", output.String())
+			}
+			if _, err := os.Lstat(file); (err == nil) != item.kept {
+				t.Fatalf("file kept = %t, want %t", err == nil, item.kept)
+			}
+		})
+	}
+}
+
+// A deleted key whose file another yard's key took over stays silent once that
+// yard wrote its value; before, the file may hold the deleted one.
+func TestDeletedValueInTheFileOfAnotherYardIsReported(t *testing.T) {
+	runtime := credentialFixture(t)
+	actor := installCredentialIdentity(t, runtime).ActorID
+	runtime.config.SharesConsumerRoot = func(string) (bool, error) { return true, nil }
+	deleted := credentialMetadata(actor+"-000000000001-aaaaaaaa", actor, 1)
+	deleted.Zone, deleted.State, deleted.RecipientActors = "demo", "tombstone", []string{actor}
+	live := deleted
+	live.CredentialID, live.State = "cred-00000000000000000000000000000001", "active"
+	live.RevisionID, live.ActorCounter = actor+"-000000000002-bbbbbbbb", 2
+	live.Exclusive, live.AuthorityHost, live.AssignedYard, live.AssignmentEpoch = true, actor, actor+"/other", 1
+	writeCredentialRecord(t, runtime, sharedLedger, deleted)
+	writeCredentialRecord(t, runtime, sharedLedger, live)
+	file, err := runtime.ConsumerPath("fixture-env", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCredentialFile(t, file, "TOKEN=file\n", 0o600)
+	for written, reported := range map[time.Time]bool{
+		deleted.Timestamp.Add(-time.Hour): true,
+		deleted.Timestamp.Add(time.Hour):  false,
+	} {
+		if err := os.Chtimes(file, written, written); err != nil {
+			t.Fatal(err)
+		}
+		var output bytes.Buffer
+		runtime.config.Stderr = &output
+		err := runtime.materializeAll(t.Context(), "", true)
+		if (err != nil) != reported || strings.Contains(output.String(), "may hold the value of the deleted "+deleted.CredentialID) != reported {
+			t.Fatalf("reported = %t, want %t: %v %q", !reported, reported, err, output.String())
+		}
+		if _, err := os.Lstat(file); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

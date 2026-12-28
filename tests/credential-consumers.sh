@@ -143,6 +143,47 @@ take_over one two
 take_over two one
 take_over one one_alt
 
+# Yards without a consumer root of their own share the default one. No command of another yard, nor the
+# timer, which runs in the default yard, removes the file of the yard that holds the exclusive credential.
+for context in left right; do printf 'SSH_PORT=%s\n' "$((3240 + ${#context}))" >"$SUBYARD_CONFIG_HOME/yards/$context.env"; done
+yard_left() { "$ROOT/bin/yard" -Y left "$@"; }
+yard_right() { "$ROOT/bin/yard" -Y right "$@"; }
+printf 'SSH_PORT=3246\nSUBYARD_KEYS_ROOT=%s\nSUBYARD_KEYS_CONSUMER_ROOT=%s\n' "$SUBYARD_KEYS_ROOT/peer" "$TMP/consumer-peer" \
+  >"$SUBYARD_CONFIG_HOME/yards/peer.env"
+for context in default peer; do bootstrap_keys "$context" >/dev/null; done
+yard_left keys trust @peer --yes >/dev/null
+"$ROOT/bin/yard" -Y peer keys trust @left --yes >/dev/null
+shared_file="$SUBYARD_CONFIG_HOME/generated/fixture/shared-root.env"
+hold() { # YARD VALUE: YARD gets the exclusive credential and its file
+  printf '%s' "$2" | "yard_$1" keys add shared-root --kind telegram --zone shared-root \
+    --consumer synthetic-consumer --exclusive --yes >/dev/null
+  held_id="$("yard_$1" keys list | awk -F '\t' '$8=="shared-root" && $4=="active" {print $1}')"
+  "yard_$1" keys materialize --all --yes >/dev/null
+}
+others_keep() { # OTHER VALUE
+  "yard_$1" keys materialize --all --yes >/dev/null
+  [ "$(cat "$shared_file" 2>/dev/null)" = "$2" ] || fail "materialize in yard $1 changed the file of another yard"
+  "yard_$1" keys sync @peer --now --yes >/dev/null
+  [ "$(cat "$shared_file" 2>/dev/null)" = "$2" ] || fail "a sync in yard $1 changed the file of another yard"
+  state="$SUBYARD_CONFIG_HOME/keys/state/peer.json"
+  due="$(jq '.lastAttempt=0 | .lastSuccess=0 | .nextRetry=0' "$state")"
+  printf '%s\n' "$due" >"$state"
+  "$ROOT/bin/yard" _keys-auto-sync --if-due --yes >/dev/null
+  [ "$(jq -r .lastSuccess "$state")" -gt 0 ] || fail 'the timer did not sync'
+  [ "$(cat "$shared_file" 2>/dev/null)" = "$2" ] || fail 'the timer changed the file of another yard'
+}
+hold left exclusive-left-token
+others_keep right exclusive-left-token
+if yard_right keys check-exclusive shared-root >/dev/null 2>&1; then fail 'the shared root passes the start guard of another yard'; fi
+yard_right keys delete "$held_id" --yes >/dev/null
+[ ! -e "$shared_file" ] || fail 'the deleted exclusive credential kept its file in the shared root'
+hold right exclusive-right-token
+others_keep left exclusive-right-token
+# The holder is no longer registered here: its file goes.
+mv "$SUBYARD_CONFIG_HOME/yards/right.env" "$TMP/right.env"
+yard_left keys materialize --all --yes >/dev/null
+[ ! -e "$shared_file" ] || fail 'the file of a removed yard stayed'
+
 yard_one keys delete "$shared_id" --yes >/dev/null
 [ ! -e "$TMP/consumer-one/fixture/canonical.env" ] || fail 'tombstone kept the local consumer copy'
 yard_one keys sync @two --now --yes >/dev/null
@@ -150,5 +191,5 @@ yard_one keys sync @two --now --yes >/dev/null
 [ "$(yard_two keys list | awk -F '\t' -v id="$shared_id" '$1==id {print $4}')" = tombstone ] \
   || fail 'tombstone did not synchronize'
 
-assert_credential_outputs_private "$secret" "$blocked_prod" exclusive-bot-token
+assert_credential_outputs_private "$secret" "$blocked_prod" exclusive-bot-token exclusive-left-token exclusive-right-token
 printf 'ok: credential consumers converge and another yard takes an exclusive one over\n'
