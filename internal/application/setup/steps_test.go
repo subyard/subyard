@@ -254,6 +254,10 @@ func TestInitPlanDisclosesRouteMountRemoval(t *testing.T) {
 	if step := execution.OperationSteps()[index]; step.Consequence != "yard instance. yard box: detaches the core /dev/kvm device kvm (only NESTED_E2E_VMS uses it); a profile's YARD_DEVICES=kvm keeps its own yx-dev-kvm; processes that opened it keep it until they exit" {
 		t.Fatalf("core KVM detach step = %#v", step)
 	}
+	execution.kvmDetach, execution.temporaryStart = false, true
+	if step := execution.OperationSteps()[index]; step.Consequence != "yard instance. yard box: starts the stopped yard for this init, then stops it again" {
+		t.Fatalf("temporary start step = %#v", step)
+	}
 }
 
 func TestInitProfileFactKeepsSettingLabelsWhenValuesAreLong(t *testing.T) {

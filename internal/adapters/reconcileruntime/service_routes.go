@@ -91,3 +91,11 @@ func (runtime Runtime) CoreKVMDetached(ctx context.Context) bool {
 	_, attached := state.Instance.LocalDevices["kvm"]
 	return attached
 }
+
+// IntentionallyStopped reports a stopped yard that a pending instance stage
+// starts and finalize stops again. An unreadable instance reports none.
+func (runtime Runtime) IntentionallyStopped(ctx context.Context) bool {
+	state, err := runtime.reconcileState(readOnlyProbeContext(ctx))
+	return err == nil && state.InstanceFound && strings.EqualFold(state.Instance.Status, "stopped") &&
+		instanceIntentionallyStopped(state.Instance)
+}

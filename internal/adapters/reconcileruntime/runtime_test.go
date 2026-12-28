@@ -1198,6 +1198,9 @@ func TestStoppedYardStartsForPendingGuestWork(t *testing.T) {
 	instance.Config[previewroute.EndpointKey] = endpoint
 	assertStageConverged(t, runtime, true, "stopped yard without pending guest work")
 
+	if !runtime.IntentionallyStopped(context.Background()) {
+		t.Fatal("the plan would not name the temporary start")
+	}
 	instance.Config[previewroute.EndpointKey] = "pending"
 	assertStageConverged(t, runtime, false, "stopped yard with pending provisioning")
 	instance.Config[previewroute.EndpointKey] = endpoint

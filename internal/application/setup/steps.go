@@ -184,6 +184,9 @@ func (execution *Execution) OperationSteps() []domain.OperationStep {
 		if native.Stage.ID == ports.ReconcileStageInstance && execution.kvmDetach {
 			consequence += fmt.Sprintf(". yard %s: detaches the core /dev/kvm device kvm (only NESTED_E2E_VMS uses it); a profile's YARD_DEVICES=kvm keeps its own yx-dev-kvm; processes that opened it keep it until they exit", yard.YardName)
 		}
+		if native.Stage.ID == ports.ReconcileStageInstance && execution.temporaryStart {
+			consequence += fmt.Sprintf(". yard %s: starts the stopped yard for this init, then stops it again", yard.YardName)
+		}
 		appendStep("init.stage."+string(native.Stage.ID), scope, desired,
 			"native VerifyStage "+string(native.Stage.ID)+" returns converged", consequence, native.Converged, native.Conditional)
 		if native.Converged && native.Diagnostic != "" {
@@ -343,7 +346,7 @@ func (execution *Execution) AssessExtrasDetach(ctx context.Context, runtime Plat
 // restart for route mounts.
 func (execution *Execution) assessRouteRemoval(ctx context.Context, runtime Platform) error {
 	execution.routeRemoval = nil
-	execution.kvmDetach = false
+	execution.kvmDetach, execution.temporaryStart = false, false
 	if execution.Mode == Reset || !slices.ContainsFunc(execution.Plan.Steps, func(step application.ReconcileStep) bool {
 		return step.Stage.ID == ports.ReconcileStageInstance && !step.Converged
 	}) {
@@ -355,6 +358,7 @@ func (execution *Execution) assessRouteRemoval(ctx context.Context, runtime Plat
 	}
 	execution.routeRemoval = removal
 	execution.kvmDetach = runtime.CoreKVMDetached(ctx)
+	execution.temporaryStart = runtime.IntentionallyStopped(ctx)
 	return nil
 }
 
