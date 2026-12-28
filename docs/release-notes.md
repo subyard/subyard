@@ -12,6 +12,12 @@
 - The saved network address of the missing yard stays reserved. `yard start` and `yard network status` name
   the yard; run `yard -Y NAME teardown` to remove its saved network settings.
 
+### Init of a stopped yard
+
+- `yard init` of a stopped yard now also applies changes that need the running yard, such as a new preview
+  port or host address: it starts the yard, applies them and stops it again. Before, it failed with
+  "agent did not become ready".
+
 ## 0.43.0
 
 ### The `openclaw` profile is removed
