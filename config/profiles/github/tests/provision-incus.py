@@ -16,6 +16,7 @@ for index, argument in enumerate(arguments[:arguments.index('--')]):
         key, value = arguments[index+1].split('=', 1)
         environment[key] = value
 assert environment.get('GITHUB_GIT_MODE') == os.environ['EXPECTED_MODE'], environment
+assert environment.get('GITHUB_ACCESS_MODE') == os.environ['EXPECTED_ACCESS'], environment
 assert 'UNDECLARED_SECRET' not in environment, environment
 assert arguments[-1] == os.environ['EXPECTED_ACTION'], arguments
 # The producer keeps stdin open as a lifetime signal; tar EOF ends this read.

@@ -32,6 +32,10 @@ func TestProvisionTransportsSelectedGitMode(t *testing.T) {
 			if scope == "shipped" && mode != "off" {
 				continue
 			}
+			access := "token"
+			if scope == "yard" {
+				access = "proxy"
+			}
 			t.Run(scope+"/"+mode, func(t *testing.T) {
 				home := testkit.TempDir(t)
 				configHome := filepath.Join(home, "settings")
@@ -41,7 +45,7 @@ func TestProvisionTransportsSelectedGitMode(t *testing.T) {
 				}
 				settings := "ENVIRONMENT_PROFILES=github\nCODING_TOOL_INTEGRATIONS=\n"
 				if scope == "yard" {
-					settings += "GITHUB_GIT_MODE=" + mode + "\n"
+					settings += "GITHUB_GIT_MODE=" + mode + "\nGITHUB_ACCESS_MODE=" + access + "\n"
 				}
 				if scope == "command" {
 					persisted := "broker-last"
@@ -103,7 +107,7 @@ func TestProvisionTransportsSelectedGitMode(t *testing.T) {
 					}
 					cmd.Env = append(cmd.Env, "PATH="+bin+":"+os.Getenv("PATH"), "TMPDIR=/tmp",
 						"SUBYARD_ENGINE_CONTEXT=1", "SUBYARD_ENGINE_CONTEXT_SCHEMA=1",
-						"SUBYARD_METADATA_FD=3", "EXPECTED_MODE="+mode, "EXPECTED_ACTION="+action)
+						"SUBYARD_METADATA_FD=3", "EXPECTED_MODE="+mode, "EXPECTED_ACCESS="+access, "EXPECTED_ACTION="+action)
 					fd, err := os.Open(metadataPath)
 					if err != nil {
 						t.Fatal(err)

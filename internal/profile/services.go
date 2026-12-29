@@ -40,7 +40,7 @@ func (failure *ServiceCheckError) Unwrap() error { return failure.cause }
 // ValidServiceReadinessReason admits only public, secret-free readiness facts.
 func ValidServiceReadinessReason(reason string) bool {
 	switch reason {
-	case "boot-link-missing", "boot-link-target-mismatch", "unit-fragment-mismatch", "boot-dependency-unloaded", "unit-inactive", "transport-unavailable":
+	case "boot-link-missing", "boot-link-target-mismatch", "unit-fragment-mismatch", "boot-dependency-unloaded", "unit-inactive", "transport-unavailable", "loaded-configuration-mismatch":
 		return true
 	}
 	return false

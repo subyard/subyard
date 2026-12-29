@@ -724,6 +724,7 @@ info 'scoped enable/disable preserves the second yard and unrelated init drift'
 verify_scoped_broker_lifecycle "$connection_before_lifecycle" "$opaque" "$opaque_before"
 neighbor_pid="$(systemctl_user show "$HERMES_UNIT" -p MainPID --value)"
 verify_boot_registration_recovery active
+verify_access_mode
 [ "$(systemctl_user show "$HERMES_UNIT" -p MainPID --value)" = "$neighbor_pid" ] \
   || die 'registration repair restarted the neighboring yard broker'
 ok 'scoped lifecycle preserved credentials, neighboring profiles/yard and explicit power control'

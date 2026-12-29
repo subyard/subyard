@@ -86,7 +86,7 @@ func TestProfileServiceObservationSeparatesDriftFromProbeFailure(t *testing.T) {
 		if observation.Converged || observation.Owner != "sample" || observation.NativeExit != code || (observedErr == nil) != (code == 1) {
 			t.Fatalf("native disposition lost: %#v %v", observation, observedErr)
 		}
-		for _, reason := range []string{"boot-link-missing", "boot-link-target-mismatch", "unit-fragment-mismatch", "boot-dependency-unloaded", "unit-inactive", "transport-unavailable"} {
+		for _, reason := range []string{"boot-link-missing", "boot-link-target-mismatch", "unit-fragment-mismatch", "boot-dependency-unloaded", "unit-inactive", "transport-unavailable", "loaded-configuration-mismatch"} {
 			withReason := strings.TrimSuffix(output, "\n") + " reason=" + reason + "\n"
 			observation, observedErr := profileServiceObservation(withReason, false, err)
 			if observation.Reason != reason || observation.NativeExit != code || (observedErr == nil) != (code == 1) {

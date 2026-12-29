@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # subyard-provision-check-v1
-# Install the ordinary GitHub CLI and the managed, short-lived-token client wiring.
+# Install the ordinary GitHub CLI and the managed GitHub broker client.
 set -euo pipefail
 
 mode=apply
@@ -26,9 +26,23 @@ remote=/usr/local/bin/git-remote-subyard-github
 remote_source="$(dirname "$0")/bin/git-remote-subyard-github"
 wiring_source="$(dirname "$0")/git_wiring.py"
 git_mode="${GITHUB_GIT_MODE:-off}"
+access_mode="${GITHUB_ACCESS_MODE:-token}"
+case "$access_mode" in token|proxy) ;; *) printf 'github provision: invalid access mode\n' >&2; exit 2 ;; esac
 case "$git_mode" in off|broker-first|broker-last) ;; *) printf 'github provision: invalid Git mode\n' >&2; exit 2 ;; esac
 wiring() { python3 "$wiring_source" "$DEV_HOME" "$git_mode" "$1"; }
-remote_body() { cat "$remote_source"; }
+# In proxy mode the installed commands say so to the client: it then never asks
+# for a token, whatever broker answers. An older client refuses the option.
+command_body() {
+  if [ "$access_mode" = proxy ]; then sed 's/ _github-[a-z-]*/& --proxy/' "$1"; else cat "$1"; fi
+}
+install_command() {
+  local rendered
+  rendered="$(mktemp)"
+  command_body "$1" > "$rendered"
+  install -m 0755 "$rendered" "$2"
+  rm -f -- "$rendered"
+}
+remote_body() { command_body "$remote_source"; }
 skill_delivery() {
   local helper
   helper="$(dirname "$0")/agent-skills.py"
@@ -51,7 +65,7 @@ skill_links=(
   "$DEV_HOME/.hermes/skills/subyard-github"
 )
 
-wrapper_body() { cat "$wrapper_source"; }
+wrapper_body() { command_body "$wrapper_source"; }
 skill_body() { cat "$skill_source"; }
 owned_file() {
   local path=$1
@@ -192,8 +206,8 @@ if ! command -v gh >/dev/null 2>&1; then
 fi
 install -d -m 0755 /usr/local/bin /usr/local/libexec/subyard /usr/local/share/subyard/skills
 
-install -m 0755 "$wrapper_source" "$wrapper"
-install -m 0755 "$remote_source" "$remote"
+install_command "$wrapper_source" "$wrapper"
+install_command "$remote_source" "$remote"
 wiring apply
 
 socket_path_safe || { printf 'github provision: refusing symlinked socket path\n' >&2; exit 1; }

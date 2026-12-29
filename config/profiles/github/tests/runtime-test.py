@@ -42,8 +42,12 @@ class IdentityRecoveryTest(unittest.TestCase):
                 path = state_dir/'sample.json'; engine = state_dir/'sample-engine'
                 unit = root/'home/.config/systemd/user/subyard-github-sample.service'
                 unit.parent.mkdir(parents=True)
-                before = json.dumps(dict(app_config='retained-app', key_file='retained-key', ssh_port=2222,
-                                         developer='old', identity_file='retained-id', known_hosts_file='retained-hosts')).encode()
+                transport = dict(app_config='retained-app', key_file='retained-key', ssh_port=2222,
+                                 developer='old', identity_file='retained-id', known_hosts_file='retained-hosts')
+                if planned == 'active':  # a broker installed before the proxy mode has no access mode
+                    transport['access_mode'] = 'proxy'
+                before = json.dumps(transport).encode()
+                self.assertEqual(json.loads(identity.projected(before, 'new')), dict(transport, developer='new'))
                 for artifact, content, mode in ((path,before,0o600),(engine,b'owned-engine',0o700),(unit,b'owned-unit',0o644)):
                     artifact.write_bytes(content); artifact.chmod(mode)
                 expected = dict(ActiveState=planned, UnitFileState='enabled', FragmentPath=str(unit))
@@ -386,6 +390,8 @@ runuser() { shift 3; "$@"; }
         self.check_reason = 'transport-unavailable'
         self.loaded = {'protocol': 1, 'broker_sha256': broker, 'client_sha256': client}
         self.assertEqual(runtime.observe()[0], approved)
+        self.check_reason = 'loaded-configuration-mismatch'
+        self.assertEqual(runtime.observe()[0], approved)
 
     def test_unreadable_wiring_keeps_payload_bound_across_broker_retry(self):
         config = self.root/'git-config'
@@ -583,8 +589,9 @@ runuser() { shift 3; "$@"; }
 
     def test_git_mode_binds_runtime_assessment(self):
         old, _ = runtime.observe()
-        for mode in ('broker-first', 'broker-last', 'off'):
-            os.environ['GITHUB_GIT_MODE'] = mode
+        for name, mode in (('GITHUB_GIT_MODE', 'broker-first'), ('GITHUB_GIT_MODE', 'broker-last'), ('GITHUB_GIT_MODE', 'off'),
+                           ('GITHUB_ACCESS_MODE', 'proxy'), ('GITHUB_ACCESS_MODE', 'token')):
+            os.environ[name] = mode
             changed, _ = runtime.observe()
             self.assertNotEqual(old['desired'], changed['desired'])
             old = changed
