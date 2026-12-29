@@ -9,7 +9,7 @@ import (
 func TestGitRemoteOptions(t *testing.T) {
 	t.Setenv(runContext, "")
 	var output, diagnostics bytes.Buffer
-	input := strings.NewReader("option object-format\noption from-promisor 1\noption refetch true\noption push-option \"\"\n" +
+	input := strings.NewReader("option object-format\noption from-promisor 1\noption refetch yes\noption refetch true\n" +
 		"option future-bool\noption future-option \"not-valid\noption depth bad\n\n")
 	if code := RunGitRemote(t.Context(), []string{"origin", "git@github.com:owner/repo.git"}, input, &output, &diagnostics); code != 0 {
 		t.Fatalf("exit %d: %s", code, &diagnostics)

@@ -114,8 +114,7 @@ func parseGitOption(line string) (gitOption, string) {
 		if _, err := strconv.Atoi(option.value); err != nil {
 			return option, "error invalid verbosity"
 		}
-	case "progress", "cloning", "check-connectivity", "atomic", "dry-run", "followtags",
-		"deepen-relative", "update-shallow", "thin", "force-if-includes":
+	case "progress", "cloning", "check-connectivity", "atomic", "dry-run", "followtags", "deepen-relative":
 		if option.value != "true" && option.value != "false" {
 			return option, "error invalid boolean"
 		}
@@ -124,22 +123,16 @@ func parseGitOption(line string) (gitOption, string) {
 			return option, "error expected true"
 		}
 	case "from-promisor", "refetch":
-		// Git's clone sends "1" for from-promisor.
-		if option.value != "true" && option.value != "1" {
-			return option, "error expected true"
-		}
+		// Git treats these as presence flags, regardless of the value.
 		option.value = "true"
-	case "pushcert":
-		if option.value != "true" && option.value != "false" && option.value != "if-asked" {
-			return option, "error invalid push signing mode"
-		}
+		return option, "ok"
 	case "depth":
 		value, err := strconv.Atoi(option.value)
 		if err != nil || value < 0 {
 			return option, "error invalid depth"
 		}
 	case "deepen-since", "deepen-not", "filter", "cas", "push-option":
-		if !hasValue || (option.value == "" && name != "push-option") {
+		if !hasValue || option.value == "" {
 			return option, "error empty option"
 		}
 	default:
@@ -417,6 +410,7 @@ func nativeList(ctx context.Context, target string, push bool, stderr io.Writer)
 	}
 	defer trace.Close()
 	cmd.ExtraFiles = []*os.File{traceWriter}
+	// Override packet tracing only in this discovery subprocess.
 	cmd.Env = append(os.Environ(), "GIT_TRACE_PACKET=3")
 	format := make(chan string, 1)
 	go func() {
@@ -457,22 +451,26 @@ func nativeBatch(ctx context.Context, target, verb string, batch []string, optio
 	for _, option := range options {
 		values[option.name] = option.value
 	}
-	verbosity, _ := strconv.Atoi(values["verbosity"])
 	if verb == "fetch" {
 		args = []string{"fetch-pack", "--stdin", "--lock-pack"}
-		if verbosity >= 3 {
-			args = append(args, "-v")
-		}
 		if values["progress"] == "false" {
 			args = append(args, "--no-progress")
 		}
-		for _, option := range []struct{ name, flag string }{
-			{"cloning", "cloning"}, {"check-connectivity", "check-self-contained-and-connected"},
-			{"followtags", "include-tag"}, {"deepen-relative", "deepen-relative"},
-			{"from-promisor", "from-promisor"}, {"refetch", "refetch"}, {"update-shallow", "update-shallow"}, {"thin", "thin"},
-		} {
-			if values[option.name] == "true" {
-				args = append(args, "--"+option.flag)
+		if values["cloning"] == "true" {
+			args = append(args, "--cloning")
+		}
+		if values["check-connectivity"] == "true" {
+			args = append(args, "--check-self-contained-and-connected")
+		}
+		if values["followtags"] == "true" {
+			args = append(args, "--include-tag")
+		}
+		if values["deepen-relative"] == "true" {
+			args = append(args, "--deepen-relative")
+		}
+		for _, flag := range []string{"from-promisor", "refetch"} {
+			if values[flag] == "true" {
+				args = append(args, "--"+flag)
 			}
 		}
 		for _, key := range []string{"depth", "deepen-since", "filter"} {
@@ -489,31 +487,24 @@ func nativeBatch(ctx context.Context, target, verb string, batch []string, optio
 				args = append(args, "--shallow-exclude="+option.value)
 			}
 		}
-		// A ref or raw OID lets fetch-pack negotiate the server's object format.
+		// fetch-pack accepts OID/ref pairs on stdin and keeps the native pack engine.
 		for index, line := range batch {
 			fields := strings.SplitN(line, " ", 3)
 			if len(fields) != 3 {
 				return "", errors.New("invalid Git fetch batch")
 			}
-			batch[index] = fields[2]
+			batch[index] = fields[1] + " " + fields[2]
 		}
 	} else {
 		args = []string{"send-pack", "--stdin", "--helper-status"}
-		if verbosity >= 2 {
-			args = append(args, "--verbose")
+		if values["atomic"] == "true" {
+			args = append(args, "--atomic")
 		}
-		for _, flag := range []string{"thin", "atomic", "dry-run", "force-if-includes"} {
-			if values[flag] == "true" {
-				args = append(args, "--"+flag)
-			}
-		}
-		if value := values["pushcert"]; value != "" {
-			args = append(args, "--signed="+value)
+		if values["dry-run"] == "true" {
+			args = append(args, "--dry-run")
 		}
 		if values["progress"] == "false" {
 			args = append(args, "--quiet")
-		} else if values["progress"] == "true" {
-			args = append(args, "--progress")
 		}
 		for _, option := range options {
 			switch option.name {

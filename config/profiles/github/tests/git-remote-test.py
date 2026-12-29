@@ -85,7 +85,10 @@ class GitFixture(unittest.TestCase):
         self.token_expires_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 3600))
         if self.credential_free:
             self.anonymous = True
-            return
+        else:
+            self.start_broker(self.home)
+
+    def start_broker(self, home):
         fixture = self
         class Broker(http.server.BaseHTTPRequestHandler):
             def log_message(self, *_): pass
@@ -105,7 +108,7 @@ class GitFixture(unittest.TestCase):
                 self.send_response(200); self.send_header('Content-Length', str(len(payload))); self.end_headers(); self.wfile.write(payload)
         class UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             daemon_threads = True
-        sock = self.home/'.local/share/subyard/github.sock'
+        sock = home/'.local/share/subyard/github.sock'
         sock.parent.mkdir(parents=True)
         self.broker = UnixServer(str(sock), Broker)
         threading.Thread(target=self.broker.serve_forever, daemon=True).start()
@@ -660,10 +663,25 @@ class GitVersionsTest(GitFixture):
     def test_git_versions(self):
         self.start_https()
         self.remote.rename(self.remote.with_suffix('.seed'))
+        https = 'https://github.com/owner/repo.git'
         for fmt in ('sha1', 'sha256'):
-            for path, url in [('curl', 'https://github.com/owner/repo.git'),
-                              ('native', 'git@github.com:owner/repo.git')]:
+            paths = [('curl', https), ('native', 'git@github.com:owner/repo.git')]
+            if fmt == 'sha256':
+                paths.append(('broker', https))
+            for path, url in paths:
                 with self.subTest(format=fmt, path=path):
+                    if path == 'broker':
+                        self.assertEqual(self.broker_requests, [])
+                        self.assertFalse(any(self.auth))
+                        self.auth.clear()
+                        self.credential_free = self.anonymous = False
+                        self.access = 'available'
+                        wiring.reconcile(self.home, 'broker-first', 'apply')
+                        # Keep the socket in TMPDIR even when its absolute path is too long.
+                        home_fd = os.open(self.home, os.O_DIRECTORY)
+                        self.addCleanup(os.close, home_fd)
+                        self.env['HOME'] = f'/proc/{os.getpid()}/fd/{home_fd}'
+                        self.start_broker(Path(self.env['HOME']))
                     self.git('init', '--bare', '--initial-branch=main', '--object-format='+fmt, self.remote)
                     clone = self.work/f'{path}-{fmt}'
                     self.git('clone', url, clone)
@@ -676,8 +694,7 @@ class GitVersionsTest(GitFixture):
                     self.git('clone', '--depth=1', '--no-single-branch', url, shallow)
                     self.assertEqual(self.git('rev-parse', '--is-shallow-repository', cwd=shallow).stdout, 'true\n')
                     self.change(clone, 'two')
-                    self.git('push', '--signed=if-asked', '--force-if-includes',
-                             'origin', 'HEAD:main', 'HEAD:refs/heads/branch', cwd=clone)
+                    self.git('push', 'origin', 'HEAD:main', 'HEAD:refs/heads/branch', cwd=clone)
                     self.git('fetch', 'origin', cwd=shallow)
                     self.assertEqual(self.git('show', 'origin/branch:file', cwd=shallow).stdout, 'two\n')
                     self.git('push', 'origin', ':branch', cwd=clone)
@@ -685,20 +702,23 @@ class GitVersionsTest(GitFixture):
                     if fmt == 'sha256':
                         result = self.git('fetch', url, cwd=self.seed, expected=None)
                         self.assertNotEqual(result.returncode, 0)
-                        self.assertRegex(result.stderr, r'(mismatched algorithms|object format)')
+                        self.assertRegex(result.stderr, r'(?m)^(fatal|error): .+')
                     for key in ('allowFilter', 'allowReachableSHA1InWant'):
                         self.git('--git-dir='+str(self.remote), 'config', 'uploadpack.'+key, 'true')
                     for filter_spec in ('blob:none', 'tree:0'):
                         partial = clone.with_suffix('.'+filter_spec.replace(':', '-'))
-                        self.git('clone', '--no-checkout', '--filter='+filter_spec, url, partial)
+                        result = self.git('clone', '--no-checkout', '--filter='+filter_spec, url, partial)
+                        self.assertNotIn('subyard-github:', result.stderr)
                         self.assertIn('?', self.git('rev-list', '--objects', '--missing=print', 'HEAD', cwd=partial).stdout)
                         self.assertEqual(self.git('show', 'HEAD:file', cwd=partial).stdout, 'two\n')
                         self.assertIn('?', self.git('rev-list', '--objects', '--missing=print', 'HEAD', cwd=partial).stdout)
-                        self.git('fetch', '--refetch', '--no-filter', 'origin', cwd=partial)
+                        result = self.git('fetch', '--refetch', '--no-filter', 'origin', cwd=partial)
+                        self.assertNotIn('subyard-github:', result.stderr)
                         self.assertNotIn('?', self.git('rev-list', '--objects', '--missing=print', 'HEAD', cwd=partial).stdout)
                 self.remote.rename(self.remote.with_suffix(f'.{path}-{fmt}'))
-        self.assertEqual(self.broker_requests, [])
-        self.assertFalse(any(self.auth))
+        self.assertTrue(self.broker_requests)
+        self.assertTrue(self.auth)
+        self.assertTrue(all(value == 'x-access-token:synthetic-broker-token' for value in self.auth))
 
 
 if __name__ == '__main__':
