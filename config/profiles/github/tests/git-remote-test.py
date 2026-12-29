@@ -24,10 +24,12 @@ wiring = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wiring)
 
 
-class NativeGitTest(unittest.TestCase):
+class GitFixture(unittest.TestCase):
+    credential_free = True
+
     @classmethod
     def setUpClass(cls):
-        cls.temp = tempfile.TemporaryDirectory(prefix='subyard-github-native-', dir='/tmp')
+        cls.temp = tempfile.TemporaryDirectory(prefix='subyard-github-native-', dir=None if cls.credential_free else '/tmp')
         cls.base = Path(cls.temp.name)
         cls.engine = cls.base/'client'
         subprocess.run(['go', 'build', '-o', str(cls.engine), './config/profiles/github/cmd/broker'], cwd=ROOT, check=True)
@@ -45,18 +47,19 @@ class NativeGitTest(unittest.TestCase):
         self.env = {key: value for key, value in os.environ.items() if not key.startswith(('GIT_', 'GH_', 'GITHUB_', 'SUBYARD_GITHUB_'))}
         self.env.update(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home/'.config'), GIT_CONFIG_NOSYSTEM='1',
                         PATH=str(self.bin)+':'+os.environ['PATH'], GIT_TERMINAL_PROMPT='0',
+                        NO_PROXY='', no_proxy='',
                         GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
                         GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
         self.helper = self.bin/'git-remote-subyard-github'
         self.helper.write_text('#!/bin/sh\nexec '+shlex.quote(str(self.engine))+' _github-git-remote "$@"\n')
         self.helper.chmod(0o755)
-        wiring.reconcile(self.home, 'broker-first', 'apply')
+        wiring.reconcile(self.home, 'broker-last' if self.credential_free else 'broker-first', 'apply')
         self.remotes = self.work/'repos'
         self.remote = self.remotes/'owner/repo.git'
         self.remote.parent.mkdir(parents=True)
-        self.git('init', '--bare', '--initial-branch=main', self.remote)
+        self.git('init', '--bare', '--initial-branch=main', '--object-format=sha1', self.remote)
         self.seed = self.work/'seed'
-        self.git('init', '--initial-branch=main', self.seed)
+        self.git('init', '--initial-branch=main', '--object-format=sha1', self.seed)
         (self.seed/'file').write_text('one\n')
         self.git('add', 'file', cwd=self.seed)
         self.git('commit', '-qm', 'Initial fixture', cwd=self.seed)
@@ -80,6 +83,12 @@ class NativeGitTest(unittest.TestCase):
         self.push_posts = 0
         self.legacy_available = True
         self.token_expires_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 3600))
+        if self.credential_free:
+            self.anonymous = True
+        else:
+            self.start_broker(self.home)
+
+    def start_broker(self, home):
         fixture = self
         class Broker(http.server.BaseHTTPRequestHandler):
             def log_message(self, *_): pass
@@ -99,7 +108,7 @@ class NativeGitTest(unittest.TestCase):
                 self.send_response(200); self.send_header('Content-Length', str(len(payload))); self.end_headers(); self.wfile.write(payload)
         class UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             daemon_threads = True
-        sock = self.home/'.local/share/subyard/github.sock'
+        sock = home/'.local/share/subyard/github.sock'
         sock.parent.mkdir(parents=True)
         self.broker = UnixServer(str(sock), Broker)
         threading.Thread(target=self.broker.serve_forever, daemon=True).start()
@@ -119,6 +128,84 @@ class NativeGitTest(unittest.TestCase):
     def change(self, repo, value):
         (repo/'file').write_text(value+'\n')
         self.git('commit', '-qam', value, cwd=repo)
+
+    def start_https(self):
+        certificate = self.work/'cert.pem'
+        key = self.work/'key.pem'
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                        '-subj', '/CN=github.com', '-keyout', str(key), '-out', str(certificate)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certificate, key)
+        fixture = self
+        class HTTPS(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+            def do_CONNECT(self):
+                self.send_response(200); self.end_headers()
+                self.connection = context.wrap_socket(self.connection, server_side=True)
+                self.rfile = self.connection.makefile('rb')
+                self.wfile = self.connection.makefile('wb')
+                self.handle_one_request()
+                self.close_connection = True
+            def finish(self):
+                super().finish()
+                self.connection.close()
+            def do_GET(self): self.backend()
+            def do_POST(self): self.backend()
+            def backend(self):
+                if fixture.credential_free and 'Authorization' in self.headers:
+                    self.send_error(400)
+                    return
+                authorization = self.headers.get('Authorization', '')
+                if not authorization and not fixture.anonymous:
+                    self.send_response(401); self.send_header('WWW-Authenticate', 'Basic realm="fixture"'); self.end_headers(); return
+                decoded = base64.b64decode(authorization.split()[1]).decode() if authorization else ''
+                fixture.auth.append(decoded)
+                if fixture.original_failure and 'synthetic-broker-token' not in decoded:
+                    self.send_response(403); self.end_headers(); return
+                if fixture.discovery_failure and 'synthetic-broker-token' in decoded:
+                    self.send_response(403); self.end_headers(); return
+                path, _, query = self.path.partition('?')
+                environment = dict(fixture.env, GIT_PROJECT_ROOT=str(fixture.remotes), GIT_HTTP_EXPORT_ALL='1',
+                                   PATH_INFO=path, QUERY_STRING=query, REQUEST_METHOD=self.command,
+                                   CONTENT_TYPE=self.headers.get('Content-Type', ''),
+                                   HTTP_CONTENT_ENCODING=self.headers.get('Content-Encoding', ''), REMOTE_USER='fixture')
+                # Like GitHub, honor the client's protocol request; v2 empties the stock helper's list.
+                if self.headers.get('Git-Protocol'):
+                    environment['GIT_PROTOCOL'] = self.headers['Git-Protocol']
+                body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+                environment['CONTENT_LENGTH'] = str(len(body))
+                result = subprocess.run(['git', 'http-backend'], input=body, env=environment, capture_output=True, timeout=20)
+                if self.command == 'POST' and path.endswith('/git-receive-pack'):
+                    fixture.push_posts += 1
+                    if fixture.lose_push_response:
+                        self.close_connection = True
+                        return
+                headers, data = result.stdout.split(b'\r\n\r\n', 1)
+                self.send_response(200)
+                for header in headers.decode().splitlines():
+                    name, value = header.split(':', 1)
+                    if name.lower() != 'status': self.send_header(name, value.strip())
+                self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), HTTPS)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
+        self.git('config', '--global', 'http.proxy', 'http://127.0.0.1:'+str(server.server_port))
+        self.git('config', '--global', 'http.sslVerify', 'false')
+        self.git('config', '--global', 'protocol.version', '2')
+        log = self.work/'credentials.log'
+        if self.credential_free:
+            return log
+        credential = self.bin/'original-credential'
+        credential.write_text('#!/usr/bin/env python3\nimport sys\ndata=sys.stdin.read()\n'
+                              'with open('+repr(str(log))+',"a") as out: out.write(sys.argv[1]+" "+data.replace("\\n"," ")+"\\n")\n'
+                              'if sys.argv[1]=="get": print("username=original\\npassword=original-password\\n")\n')
+        credential.chmod(0o755)
+        self.git('config', '--global', 'credential.helper', str(credential))
+        return log
+
+class NativeGitTest(GitFixture):
+    credential_free = False
 
     def test_native_ssh_commands_options_hooks_and_no_replay(self):
         original = 'git@github.com:owner/repo.git'
@@ -329,74 +416,6 @@ class NativeGitTest(unittest.TestCase):
                              self.git('rev-parse', 'HEAD', cwd=self.seed).stdout)
             self.assertEqual(self.git('rev-parse', 'HEAD', cwd=linked).stdout, original)
             self.assertEqual(log.exists(), mode == 'broker-last')
-
-    def start_https(self):
-        certificate = self.work/'cert.pem'
-        key = self.work/'key.pem'
-        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-                        '-subj', '/CN=github.com', '-keyout', str(key), '-out', str(certificate)],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(certificate, key)
-        fixture = self
-        class HTTPS(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *_): pass
-            def do_CONNECT(self):
-                self.send_response(200); self.end_headers()
-                self.connection = context.wrap_socket(self.connection, server_side=True)
-                self.rfile = self.connection.makefile('rb')
-                self.wfile = self.connection.makefile('wb')
-                self.handle_one_request()
-                self.close_connection = True
-            def finish(self):
-                super().finish()
-                self.connection.close()
-            def do_GET(self): self.backend()
-            def do_POST(self): self.backend()
-            def backend(self):
-                authorization = self.headers.get('Authorization', '')
-                if not authorization and not fixture.anonymous:
-                    self.send_response(401); self.send_header('WWW-Authenticate', 'Basic realm="fixture"'); self.end_headers(); return
-                decoded = base64.b64decode(authorization.split()[1]).decode() if authorization else ''
-                fixture.auth.append(decoded)
-                if fixture.original_failure and 'synthetic-broker-token' not in decoded:
-                    self.send_response(403); self.end_headers(); return
-                if fixture.discovery_failure and 'synthetic-broker-token' in decoded:
-                    self.send_response(403); self.end_headers(); return
-                path, _, query = self.path.partition('?')
-                environment = dict(os.environ, GIT_PROJECT_ROOT=str(fixture.remotes), GIT_HTTP_EXPORT_ALL='1',
-                                   PATH_INFO=path, QUERY_STRING=query, REQUEST_METHOD=self.command,
-                                   CONTENT_TYPE=self.headers.get('Content-Type', ''), REMOTE_USER='fixture')
-                # Like GitHub, honor the client's protocol request; v2 empties the stock helper's list.
-                if self.headers.get('Git-Protocol'):
-                    environment['GIT_PROTOCOL'] = self.headers['Git-Protocol']
-                body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
-                result = subprocess.run(['git', 'http-backend'], input=body, env=environment, capture_output=True)
-                if self.command == 'POST' and path.endswith('/git-receive-pack'):
-                    fixture.push_posts += 1
-                    if fixture.lose_push_response:
-                        self.close_connection = True
-                        return
-                headers, data = result.stdout.split(b'\r\n\r\n', 1)
-                self.send_response(200)
-                for header in headers.decode().splitlines():
-                    name, value = header.split(':', 1)
-                    if name.lower() != 'status': self.send_header(name, value.strip())
-                self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
-        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), HTTPS)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
-        self.git('config', '--global', 'http.proxy', 'http://127.0.0.1:'+str(server.server_port))
-        self.git('config', '--global', 'http.sslVerify', 'false')
-        self.git('config', '--global', 'protocol.version', '2')
-        log = self.work/'credentials.log'
-        credential = self.bin/'original-credential'
-        credential.write_text('#!/usr/bin/env python3\nimport sys\ndata=sys.stdin.read()\n'
-                              'with open('+repr(str(log))+',"a") as out: out.write(sys.argv[1]+" "+data.replace("\\n"," ")+"\\n")\n'
-                              'if sys.argv[1]=="get": print("username=original\\npassword=original-password\\n")\n')
-        credential.chmod(0o755)
-        self.git('config', '--global', 'credential.helper', str(credential))
-        return log
 
     def test_broker_last_original_ssh_never_requests_broker_or_replays_push(self):
         wiring.reconcile(self.home, 'broker-last', 'apply')
@@ -644,6 +663,68 @@ class NativeGitTest(unittest.TestCase):
         self.assertNotIn('synthetic-broker-token', result.stderr)
         self.assertEqual(self.push_posts-before, 1)
         self.assertFalse(log.exists())
+
+
+class GitVersionsTest(GitFixture):
+    def test_git_versions(self):
+        self.start_https()
+        self.remote.rename(self.remote.with_suffix('.seed'))
+        https = 'https://github.com/owner/repo.git'
+        for fmt in ('sha1', 'sha256'):
+            paths = [('curl', https), ('native', 'git@github.com:owner/repo.git')]
+            if fmt == 'sha256':
+                paths.append(('broker', https))
+            for path, url in paths:
+                with self.subTest(format=fmt, path=path):
+                    if path == 'broker':
+                        self.assertEqual(self.broker_requests, [])
+                        self.assertFalse(any(self.auth))
+                        self.auth.clear()
+                        self.credential_free = self.anonymous = False
+                        self.access = 'available'
+                        wiring.reconcile(self.home, 'broker-first', 'apply')
+                        # Keep the socket in TMPDIR even when its absolute path is too long.
+                        home_fd = os.open(self.home, os.O_DIRECTORY)
+                        self.addCleanup(os.close, home_fd)
+                        self.env['HOME'] = f'/proc/{os.getpid()}/fd/{home_fd}'
+                        self.start_broker(Path(self.env['HOME']))
+                    self.git('init', '--bare', '--initial-branch=main', '--object-format='+fmt, self.remote)
+                    clone = self.work/f'{path}-{fmt}'
+                    self.git('clone', url, clone)
+                    self.assertEqual(self.git('rev-parse', '--show-object-format', cwd=clone).stdout.strip(), fmt)
+                    (clone/'file').write_text('one\n')
+                    self.git('add', 'file', cwd=clone)
+                    self.git('commit', '-qm', 'Initial fixture', cwd=clone)
+                    self.git('push', 'origin', 'HEAD:refs/heads/main', cwd=clone)
+                    shallow = clone.with_suffix('.shallow')
+                    self.git('clone', '--depth=1', '--no-single-branch', url, shallow)
+                    self.assertEqual(self.git('rev-parse', '--is-shallow-repository', cwd=shallow).stdout, 'true\n')
+                    self.change(clone, 'two')
+                    self.git('push', 'origin', 'HEAD:main', 'HEAD:refs/heads/branch', cwd=clone)
+                    self.git('fetch', 'origin', cwd=shallow)
+                    self.assertEqual(self.git('show', 'origin/branch:file', cwd=shallow).stdout, 'two\n')
+                    self.git('push', 'origin', ':branch', cwd=clone)
+                    self.assertEqual(self.git('ls-remote', url, 'refs/heads/branch').stdout, '')
+                    if fmt == 'sha256':
+                        result = self.git('fetch', url, cwd=self.seed, expected=None)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertRegex(result.stderr, r'(?m)^(fatal|error): .+')
+                    for key in ('allowFilter', 'allowReachableSHA1InWant'):
+                        self.git('--git-dir='+str(self.remote), 'config', 'uploadpack.'+key, 'true')
+                    for filter_spec in ('blob:none', 'tree:0'):
+                        partial = clone.with_suffix('.'+filter_spec.replace(':', '-'))
+                        result = self.git('clone', '--no-checkout', '--filter='+filter_spec, url, partial)
+                        self.assertNotIn('subyard-github:', result.stderr)
+                        self.assertIn('?', self.git('rev-list', '--objects', '--missing=print', 'HEAD', cwd=partial).stdout)
+                        self.assertEqual(self.git('show', 'HEAD:file', cwd=partial).stdout, 'two\n')
+                        self.assertIn('?', self.git('rev-list', '--objects', '--missing=print', 'HEAD', cwd=partial).stdout)
+                        result = self.git('fetch', '--refetch', '--no-filter', 'origin', cwd=partial)
+                        self.assertNotIn('subyard-github:', result.stderr)
+                        self.assertNotIn('?', self.git('rev-list', '--objects', '--missing=print', 'HEAD', cwd=partial).stdout)
+                self.remote.rename(self.remote.with_suffix(f'.{path}-{fmt}'))
+        self.assertTrue(self.broker_requests)
+        self.assertTrue(self.auth)
+        self.assertTrue(all(value == 'x-access-token:synthetic-broker-token' for value in self.auth))
 
 
 if __name__ == '__main__':
