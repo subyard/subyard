@@ -194,9 +194,65 @@ func TestNativeGitThroughTheWrapper(t *testing.T) {
 		t.Fatalf("missing installation = %d %s", code, output)
 	}
 	for _, request := range yard.requests() {
-		if user, _, ok := request.BasicAuth(); !ok || user != "x-access-token" {
+		if user, _, _ := request.BasicAuth(); request.Header.Get("Authorization") != "" && user != "x-access-token" {
 			t.Fatal("a foreign identity reached GitHub")
 		}
+	}
+}
+
+func TestNativeGitReadsPublicRepositoriesWithoutTheApp(t *testing.T) {
+	yard := newNativeYard(t)
+	const public, private = "https://github.com/owner/public.git", "https://github.com/owner/repo.git"
+	bare := filepath.Join(yard.work, "../srv/owner")
+	yard.ok("git", "clone", "-q", "--bare", bare+"/repo.git", bare+"/public.git")
+	yard.ok("git", "-C", bare+"/public.git", "config", "http.receivepack", "true")
+	yard.set(func() {
+		yard.public = "owner/public"
+		yard.installed = func(repository string) bool { return repository == "owner/repo" }
+	})
+	run := func(args ...string) (string, int) {
+		return yard.run("subyard-github", append([]string{"run", "--", "git"}, args...)...)
+	}
+	for _, settings := range []string{"", routerSettings + "broker-first"} { // the second takes the remote helper
+		yard.configure(settings)
+		clone := fmt.Sprintf("%s/clone%d", yard.work, len(settings))
+		for _, args := range [][]string{{"ls-remote", public}, {"clone", "-q", private, clone}, {"-C", clone, "remote", "add", "upstream", public},
+			{"-C", clone, "fetch", "-q", "--all"}, {"-C", clone, "submodule", "add", "-q", public, "module"}} {
+			if output, code := run(args...); code != 0 {
+				t.Fatalf("%v = %d %s", args, code, output)
+			}
+		}
+		if output, code := run("-C", clone, "push", "upstream", "main:refs/heads/new"); code == 0 || !strings.Contains(output, "GitHub App is not installed") {
+			t.Fatalf("push = %d %s", code, output)
+		}
+		// The repository is private, or its name is wrong.
+		if output, code := run("ls-remote", "https://github.com/owner/secret.git"); code == 0 || !strings.Contains(output, "GitHub App is not installed") || strings.Contains(output, "Username") {
+			t.Fatalf("private repository = %d %s", code, output)
+		}
+	}
+	for _, request := range yard.requests() {
+		if _, _, token := request.BasicAuth(); token != strings.HasPrefix(request.URL.Path, "/owner/repo.git/") {
+			t.Fatalf("%s: token sent=%v", request.URL.Path, token)
+		}
+	}
+	// Ordinary Git still asks for a verdict and takes the user's own access.
+	before := len(yard.requests())
+	if output, _ := yard.run("git", "ls-remote", public); !strings.Contains(output, "has no repository access; using original authentication") || len(yard.requests()) != before {
+		t.Fatalf("broker-first = %s", output)
+	}
+}
+
+// Profiles that clone the user's sources allow no http; the helper's own way to
+// the broker is no protocol of the source.
+func TestNativeGitHelperNeedsNoHTTPPermission(t *testing.T) {
+	yard := newNativeYard(t)
+	yard.environment = append(yard.environment, "GIT_ALLOW_PROTOCOL=https:ssh:file:subyard-github")
+	yard.configure(routerSettings + "broker-first")
+	if output := yard.ok("git", "clone", "-q", "https://github.com/owner/repo.git", yard.work+"/clone"); output != "" {
+		t.Fatalf("clone: %s", output)
+	}
+	if output, code := yard.run("git", "ls-remote", "http://127.0.0.1:1/owner/repo.git"); code == 0 || !strings.Contains(output, "'http' not allowed") {
+		t.Fatalf("http to another host = %d %s", code, output)
 	}
 }
 
@@ -484,6 +540,15 @@ func TestNativeGh(t *testing.T) {
 		switch path := r.URL.Path; {
 		case r.Host == "cdn.test":
 			_, _ = w.Write(large)
+		case r.Host == "codeload.github.com":
+			name := "legacy-name.zip"
+			if path == "/owner/repo/zip/refs/tags/v1" {
+				name = "repo-1.zip"
+			}
+			w.Header().Set("Content-Disposition", "attachment; filename="+name)
+			_, _ = io.WriteString(w, name)
+		case strings.HasPrefix(path, repo+"/zipball/"):
+			http.Redirect(w, r, "https://codeload.github.com/owner/repo/legacy.zip/refs/tags/v1", http.StatusFound)
 		case r.Host == "uploads.github.com":
 			count, _ := io.Copy(io.Discard, r.Body)
 			uploaded.Store(count)
@@ -498,7 +563,7 @@ func TestNativeGh(t *testing.T) {
 			if uploaded.Load() == 0 {
 				assets = ""
 			}
-			fmt.Fprintf(w, `{"id":1,"tag_name":"v1","upload_url":"https://uploads.github.com%s/releases/1/assets{?name,label}","assets":[%s]}`, repo, assets)
+			fmt.Fprintf(w, `{"id":1,"tag_name":"v1","zipball_url":"https://api.github.com%s/zipball/v1","upload_url":"https://uploads.github.com%s/releases/1/assets{?name,label}","assets":[%s]}`, repo, repo, assets)
 		case path == repo+"/actions/runs/5":
 			if polls.Add(1) < 3 {
 				fmt.Fprintf(w, run, "in_progress", "")
@@ -510,7 +575,12 @@ func TestNativeGh(t *testing.T) {
 		case strings.HasSuffix(path, "/workflows/3"):
 			_, _ = io.WriteString(w, `{"id":3,"name":"ci"}`)
 		case path == "/graphql":
-			_, _ = io.WriteString(w, `{"data":{"repository":{"id":"R_1","name":"repo","owner":{"login":"owner"},"hasIssuesEnabled":true,"viewerPermission":"WRITE","defaultBranchRef":{"name":"main"},"release":{"databaseId":1,"isDraft":false}}}}`)
+			// Like GitHub, answer only what was asked: gh 2.46 refuses anything else.
+			if query, _ := io.ReadAll(r.Body); bytes.Contains(query, []byte("release(")) {
+				_, _ = io.WriteString(w, `{"data":{"repository":{"release":{"databaseId":1,"isDraft":false}}}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"data":{"repository":{"id":"R_1","name":"repo","owner":{"login":"owner"},"hasIssuesEnabled":true,"viewerPermission":"WRITE","defaultBranchRef":{"name":"main"}}}}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -529,6 +599,16 @@ func TestNativeGh(t *testing.T) {
 	gh("release", "download", "v1", "-R", "owner/repo", "-p", "big", "-O", yard.work+"/copy")
 	if copied, err := os.ReadFile(yard.work + "/copy"); err != nil || !bytes.Equal(copied, large) {
 		t.Fatalf("download differs: %v", err)
+	}
+	gh("release", "download", "v1", "-R", "owner/repo", "--archive", "zip", "-D", yard.work+"/archive")
+	if archive, err := os.ReadFile(yard.work + "/archive/repo-1.zip"); err != nil || string(archive) != "repo-1.zip" {
+		t.Fatalf("archive = %q %v", archive, err)
+	}
+	if output := gh("api", "repos/owner/repo/zipball/v1"); output != "legacy-name.zip" {
+		t.Fatalf("gh api changes the archive: %q", output)
+	}
+	if output, code := yard.run("subyard-github", "run", "--", "gh", "attestation", "verify", yard.work+"/big", "-R", "owner/repo"); code == 0 || !strings.Contains(output, "gh attestation verify needs the Sigstore servers") {
+		t.Fatalf("gh attestation verify = %d %s", code, output)
 	}
 	gh("run", "watch", "5", "-R", "owner/repo", "--interval", "1", "--exit-status")
 	gh("repo", "clone", "owner/repo", yard.work+"/clone", "--", "-q")

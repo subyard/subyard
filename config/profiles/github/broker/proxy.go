@@ -36,6 +36,9 @@ const (
 
 	proxyUnconfigured = "GitHub App is not configured on the owner host; run yard profile setup github there"
 
+	// What gh release download --archive accepts, and no other gh command.
+	ghArchiveAccept = "application/octet-stream, application/json"
+
 	proxyIdle     = 5 * time.Minute
 	proxyGrace    = 10 * time.Second // for the rest of a request after its answer
 	proxyRequests = 32
@@ -341,12 +344,33 @@ func (exchange *proxyExchange) RoundTrip(request *http.Request) (*http.Response,
 	return &answer, nil
 }
 
+// anonymous reads a repository without the App as Git itself would. Only a
+// public one answers; every other keeps the reason why there is no token. The
+// router's permission check is no such read: its next step is the user's login.
+func (exchange *proxyExchange) anonymous(request *http.Request) (*http.Response, error) {
+	response, err := exchange.proxy.github.RoundTrip(request)
+	if err != nil {
+		return nil, err
+	}
+	switch response.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+		response.Body.Close()
+		return nil, issueRefusal(errRepositoryUnavailable)
+	}
+	return exchange.follow(request, response)
+}
+
 func (exchange *proxyExchange) send(request *http.Request) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
 		token, err := exchange.proxy.tokens.get(request.Context(), exchange.issuer, exchange.repository, exchange.operation)
 		if err != nil {
 			if request.Context().Err() != nil {
 				return nil, err
+			}
+			reads := request.URL.RawQuery == "service=git-upload-pack" || strings.HasSuffix(request.URL.Path, "/git-upload-pack")
+			if errors.Is(err, errRepositoryUnavailable) && exchange.host == "github.com" && exchange.operation == "" && reads {
+				request.Header.Del("Authorization") // of a first attempt
+				return exchange.anonymous(request)
 			}
 			return nil, issueRefusal(err)
 		}
@@ -392,6 +416,12 @@ func (exchange *proxyExchange) follow(request *http.Request, response *http.Resp
 		if err != nil || exchange.host != "api.github.com" || request.Method != http.MethodGet && request.Method != http.MethodHead ||
 			hop == proxyRedirects || target.Scheme != "https" || target.User != nil || target.Port() != "" && target.Port() != "443" {
 			return nil, errRedirectTarget
+		}
+		// gh release download --archive recognizes this address and corrects it
+		// itself, but only when it follows the redirect.
+		if segments := strings.Split(target.Path, "/"); target.Host == "codeload.github.com" && len(segments) > 3 && request.Header.Get("Accept") == ghArchiveAccept {
+			segments[3] = strings.TrimPrefix(segments[3], "legacy.")
+			target.Path, target.RawPath = strings.Join(segments, "/"), ""
 		}
 		next := (&http.Request{Method: request.Method, URL: target, Host: target.Host, Header: http.Header{}}).WithContext(request.Context())
 		for _, name := range append([]string{"User-Agent"}, proxyConditions...) {

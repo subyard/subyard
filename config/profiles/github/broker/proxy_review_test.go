@@ -182,3 +182,52 @@ func TestProxyLimitsRequestsButAnswersStatus(t *testing.T) {
 		t.Fatalf("finished requests still count: %d", response.StatusCode)
 	}
 }
+
+func TestProxyReadsWithoutATokenOnlyWhereTheAppIsNotInstalled(t *testing.T) {
+	fixture := newProxyFixture(t)
+	fixture.set(func() {
+		fixture.public = "owner/public"
+		fixture.installed = func(string) bool { return false }
+	})
+	const fetch, push = "service=git-upload-pack", "service=git-receive-pack"
+	for _, test := range []struct {
+		method, url         string
+		lookup              int
+		verdict             bool
+		want, reachesGitHub int
+	}{
+		{"GET", "http://github.com/owner/public.git/info/refs?" + fetch, 0, false, 200, 1},
+		{"POST", "http://github.com/owner/public.git/git-upload-pack", 0, false, 200, 1},
+		{"GET", "http://github.com/owner/secret.git/info/refs?" + fetch, 0, false, 404, 1},
+		{"GET", "http://github.com/owner/public.git/info/refs?" + fetch, 0, true, 404, 0},
+		{"GET", "http://github.com/owner/public.git/info/refs?" + push, 0, false, 404, 0},
+		{"POST", "http://github.com/owner/public.git/git-receive-pack", 0, false, 404, 0},
+		{"GET", "http://api.github.com/repos/owner/public?" + fetch, 0, false, 404, 0},
+		{"GET", "http://github.com/owner/public.git/info/refs?" + fetch, 500, false, 502, 0},
+		{"GET", "http://github.com/owner/public.git/info/refs?" + fetch, 401, false, 502, 0},
+	} {
+		fixture.set(func() { fixture.lookupStatus = test.lookup })
+		before := len(fixture.requests())
+		request, _ := http.NewRequest(test.method, test.url, nil)
+		request.Header.Set("Authorization", selectorFor("owner/public"))
+		if test.verdict {
+			request.Header.Set(permissionsHeader, "1")
+		}
+		response, err := fixture.client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if reached := len(fixture.requests()) - before; response.StatusCode != test.want || reached != test.reachesGitHub || (test.want != 200) != (response.Header.Get(refusalHeader) != "") {
+			t.Errorf("%+v = %d, %d requests to GitHub, refusal %q", test, response.StatusCode, reached, response.Header.Get(refusalHeader))
+		}
+	}
+	for _, request := range fixture.requests() {
+		if len(request.Header.Values("Authorization")) != 0 {
+			t.Fatal("a request without a token carries a credential")
+		}
+	}
+	if fixture.minted() != 0 {
+		t.Fatal("a token was minted")
+	}
+}
