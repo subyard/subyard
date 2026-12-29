@@ -146,13 +146,13 @@ func TestCommandEnvironmentKeepsUnrelatedProxyExceptions(t *testing.T) {
 	} {
 		for _, key := range []string{"no_proxy", "NO_PROXY"} {
 			got := commandEnvironment([]string{key + "=" + test.given, "HTTPS_PROXY=http://proxy.test", "GIT_HTTP_PROXY_AUTHMETHOD=ntlm"})
-			want := []string{key + "=" + test.want, "HTTPS_PROXY=http://proxy.test", "GIT_TRACE2_CONFIG_PARAMS=none", "GIT_TRACE2_ENV_VARS=none"}
+			want := []string{key + "=" + test.want, "HTTPS_PROXY=http://proxy.test", "GIT_TRACE2_CONFIG_PARAMS=none", "GIT_TRACE2_ENV_VARS=none", "GIT_TRACE_REDACT=1"}
 			if !slices.Equal(got, want) {
 				t.Errorf("%s=%q = %q, want %q", key, test.given, got, want)
 			}
 		}
 	}
-	if got := commandEnvironment(nil); len(got) != 2 {
+	if got := commandEnvironment(nil); len(got) != 3 {
 		t.Errorf("an entry was added: %q", got)
 	}
 }

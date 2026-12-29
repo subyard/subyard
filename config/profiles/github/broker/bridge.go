@@ -169,9 +169,9 @@ func (bridge *gitBridge) commandSettings() [][2]string {
 }
 
 // commandEnvironment drops what would keep Git from its proxy settings for
-// GitHub, and stops Git's structured trace from recording the proxy's password.
+// GitHub, and keeps the proxy's password out of Git's traces.
 func commandEnvironment(environment []string) []string {
-	result := make([]string, 0, len(environment)+2)
+	result := make([]string, 0, len(environment)+len(tracePrivacy))
 	for _, entry := range environment {
 		key, value, _ := strings.Cut(entry, "=")
 		switch key {
@@ -188,7 +188,7 @@ func commandEnvironment(environment []string) []string {
 		}
 		result = append(result, entry)
 	}
-	return append(result, "GIT_TRACE2_CONFIG_PARAMS=none", "GIT_TRACE2_ENV_VARS=none")
+	return append(result, tracePrivacy...)
 }
 
 // ghConfig gives gh the broker's socket, which it reads only from a file. The

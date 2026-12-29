@@ -301,11 +301,15 @@ func startCurl(ctx context.Context, name, target, token string, bridge *gitBridg
 	return remote, nil
 }
 
+// tracePrivacy also overrides trace2.* of the user's Git configuration, by which
+// Git would record settings and variables that hold a credential.
+var tracePrivacy = []string{"GIT_TRACE2_CONFIG_PARAMS=none", "GIT_TRACE2_ENV_VARS=none", "GIT_TRACE_REDACT=1"}
+
 // withoutGitTraces keeps credentials of a stock helper out of Git's trace files.
 func withoutGitTraces(environment []string) []string {
-	return slices.DeleteFunc(slices.Clone(environment), func(entry string) bool {
+	return append(slices.DeleteFunc(slices.Clone(environment), func(entry string) bool {
 		return strings.HasPrefix(entry, "GIT_TRACE") || strings.HasPrefix(entry, "GIT_CURL_VERBOSE=")
-	})
+	}), tracePrivacy...)
 }
 
 // This helper relays list/fetch/push and does not offer stateless-connect. Under
@@ -678,6 +682,8 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 								if state, _ := bridge.refusal(); state != "" {
 									reason = state
 								}
+								bridge.close() // its refusal does not explain a later failure
+								bridge = nil
 							}
 							fmt.Fprintln(stderr, "subyard-github: "+fallbackReason(reason))
 						}

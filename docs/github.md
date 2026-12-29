@@ -328,9 +328,7 @@ The broker keeps tokens in memory, one for each repository and kind of access, a
 five minutes before it expires or until GitHub answers 401. It drops all of them when the App connection changes or is revoked. A transfer has no total
 time limit, but one that moves no data for five minutes is ended.
 A yard can have 32 GitHub requests in progress. The broker refuses a further one with status 503 and says so;
-repeat the command when others have finished. It accepts 48 connections in all, idle ones included, and
-closes further ones without an answer. The owner's check of the broker is then refused too and reports
-`transport-unavailable`. The broker writes one line to its journal for each request that it answers itself with
+repeat the command when others have finished. The broker writes one line to its journal for each request that it answers itself with
 an error, without paths, queries or content. Errors that GitHub answers are not recorded.
 
 The mode needs a matching client and broker. A client that expects proxy mode never asks an older broker

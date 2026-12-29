@@ -227,6 +227,12 @@ func TestNativeGitRouterKeepsItsIdentityOrder(t *testing.T) {
 	if !sshUsed() || yard.pushes.Load() != 0 || !strings.Contains(output, "permissions are insufficient; using original") {
 		t.Fatalf("broker-first without write access: %s", output)
 	}
+	denySSH(true)
+	output, code := yard.run("git", "-C", yard.work+"/clone", "push", ssh, "main:refs/heads/fallback2")
+	if code == 0 || strings.Count(output, "subyard-github: ") != 2 || !strings.HasSuffix(output, "subyard-github: Git ref discovery failed\n") {
+		t.Fatalf("a failure of the original access repeats the broker's refusal: %d %s", code, output)
+	}
+	denySSH(false)
 	yard.set(func() { yard.contents = "write" })
 
 	yard.configure(routerSettings + "broker-last")
@@ -301,8 +307,10 @@ func TestNativeGitLeavesNoTraceOfTheBridge(t *testing.T) {
 	yard := newNativeYard(t)
 	clone, events := yard.work+"/clone", yard.work+"/events"
 	yard.configure("[credential]\n\thelper = store\n[trace2]\n\tconfigParams = *\n")
+	ordinary := yard.environment
 	// With redaction off, Git behaves like a version that has none.
-	yard.environment = append(yard.environment, "GIT_TRACE2_EVENT="+events, "GIT_TRACE2_CONFIG_PARAMS=*", "GIT_TRACE2_ENV_VARS=GIT_CONFIG_VALUE_1", "GIT_TRACE2_REDACT=0")
+	yard.environment = append(yard.environment, "GIT_TRACE2_EVENT="+events, "GIT_TRACE2_CONFIG_PARAMS=*", "GIT_TRACE2_ENV_VARS=GIT_CONFIG_VALUE_1", "GIT_TRACE2_REDACT=0",
+		"GIT_TRACE_REDACT=0", "GIT_TRACE_CURL="+yard.work+"/curl")
 	yard.ok("subyard-github", "run", "--", "git", "clone", "-q", "https://github.com/owner/repo.git", clone)
 	if origin := yard.ok("git", "-C", clone, "config", "remote.origin.url"); origin != "https://github.com/owner/repo.git\n" {
 		t.Fatalf("saved remote = %q", origin)
@@ -314,9 +322,16 @@ func TestNativeGitLeavesNoTraceOfTheBridge(t *testing.T) {
 	if subject := yard.ok("git", "-C", clone, "log", "-1", "--format=%s"); !strings.HasPrefix(subject, "Merge branch 'topic' of http") || !strings.Contains(subject, "://github.com/owner/repo") {
 		t.Fatalf("merge subject = %q", subject)
 	}
-	trace, err := os.ReadFile(events)
-	if err != nil || len(trace) == 0 || bytes.Contains(trace, []byte("subyard:")) {
-		t.Fatalf("trace of %d bytes holds the bridge's password or is missing: %v", len(trace), err)
+	// The router's helper reads the trace settings of the user's own configuration.
+	yard.environment = ordinary
+	yard.configure(routerSettings + "broker-first\n[trace2]\n\teventTarget = " + yard.work + "/helper\n\tconfigParams = *\n\tenvVars = GIT_CONFIG_PARAMETERS\n")
+	yard.ok("git", "-C", clone, "fetch", "-q", "origin")
+	for _, name := range []string{"events", "curl", "helper"} {
+		trace, err := os.ReadFile(yard.work + "/" + name)
+		// The second is the start of the password in a Basic header.
+		if err != nil || len(trace) == 0 || bytes.Contains(trace, []byte("subyard:")) || bytes.Contains(trace, []byte("c3VieWFyZD")) {
+			t.Errorf("trace %q of %d bytes holds the bridge's password or is missing: %v", name, len(trace), err)
+		}
 	}
 	if saved, err := os.ReadFile(yard.home + "/.git-credentials"); err == nil && len(saved) != 0 {
 		t.Fatal("Git saved the bridge's password")
