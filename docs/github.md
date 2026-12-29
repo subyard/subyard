@@ -310,24 +310,28 @@ identities and no repeated push. These differences remain:
   next `run`.
 - `subyard-github credential get` is refused. Git LFS is not proxied.
 - A repository that was renamed on GitHub must be addressed by its new name.
-- Inside `run`, HTTPS Git for `https://github.com/OWNER/REPO` always goes to the broker; proxy settings of Git
-  and the environment do not apply to it. `github.com` is added to `NO_PROXY` there, your other entries stay.
-- Git rewrites an address only once. A `url.*.insteadOf` that turns `git@github.com:` or `gh:` into
-  HTTPS, or an address with a user name (`https://user@github.com/...`), therefore does not reach the
-  broker. The wrapper refuses a Git command that uses one, or warns if it cannot be sure, and names the setting.
-  It does not see addresses of submodules or of other directories that a script enters; these fail
-  without App access. A `url.*.insteadOf` that turns HTTPS into SSH uses SSH, as in token mode.
+- Inside `run`, Git reaches `https://github.com/OWNER/REPO` through the broker; there it shows the address
+  as `http://github.com/...`, the saved remote does not change. Entries of `NO_PROXY` that cover
+  `github.com`, also `*`, do not apply inside `run`; the others stay.
+- Git rewrites an address only once. An `insteadOf` rule that turns `git@github.com:` or `gh:` into HTTPS,
+  or an address with a user name (`https://user@github.com/...`), therefore does not lead to the broker. Such
+  a transfer fails before it reaches GitHub, and a `subyard-github:` line names the likely cause.
+- Your own routes stay yours: SSH addresses and rewrites to SSH, a mirror on another host, a proxy set for
+  one remote (`remote.NAME.proxy`) and one set for a narrower address than `https://github.com/` do not use the
+  broker. Remove such a setting if the repository should go through it.
 - Git reaches the broker over loopback `http`. If you set `GIT_ALLOW_PROTOCOL` or `protocol.*.allow`, include `http`.
 - Downloads that GitHub redirects to its storage are followed by the broker without credentials and
   only to public addresses. The proxy variables of the owner's environment are not used, so the owner
   host needs direct access to GitHub.
 
-The broker keeps a token in memory for its installation and reuses it until five minutes before it
-expires. It drops all of them when the App connection changes or is revoked. A transfer has no total
+The broker keeps tokens in memory, one for each repository and kind of access, and reuses a token until
+five minutes before it expires or until GitHub answers 401. It drops all of them when the App connection changes or is revoked. A transfer has no total
 time limit, but one that moves no data for five minutes is ended.
 A yard can have 32 GitHub requests in progress. The broker refuses a further one with status 503 and says so;
-repeat the command when others have finished. The broker writes one line per refused or failed request to its
-journal, without paths, queries or content.
+repeat the command when others have finished. It accepts 48 connections in all, idle ones included, and
+closes further ones without an answer. The owner's check of the broker is then refused too and reports
+`transport-unavailable`. The broker writes one line to its journal for each request that it answers itself with
+an error, without paths, queries or content. Errors that GitHub answers are not recorded.
 
 The mode needs a matching client and broker. A client that expects proxy mode never asks an older broker
 for a token and tells you to run `yard migrate`; an older client gets no token from a broker in proxy mode.
