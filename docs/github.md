@@ -258,7 +258,9 @@ Git's pack engine remains native. Submodules allow only the narrowly validated
 permission policy and external authentication still require verification with the intended account.
 
 Explicit `subyard-github run -- git ...` retains its earlier policy in either mode: HTTPS uses
-only the broker and SSH uses its original transport. `gh` wrapper behavior is unchanged.
+only the broker and SSH uses its original transport. For other wrapped commands, such as `gh` or a
+script, Git skips the routing rules, so that `gh` recognizes the repository's remotes; the same policy
+applies to their transfers.
 
 ## Use and verify access
 

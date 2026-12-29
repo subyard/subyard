@@ -116,6 +116,28 @@ func (client Client) token(ctx context.Context, repository string) (Token, error
 	return token, nil
 }
 
+// gitIsRouted reports whether Git sends GitHub addresses to our remote helper.
+func gitIsRouted(ctx context.Context) bool {
+	address, err := gitCommand(ctx, "ls-remote", "--get-url", "https://github.com/owner/repo").Output()
+	return err == nil && strings.HasPrefix(string(address), "subyard-github::")
+}
+
+// originalAddresses undoes the managed rewrites for one command, because gh
+// recognizes a remote only by the address that Git shows. Git prefers the
+// longest insteadOf and, between equal ones, the one in the file. So each rule
+// is longer by the first character of the owner. HTTPS then stays with the
+// broker: .netrc and authorization headers of the user do not take its place.
+func originalAddresses() [][2]string {
+	settings := [][2]string{{"http.https://github.com/.proactiveAuth", "basic"}, {"http.https://github.com/.extraHeader", ""}}
+	for _, prefix := range []string{"https://github.com/", "git@github.com:", "ssh://git@github.com/"} {
+		for _, first := range "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" {
+			address := prefix + string(first)
+			settings = append(settings, [2]string{"url." + address + ".insteadOf", address})
+		}
+	}
+	return settings
+}
+
 func runChild(ctx context.Context, client Client, command []string, token, repository string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(command) == 0 {
 		fmt.Fprintln(stderr, "github-broker: run requires a command")
@@ -152,15 +174,17 @@ func runChild(ctx context.Context, client Client, command []string, token, repos
 	}
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
 	helper := "!" + quote(executable) + " _github-client --socket " + quote(socket) + " credential"
+	settings := [][2]string{{"credential.https://github.com.helper", ""}, {"credential.https://github.com.helper", helper},
+		{"credential.https://github.com.useHttpPath", "true"}}
+	if filepath.Base(command[0]) != "git" && gitIsRouted(ctx) {
+		settings = append(settings, originalAddresses()...)
+	}
 	context, _ := json.Marshal(gitRunContext{Version: 1, Socket: socket})
-	environment = append(environment, runContext+"="+string(context), "GH_TOKEN="+token,
-		"GIT_CONFIG_COUNT="+strconv.Itoa(count+3),
-		"GIT_CONFIG_KEY_"+strconv.Itoa(count)+"=credential.https://github.com.helper",
-		"GIT_CONFIG_VALUE_"+strconv.Itoa(count)+"=",
-		"GIT_CONFIG_KEY_"+strconv.Itoa(count+1)+"=credential.https://github.com.helper",
-		"GIT_CONFIG_VALUE_"+strconv.Itoa(count+1)+"="+helper,
-		"GIT_CONFIG_KEY_"+strconv.Itoa(count+2)+"=credential.https://github.com.useHttpPath",
-		"GIT_CONFIG_VALUE_"+strconv.Itoa(count+2)+"=true")
+	environment = append(environment, runContext+"="+string(context), "GH_TOKEN="+token, "GIT_CONFIG_COUNT="+strconv.Itoa(count+len(settings)))
+	for index, setting := range settings {
+		number := strconv.Itoa(count + index)
+		environment = append(environment, "GIT_CONFIG_KEY_"+number+"="+setting[0], "GIT_CONFIG_VALUE_"+number+"="+setting[1])
+	}
 	if repository != "" {
 		environment = append(environment, "GH_REPO="+repository)
 	}
