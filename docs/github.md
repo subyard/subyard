@@ -1,7 +1,8 @@
 # GitHub App access
 
 The `github` profile installs the ordinary `gh` CLI and a small Subyard client for short-lived
-GitHub App installation tokens. The profile is available by default to the default yard when
+GitHub App installation tokens. With [`GITHUB_ACCESS_MODE=proxy`](#proxy-mode-no-token-in-the-yard) the
+yard receives no token at all. The profile is available by default to the default yard when
 `ENVIRONMENT_PROFILES` is unset, and the Hermes preset selects `hermes github`. An explicit
 `ENVIRONMENT_PROFILES` list remains authoritative: keep its entries and append `github` when the
 profile is wanted. An explicit empty value disables it for that yard.
@@ -259,6 +260,67 @@ permission policy and external authentication still require verification with th
 
 Explicit `subyard-github run -- git ...` retains its earlier policy in either mode: HTTPS uses
 only the broker and SSH uses its original transport. `gh` wrapper behavior is unchanged.
+
+## Proxy mode: no token in the yard
+
+By default (`GITHUB_ACCESS_MODE=token`) a wrapped command receives an installation token that stays
+valid for up to an hour, also outside the yard. With `GITHUB_ACCESS_MODE=proxy` the yard's `gh` and
+Git send their requests to the broker on the owner host, which adds the App token there. Neither the
+App key nor a token enters the yard. Set the mode for a yard on its owner host:
+
+```sh
+yard -Y default config set GITHUB_ACCESS_MODE proxy --scope yard
+yard migrate
+yard -Y default profile status github --json
+```
+
+Until `yard migrate` finishes, profile status is not ready. If it was interrupted, run it again: status
+compares the mode that the running broker loaded, not only its files. The diagnostic
+`loaded-configuration-mismatch` means that the broker still runs with earlier settings. `yard config
+set GITHUB_ACCESS_MODE token --scope yard` and `yard migrate` switch back. Tokens issued before the
+switch to `proxy` stay valid until they expire, at most an hour.
+
+What proxy mode protects, and what it does not:
+
+- An agent cannot take a GitHub credential out of the yard. **While the yard is connected, it can still
+  do everything the App may do**, for example push or delete a release. App permissions and the
+  repositories of its installation remain the limit.
+- Do not give the App the Administration permission. With it, a request can create a deploy key or a
+  similar credential that keeps working after the yard is disconnected.
+- Every process of the yard's developer user can use the broker, not only wrapped commands.
+  The password of the local Git bridge only keeps other users of the yard out.
+- The repository of a command selects the installation, as in token mode; it does not restrict the
+  command to that repository.
+
+The commands stay the same: `subyard-github run -- gh ...`, `subyard-github run -- git ...` over HTTPS,
+and ordinary Git with `GITHUB_GIT_MODE=broker-first` or `broker-last`, with the same order of
+identities and no repeated push. These differences remain:
+
+- `GH_TOKEN` in the child only names the repository. Other programs that read it, such as curl
+  scripts, SDKs or release tools, do not work. `gh` outside `subyard-github run` is not covered.
+- `gh` runs with a temporary private configuration, so your `gh` aliases and settings do not apply
+  inside `run`. It is removed when the command ends; one left by a killed command is removed by the
+  next `run`.
+- `subyard-github credential get` is refused. Git LFS is not proxied.
+- A repository that was renamed on GitHub must be addressed by its new name.
+- Inside `run`, a proxy set for one remote (`remote.NAME.proxy`) still applies to Git. Git then does
+  not reach the broker and has no GitHub access.
+- Downloads that GitHub redirects to its storage are followed by the broker without credentials and
+  only to public addresses. The proxy variables of the owner's environment are not used, so the owner
+  host needs direct access to GitHub.
+
+The broker keeps a token in memory for its installation and reuses it until five minutes before it
+expires. It drops all of them when the App connection changes or is revoked. A transfer has no total
+time limit, but one that moves no data for five minutes is ended.
+A yard can have 32 GitHub connections open at once. A further one is closed immediately: `gh` reports
+`EOF` or a reset connection, and Git reports that the connection to the broker was lost. Repeat the
+command when others have finished. The broker writes one line per refused or failed request to its journal, without
+paths, queries or content.
+
+The mode needs a matching client and broker. A client that expects proxy mode never asks an older broker
+for a token and tells you to run `yard migrate`; an older client gets no token from a broker in proxy mode.
+**A rollback to 0.44.0 or older turns token mode on again**, because that release does not know the setting.
+The setting is kept, and proxy mode returns with the next update and `yard migrate`.
 
 ## Use and verify access
 
