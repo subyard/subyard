@@ -297,7 +297,56 @@ func TestNativeGitNeverSendsAPushTwice(t *testing.T) {
 	}
 }
 
-// Settings of the user that would lead Git to another proxy or past the broker.
+func TestNativeGitLeavesNoTraceOfTheBridge(t *testing.T) {
+	yard := newNativeYard(t)
+	clone, events := yard.work+"/clone", yard.work+"/events"
+	yard.configure("[credential]\n\thelper = store\n[trace2]\n\tconfigParams = *\n")
+	// With redaction off, Git behaves like a version that has none.
+	yard.environment = append(yard.environment, "GIT_TRACE2_EVENT="+events, "GIT_TRACE2_CONFIG_PARAMS=*", "GIT_TRACE2_ENV_VARS=GIT_CONFIG_VALUE_1", "GIT_TRACE2_REDACT=0")
+	yard.ok("subyard-github", "run", "--", "git", "clone", "-q", "https://github.com/owner/repo.git", clone)
+	if origin := yard.ok("git", "-C", clone, "config", "remote.origin.url"); origin != "https://github.com/owner/repo.git\n" {
+		t.Fatalf("saved remote = %q", origin)
+	}
+	yard.ok("git", "-C", clone, "commit", "-q", "--allow-empty", "-m", "remote")
+	yard.ok("subyard-github", "run", "--", "git", "-C", clone, "push", "-q", "origin", "HEAD:refs/heads/topic")
+	yard.ok("git", "-C", clone, "reset", "-q", "--hard", "HEAD~1")
+	yard.ok("subyard-github", "run", "--", "git", "-C", clone, "pull", "-q", "--no-ff", "--no-edit", "origin", "topic")
+	if subject := yard.ok("git", "-C", clone, "log", "-1", "--format=%s"); !strings.HasPrefix(subject, "Merge branch 'topic' of http") || !strings.Contains(subject, "://github.com/owner/repo") {
+		t.Fatalf("merge subject = %q", subject)
+	}
+	trace, err := os.ReadFile(events)
+	if err != nil || len(trace) == 0 || bytes.Contains(trace, []byte("subyard:")) {
+		t.Fatalf("trace of %d bytes holds the bridge's password or is missing: %v", len(trace), err)
+	}
+	if saved, err := os.ReadFile(yard.home + "/.git-credentials"); err == nil && len(saved) != 0 {
+		t.Fatal("Git saved the bridge's password")
+	}
+}
+
+func TestNativeGitNestedRun(t *testing.T) {
+	yard := newNativeYard(t)
+	const list = "git ls-remote https://github.com/owner/repo.git main"
+	output := yard.ok("subyard-github", "run", "--", "sh", "-ec", list+"; "+yard.client+" run -- "+list+"; "+list)
+	if strings.Count(output, "refs/heads/main") != 3 {
+		t.Fatalf("nested run: %s", output)
+	}
+}
+
+// The user's rewrites matter only for a command that uses them.
+func TestNativeGitUnusedRewritesDoNotDisturb(t *testing.T) {
+	yard := newNativeYard(t)
+	clone := yard.work + "/clone"
+	yard.ok("subyard-github", "run", "--", "git", "clone", "-q", "https://github.com/owner/repo.git", clone)
+	yard.ok("git", "-C", clone, "remote", "set-url", "origin", "git@github.com:owner/repo.git")
+	yard.ok("git", "-C", clone, "remote", "set-url", "--push", "origin", "https://user@github.com/owner/repo.git")
+	yard.configure("[url \"https://github.com/\"]\n\tinsteadOf = gh:\n\tpushInsteadOf = git@github.com:\n")
+	for _, arguments := range [][]string{{"fetch", "origin"}, {"submodule", "status"}, {"pull", ".", "main"}, {"fetch", "https://github.com/owner/repo.git", "main"}} {
+		if output := yard.ok("subyard-github", append([]string{"run", "--", "git", "-C", clone}, arguments...)...); strings.Contains(output, "subyard-github:") {
+			t.Errorf("%v: %s", arguments, output)
+		}
+	}
+}
+
 func TestNativeGitCannotLeaveTheBroker(t *testing.T) {
 	yard := newNativeYard(t)
 	var strays atomic.Int32
@@ -306,47 +355,33 @@ func TestNativeGitCannotLeaveTheBroker(t *testing.T) {
 		http.Error(w, "trap", http.StatusBadGateway)
 	}))
 	defer trap.Close()
-	const https = "https://github.com/owner/repo.git"
 	clone := yard.work + "/clone"
-	yard.ok("subyard-github", "run", "--", "git", "clone", "-q", https, clone)
-	yard.ok("git", "-C", clone, "config", "remote.origin.proxy", trap.URL)
-	yard.configure(fmt.Sprintf("[http]\n\tproxy = %[1]s\n[http \"http://github.com/owner/\"]\n\tproxy = %[1]s\n[http \"https://github.com/owner/repo.git\"]\n\tproxy = %[1]s\n[http \"http://*.com/\"]\n\tproxy = %[1]s\n", trap.URL))
-	yard.environment = append(yard.environment, "HTTP_PROXY="+trap.URL, "http_proxy="+trap.URL, "ALL_PROXY="+trap.URL)
-	yard.ok("subyard-github", "run", "--", "git", "-C", clone, "fetch", "origin")
-	yard.ok("subyard-github", "run", "--", "git", "-C", clone, "push", "origin", "main:refs/heads/proxied")
-	if strays.Load() != 0 {
-		t.Fatal("repository traffic went to another proxy")
-	}
+	proxies := fmt.Sprintf("[http]\n\tproxy = %[1]s\n[http \"https://github.com/\"]\n\tproxy = %[1]s\n[http \"http://*.com/\"]\n\tproxy = %[1]s\n", trap.URL)
+	yard.configure(proxies)
+	yard.environment = append(yard.environment, "HTTP_PROXY="+trap.URL, "http_proxy="+trap.URL, "HTTPS_PROXY="+trap.URL, "https_proxy="+trap.URL, "ALL_PROXY="+trap.URL,
+		"no_proxy=localhost,.github.com", "NO_PROXY=*", "GIT_HTTP_PROXY_AUTHMETHOD=ntlm")
+	yard.ok("subyard-github", "run", "--", "git", "clone", "-q", "https://github.com/owner/repo.git", clone)
+	yard.ok("subyard-github", "run", "--", "git", "-C", clone, "push", "-q", "origin", "main:refs/heads/proxied")
 
-	yard.configure("[url \"https://github.com/\"]\n\tinsteadOf = git@github.com:\n\tinsteadOf = gh:\n[url \"https://user:user-secret@github.com/\"]\n\tpushInsteadOf = https://github.com/")
 	before := len(yard.requests())
+	const toHTTPS = "[url \"https://github.com/\"]\n\tinsteadOf = git@github.com:\n\tinsteadOf = gh:\n"
 	for _, test := range []struct {
-		setting   string
+		settings  string
 		arguments []string
 	}{
-		{"url.https://github.com/.insteadof", []string{"clone", "git@github.com:owner/repo.git", yard.work + "/a"}},
-		{"url.https://github.com/.insteadof", []string{"ls-remote", "gh:owner/repo"}},
-		{"the address in the command", []string{"clone", "https://user:user-secret@github.com/owner/repo.git", yard.work + "/b"}},
-		{"url.*.pushinsteadof", []string{"-C", clone, "push", "origin", "main"}},
+		{toHTTPS, []string{"clone", "git@github.com:owner/repo.git", yard.work + "/a"}},
+		{toHTTPS, []string{"ls-remote", "gh:owner/repo"}},
+		{"", []string{"clone", "https://user:user-secret@github.com/owner/repo.git", yard.work + "/b"}},
+		{"[url \"https://user:user-secret@github.com/\"]\n\tpushInsteadOf = https://github.com/\n", []string{"-C", clone, "push", "origin", "main:refs/heads/escaped"}},
 	} {
+		yard.configure(proxies + test.settings)
 		output, code := yard.run("subyard-github", append([]string{"run", "--", "git"}, test.arguments...)...)
-		if code != 1 || !strings.Contains(output, "subyard-github: "+test.setting+" leads Git past") || !strings.Contains(output, "use https://github.com/OWNER/REPO.git") ||
-			strings.Count(output, "\n") != 1 || strings.Contains(output, "user-secret") {
+		if code == 0 || strings.Count(output, "subyard-github: "+bridgePassed+"\n") != 1 || strings.Contains(output, "user-secret") || strings.Contains(output, "subyard:") {
 			t.Errorf("%v = %d %s", test.arguments, code, output)
 		}
 	}
-	if len(yard.requests()) != before {
-		t.Fatal("a refused command reached GitHub")
-	}
-	// The same settings do not stop a command that does not use them.
-	yard.ok("subyard-github", "run", "--", "git", "-C", clone, "fetch", "origin")
-	yard.ok("git", "-C", clone, "remote", "set-url", "origin", "git@github.com:owner/repo.git")
-	if output := yard.ok("subyard-github", "run", "--", "sh", "-c", "cd "+clone+" && git status -s"); strings.Contains(output, "leads Git past") {
-		t.Fatalf("warning for another directory: %s", output)
-	}
-	yard.work = clone
-	if output := yard.ok("subyard-github", "run", "--", "sh", "-c", "git status -s"); !strings.Contains(output, "leads Git past") {
-		t.Fatalf("no warning: %s", output)
+	if len(yard.requests()) != before || strays.Load() != 0 {
+		t.Fatalf("%d requests reached GitHub and %d another proxy", len(yard.requests())-before, strays.Load())
 	}
 }
 

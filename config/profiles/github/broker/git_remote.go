@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -257,13 +258,7 @@ func startCurl(ctx context.Context, name, target, token string, bridge *gitBridg
 			return nil, err
 		}
 		cmd = gitCommand(ctx, append(authorization, "remote-https", name, target)...)
-		for _, entry := range os.Environ() {
-			key, _, _ := strings.Cut(entry, "=")
-			if !strings.HasPrefix(key, "GIT_TRACE") && key != "GIT_CURL_VERBOSE" {
-				cmd.Env = append(cmd.Env, entry)
-			}
-		}
-		cmd.Env = append(cmd.Env, ephemeralToken+"="+token, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
+		cmd.Env = append(withoutGitTraces(os.Environ()), ephemeralToken+"="+token, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
 	}
 	if bridge != nil {
 		cmd = gitCommand(ctx, "remote-http", name, target)
@@ -304,6 +299,13 @@ func startCurl(ctx context.Context, name, target, token string, bridge *gitBridg
 		}
 	}
 	return remote, nil
+}
+
+// withoutGitTraces keeps credentials of a stock helper out of Git's trace files.
+func withoutGitTraces(environment []string) []string {
+	return slices.DeleteFunc(slices.Clone(environment), func(entry string) bool {
+		return strings.HasPrefix(entry, "GIT_TRACE") || strings.HasPrefix(entry, "GIT_CURL_VERBOSE=")
+	})
 }
 
 // This helper relays list/fetch/push and does not offer stateless-connect. Under
@@ -503,7 +505,7 @@ func nativeBatch(ctx context.Context, target, verb string, batch []string, optio
 
 // RunGitRemote implements only the standard helper command protocol. Parent Git
 // retains hooks, refspec expansion, tracking refs, policy and command ownership.
-func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 	proxied := len(args) == 3 && args[0] == "--proxy"
 	if proxied {
 		args = args[1:]
@@ -556,6 +558,9 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		return err
 	}
 	defer func() {
+		if code != 0 {
+			bridge.explain(stderr)
+		}
 		if bridge != nil {
 			bridge.close()
 		}
@@ -695,9 +700,6 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 				}
 			}
 			if err != nil {
-				if bridge != nil {
-					bridge.explain(stderr)
-				}
 				fmt.Fprintln(stderr, "subyard-github: Git ref discovery failed")
 				return commandExit(err)
 			}
@@ -748,9 +750,6 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 			}
 			fmt.Fprint(stdout, response)
 			if err != nil {
-				if bridge != nil {
-					bridge.explain(stderr)
-				}
 				fmt.Fprintln(stderr, "subyard-github: selected Git transport failed; operation was not retried")
 				return commandExit(err)
 			}
@@ -765,11 +764,7 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	if remote != nil {
 		current := remote
 		remote = nil
-		err := current.close()
-		if err != nil && bridge != nil {
-			bridge.explain(stderr)
-		}
-		return commandExit(err)
+		return commandExit(current.close())
 	}
 	return 0
 }

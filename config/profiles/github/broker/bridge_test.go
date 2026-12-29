@@ -3,6 +3,7 @@ package githubbroker
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -136,23 +137,64 @@ func TestInterruptedCommandRemovesItsGhConfig(t *testing.T) {
 	}
 }
 
-func TestDirectGitHubKeepsTheUsersEntries(t *testing.T) {
-	for _, test := range []struct{ given, lower, upper string }{
-		{"", "github.com", "github.com"},
-		{"NO_PROXY=intern.test, 10.0.0.0/8", "intern.test, 10.0.0.0/8,github.com", "intern.test, 10.0.0.0/8,github.com"},
-		{"no_proxy=a NO_PROXY=b", "a,github.com", "b,github.com"},
-		{"no_proxy=*", "*", "*"},
+func TestCommandEnvironmentKeepsUnrelatedProxyExceptions(t *testing.T) {
+	for _, test := range []struct{ given, want string }{
+		{"", ""}, {"*", ""}, {"github.com", ""}, {".GitHub.com", ""}, {"com", ""},
+		{"intern.test, 10.0.0.0/8", "intern.test, 10.0.0.0/8"},
+		{"a.test,.github.com com\tb.test", "a.test,b.test"},
+		{"api.github.com,notgithub.com,example.com", "api.github.com,notgithub.com,example.com"},
 	} {
-		var environment []string
-		if strings.HasPrefix(test.given, "no_proxy=a") {
-			environment = strings.Fields(test.given)
-		} else if test.given != "" {
-			environment = []string{test.given}
+		for _, key := range []string{"no_proxy", "NO_PROXY"} {
+			got := commandEnvironment([]string{key + "=" + test.given, "HTTPS_PROXY=http://proxy.test", "GIT_HTTP_PROXY_AUTHMETHOD=ntlm"})
+			want := []string{key + "=" + test.want, "HTTPS_PROXY=http://proxy.test", "GIT_TRACE2_CONFIG_PARAMS=none", "GIT_TRACE2_ENV_VARS=none"}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s=%q = %q, want %q", key, test.given, got, want)
+			}
 		}
-		got := directGitHub(append(environment, "HTTPS_PROXY=http://proxy.test"))
-		for _, want := range []string{"no_proxy=" + test.lower, "NO_PROXY=" + test.upper, "HTTPS_PROXY=http://proxy.test"} {
-			if !slices.Contains(got, want) {
-				t.Errorf("%q = %q, want %q", test.given, got, want)
+	}
+	if got := commandEnvironment(nil); len(got) != 2 {
+		t.Errorf("an entry was added: %q", got)
+	}
+}
+
+func TestCommandBridgeIsAProxyForGitHubOnly(t *testing.T) {
+	fixture := newProxyFixture(t)
+	bridge, err := startGitBridge(Client{SocketPath: fixture.socket}, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.close()
+	const refs = "/owner/repo.git/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: github.com\r\n"
+	for _, test := range []struct {
+		request string
+		want    string
+		explain bool
+	}{
+		{"GET http://github.com" + refs, "200", false},
+		{"GET " + refs, "403", false},
+		{"GET http://example.com" + refs, "403", false},
+		{"GET http://github.com:8080" + refs, "403", false},
+		{"CONNECT github.com:443 HTTP/1.1\r\nHost: github.com:443\r\n", "403", true},
+		{"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n", "403", true},
+	} {
+		for _, authorized := range []bool{false, true} {
+			bridge.record("", "")
+			want, header := "407", ""
+			if authorized {
+				want, header = test.want, "Proxy-Authorization: "+bridge.authorization()+"\r\n"
+			}
+			connection, err := net.Dial("tcp", bridge.address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.WriteString(connection, test.request+header+"Connection: close\r\n\r\n")
+			_ = connection.SetReadDeadline(time.Now().Add(10 * time.Second))
+			answer, _ := io.ReadAll(connection)
+			connection.Close()
+			var explanation strings.Builder
+			bridge.explain(&explanation)
+			if !strings.HasPrefix(string(answer), "HTTP/1.1 "+want) || (explanation.String() == "subyard-github: "+bridgePassed+"\n") != (authorized && test.explain) {
+				t.Errorf("%q authorized=%v = %q %q", test.request, authorized, answer, explanation.String())
 			}
 		}
 	}

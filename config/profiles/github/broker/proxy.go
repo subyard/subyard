@@ -39,8 +39,9 @@ const (
 	proxyIdle     = 5 * time.Minute
 	proxyGrace    = 10 * time.Second // for the rest of a request after its answer
 	proxyRequests = 32
-	// More connections than requests, so the owner's check of the broker always
-	// finds one. Each may hold 2 MiB of unread data in its SSH window.
+	// Some more connections than requests, so that the owner's check of the broker
+	// still gets one when all requests are taken. With every connection taken, idle
+	// ones included, it is refused too. Each may hold 2 MiB of unread data.
 	proxyConnections = 48
 	proxyHeaderBytes = 32 << 10
 	proxyRedirects   = 3

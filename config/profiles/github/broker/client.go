@@ -180,12 +180,6 @@ func runChild(ctx context.Context, client Client, command []string, token, repos
 		{"credential.https://github.com.useHttpPath", "true"}}
 	var bridge *gitBridge
 	if client.Proxy {
-		if conflict, certain := gitConflict(ctx, command); conflict != "" {
-			fmt.Fprintln(stderr, "subyard-github:", conflict)
-			if certain {
-				return 1
-			}
-		}
 		bridge, err = startGitBridge(client, "", false)
 		if err != nil {
 			fmt.Fprintln(stderr, "github-broker:", err)
@@ -202,7 +196,7 @@ func runChild(ctx context.Context, client Client, command []string, token, repos
 			environment = append(slices.DeleteFunc(environment, func(entry string) bool { return strings.HasPrefix(entry, "GH_CONFIG_DIR=") }), "GH_CONFIG_DIR="+directory)
 		}
 		settings = bridge.commandSettings()
-		environment = directGitHub(environment)
+		environment = commandEnvironment(environment)
 	}
 	context, _ := json.Marshal(gitRunContext{Version: 1, Socket: socket})
 	environment = append(environment, runContext+"="+string(context), "GH_TOKEN="+token, "GIT_CONFIG_COUNT="+strconv.Itoa(count+len(settings)))
@@ -221,9 +215,7 @@ func runChild(ctx context.Context, client Client, command []string, token, repos
 		if ctx.Err() != nil {
 			return 124
 		}
-		if bridge != nil {
-			bridge.explain(stderr)
-		}
+		bridge.explain(stderr)
 		var exitError *exec.ExitError
 		if errors.As(err, &exitError) {
 			return exitError.ExitCode()

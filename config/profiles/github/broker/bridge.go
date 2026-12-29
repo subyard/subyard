@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,6 +24,7 @@ import (
 const (
 	bridgeWrongBroker = "the owner's broker is not in proxy mode; run yard migrate on the owner host, then repeat the command"
 	bridgeNoBroker    = "no connection to the owner's GitHub broker (it is stopped, or too many commands use it at once); repeat the command, then check the service on the owner host"
+	bridgePassed      = "Git asked for a GitHub address that does not lead to the owner's broker, probably because of an insteadOf rule or a user name in the address; use https://github.com/OWNER/REPO.git"
 	bridgeLost        = "the connection to the owner's GitHub broker was lost; check the result on GitHub before you repeat a push"
 )
 
@@ -90,7 +92,16 @@ func startGitBridge(client Client, repository string, checkPermissions bool) (*g
 			http.Error(w, "subyard-github: this port serves only the Git command that opened it", http.StatusProxyAuthRequired)
 			return
 		}
-		if r.URL.Host != "" || repository != "" && !strings.HasPrefix(r.URL.Path, "/"+repository+".git/") {
+		if r.Method == http.MethodConnect { // never a tunnel
+			bridge.record("unavailable", bridgePassed)
+			http.Error(w, "subyard-github: "+bridgePassed, http.StatusForbidden)
+			return
+		}
+		served := r.URL.Scheme == "http" && strings.EqualFold(r.URL.Host, "github.com")
+		if repository != "" {
+			served = r.URL.Host == "" && strings.HasPrefix(r.URL.Path, "/"+repository+".git/")
+		}
+		if !served {
 			http.Error(w, "subyard-github: only GitHub repositories are served here", http.StatusForbidden)
 			return
 		}
@@ -115,8 +126,12 @@ func (bridge *gitBridge) refusal() (state, text string) {
 	return bridge.state, bridge.text
 }
 
-// explain prints the broker's last answer when it was a refusal.
+// explain prints the last answer when it was a refusal. A command without a
+// bridge has none.
 func (bridge *gitBridge) explain(output io.Writer) {
+	if bridge == nil {
+		return
+	}
 	if _, text := bridge.refusal(); text != "" {
 		fmt.Fprintln(output, "subyard-github: "+text)
 	}
@@ -133,61 +148,47 @@ func (bridge *gitBridge) authorization() string {
 // helperEnvironment pins one stock HTTP helper to the bridge. The environment
 // keeps the secret out of the process list.
 func (bridge *gitBridge) helperEnvironment(environment []string) []string {
-	result := make([]string, 0, len(environment)+4)
-	for _, entry := range environment {
-		key, _, _ := strings.Cut(entry, "=")
-		if !strings.HasPrefix(key, "GIT_TRACE") && key != "GIT_CURL_VERBOSE" && !strings.EqualFold(key, "no_proxy") {
-			result = append(result, entry)
-		}
-	}
-	parameters := []string{"credential.helper="}
-	for _, setting := range bridge.httpSettings("http." + bridge.target() + ".") {
-		parameters = append(parameters, setting[0]+"="+setting[1])
-	}
-	return withGitParameters(append(result, "no_proxy=*", "NO_PROXY=*", "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never"), parameters...)
+	scope := "http." + bridge.target() + "."
+	return withGitParameters(append(withoutGitTraces(environment), "no_proxy=*", "NO_PROXY=*", "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never"),
+		"credential.helper=", scope+"extraHeader=", scope+"extraHeader=Proxy-Authorization: "+bridge.authorization(),
+		scope+"proactiveAuth=none", scope+"emptyAuth=false", scope+"followRedirects=false")
 }
 
-// commandSettings routes HTTPS Git of a wrapped command, also Git that gh
-// starts. The rewrite keeps the host name, by which gh recognizes a remote. The
-// port is new for every command, so no saved setting for an address matches it.
+// commandSettings make the bridge the HTTP proxy for GitHub of a wrapped
+// command, also of Git that gh starts. The rewrite keeps the host name, by which
+// gh recognizes a remote. An address that Git does not rewrite, because it
+// rewrites only once, stays HTTPS and ends at the bridge's CONNECT answer.
 func (bridge *gitBridge) commandSettings() [][2]string {
-	host := "http://github.com:" + bridge.address[strings.LastIndex(bridge.address, ":")+1:]
-	settings := [][2]string{{"url." + host + "/.insteadOf", githubHTTPS}, {"http." + host + "/.curloptResolve", strings.TrimPrefix(host, "http://") + ":127.0.0.1"},
-		{"credential." + host + ".helper", ""}, {"credential.https://github.com.helper", ""}}
-	return append(settings, bridge.httpSettings("http."+host+"/.")...)
+	proxy := "http://subyard:" + bridge.secret + "@" + bridge.address
+	const plain, secure = "http.http://github.com/.", "http.https://github.com/."
+	return [][2]string{{"url.http://github.com/.insteadOf", "https://github.com/"},
+		{plain + "proxy", proxy}, {plain + "proxyAuthMethod", "basic"}, {secure + "proxy", proxy}, {secure + "proxyAuthMethod", "basic"},
+		{plain + "extraHeader", ""}, {plain + "proactiveAuth", "none"}, {plain + "emptyAuth", "false"}, {plain + "followRedirects", "false"},
+		{"credential.http://github.com.helper", ""}, {"credential.https://github.com.helper", ""},
+		{"credential.http://" + bridge.address + ".helper", ""}} // Git would save the proxy's password
 }
 
-// httpSettings identify the command to the bridge and nothing else. Settings of
-// the exact address win over every setting of the user.
-func (bridge *gitBridge) httpSettings(scope string) [][2]string {
-	return [][2]string{{scope + "extraHeader", ""}, {scope + "extraHeader", "Proxy-Authorization: " + bridge.authorization()},
-		{scope + "proactiveAuth", "none"}, {scope + "emptyAuth", "false"}, {scope + "followRedirects", "false"}}
-}
-
-// directGitHub makes curl connect to the bridge itself: an entry in no_proxy
-// also wins over http.proxy and remote.NAME.proxy.
-func directGitHub(environment []string) []string {
+// commandEnvironment drops what would keep Git from its proxy settings for
+// GitHub, and stops Git's structured trace from recording the proxy's password.
+func commandEnvironment(environment []string) []string {
 	result := make([]string, 0, len(environment)+2)
-	values := map[string]string{}
 	for _, entry := range environment {
 		key, value, _ := strings.Cut(entry, "=")
-		if key == "no_proxy" || key == "NO_PROXY" {
-			values[key] = value
+		switch key {
+		case "GIT_HTTP_PROXY_AUTHMETHOD":
 			continue
+		case "no_proxy", "NO_PROXY":
+			names := strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+			kept := slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+				return slices.Contains([]string{"*", "github.com", "com"}, strings.ToLower(strings.Trim(name, ".")))
+			})
+			if len(kept) != len(names) {
+				entry = key + "=" + strings.Join(kept, ",")
+			}
 		}
 		result = append(result, entry)
 	}
-	for key, other := range map[string]string{"no_proxy": "NO_PROXY", "NO_PROXY": "no_proxy"} {
-		value := values[key]
-		if value == "" {
-			value = values[other]
-		}
-		if value != "*" {
-			value = strings.TrimPrefix(value+",github.com", ",")
-		}
-		result = append(result, key+"="+value)
-	}
-	return result
+	return append(result, "GIT_TRACE2_CONFIG_PARAMS=none", "GIT_TRACE2_ENV_VARS=none")
 }
 
 // ghConfig gives gh the broker's socket, which it reads only from a file. The
@@ -207,22 +208,13 @@ func ghConfig(socket string) (directory string, remove func(), err error) {
 	if err = os.MkdirAll(base, 0o700); err != nil {
 		return "", nil, err
 	}
-	// No symlink and no directory of another user is opened, locked or removed.
+	// No symlink is opened, locked or removed.
 	lock := func(path string, how int) (*os.File, error) {
 		file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 		if err != nil {
 			return nil, err
 		}
-		info, err := file.Stat()
-		if err == nil {
-			if owner, ok := info.Sys().(*syscall.Stat_t); !ok || int(owner.Uid) != os.Geteuid() {
-				err = errors.New(path + " belongs to another user")
-			}
-		}
-		if err == nil {
-			err = syscall.Flock(int(file.Fd()), how)
-		}
-		if err != nil {
+		if err := syscall.Flock(int(file.Fd()), how); err != nil {
 			file.Close()
 			return nil, err
 		}
