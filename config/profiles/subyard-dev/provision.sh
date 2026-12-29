@@ -160,6 +160,15 @@ cache_environment() {
     "CARGO_HOME=$DEV_HOME/.cargo" "RUSTUP_HOME=$DEV_HOME/.rustup" \
     "SUBYARD_NPM_PUBLIC_CACHE=$SUBYARD_NPM_PUBLIC_CACHE"
 }
+# Rustup's installer adds Cargo's directory only to the developer's own shell files, which dotfiles
+# may replace. Other users' login shells do not search a directory that the developer writes.
+login_environment() {
+  local lines
+  mapfile -t lines < <(cache_environment)
+  printf 'export %s\n' "${lines[@]}"
+  # shellcheck disable=SC2016 # The login shell expands HOME and PATH.
+  printf '[ "${HOME-}" != "%s" ] || export PATH="%s/.cargo/bin:$PATH"\n' "$DEV_HOME" "$DEV_HOME"
+}
 check_environment() {
   local temporary status=0
   temporary="$(mktemp /tmp/subyard-dev-environment.XXXXXX)"
@@ -167,8 +176,8 @@ check_environment() {
   cmp -s "$temporary" "$SYSTEM_ROOT/etc/environment.d/60-subyard-dev.conf" || status=1
   while IFS= read -r line; do
     grep -Fxq "$line" "$SYSTEM_ROOT/etc/environment" 2>/dev/null || status=1
-    grep -Fxq "export $line" "$SYSTEM_ROOT/etc/profile.d/subyard-dev.sh" 2>/dev/null || status=1
   done < "$temporary"
+  cmp -s <(login_environment) "$SYSTEM_ROOT/etc/profile.d/subyard-dev.sh" || status=1
   rm -f -- "$temporary"
   return "$status"
 }
@@ -316,7 +325,7 @@ sed -i '/^# >>> subyard-dev >>>$/,/^# <<< subyard-dev <<<$/d' "$SYSTEM_ROOT/etc/
   printf '# <<< subyard-dev <<<\n'
 } >> "$SYSTEM_ROOT/etc/environment"
 cache_environment > "$SYSTEM_ROOT/etc/environment.d/60-subyard-dev.conf"
-cache_environment | sed 's/^/export /' > "$SYSTEM_ROOT/etc/profile.d/subyard-dev.sh"
+login_environment > "$SYSTEM_ROOT/etc/profile.d/subyard-dev.sh"
 chmod 0644 "$SYSTEM_ROOT/etc/environment" "$SYSTEM_ROOT/etc/environment.d/60-subyard-dev.conf" "$SYSTEM_ROOT/etc/profile.d/subyard-dev.sh"
 
 install -d -m 0755 "$SYSTEM_ROOT/usr/local/lib/subyard-dev" "$SYSTEM_ROOT/etc/systemd/system"

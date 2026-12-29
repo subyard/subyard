@@ -193,6 +193,10 @@ env -i PATH="$PATH" XDG_CONFIG_HOME="$tmp/agent-config" bash --noprofile --norc 
   '. "$1"; [ "$GOCACHE" = "$2" ] && [ "$GOMODCACHE" = "$3" ] && [ "$XDG_CONFIG_HOME" = "$4" ] && [ "$CARGO_HOME" = "$5/.cargo" ] && [ "$RUSTUP_HOME" = "$5/.rustup" ]' \
   sh "$tmp/system/etc/profile.d/subyard-dev.sh" "$test_cache" "$test_mod_cache" "$tmp/agent-config" "$tmp/home" \
   || fail "fresh isolated agent shell did not inherit absolute cache paths"
+# Only the developer's shell finds the Rust tools, whatever their own shell files contain.
+login_path() { env -i HOME="$1" PATH=/usr/bin:/bin sh -euc '. "$1"; printf %s "$PATH"' sh "$tmp/system/etc/profile.d/subyard-dev.sh"; }
+[ "$(login_path "$tmp/home")" = "$tmp/home/.cargo/bin:/usr/bin:/bin" ] || fail "developer shell does not find the Rust tools"
+[ "$(login_path /root)" = /usr/bin:/bin ] || fail "another user's shell searches the developer's directory"
 
 grep -Fxq 'update -qq' "$SUBYARD_DEV_APT_LOG" || fail "apt metadata was not refreshed"
 grep -Fxq 'install --no-remove -y -qq golang-go shellcheck jq ripgrep binutils curl ca-certificates pipx' "$SUBYARD_DEV_APT_LOG" \
