@@ -39,9 +39,9 @@ type proxyFixture struct {
 	now       time.Time
 	mints     int
 	mintDelay time.Duration
-	valid     string // the only token GitHub accepts
+	valid     map[string]string // the token GitHub accepts, by installation
 	installed func(repository string) bool
-	contents  string
+	contents  string // permission of every installation but the read-only one
 	seen      []*http.Request
 }
 
@@ -109,21 +109,37 @@ func (fixture *proxyFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		fmt.Fprintf(w, `{"id":8,"permissions":{"contents":%q}}`, contents)
+		id := installationOf(repository)
+		fmt.Fprintf(w, `{"id":%s,"permissions":{"contents":%q}}`, id, contentsOf(id, contents))
 		return
 	case strings.HasPrefix(r.URL.Path, "/app/installations/"):
 		time.Sleep(delay)
 		fixture.mu.Lock()
 		defer fixture.mu.Unlock()
 		fixture.mints++
-		fixture.valid = fmt.Sprintf("ghs_secret%d", fixture.mints)
-		fmt.Fprintf(w, `{"token":%q,"expires_at":%q,"permissions":{"contents":%q}}`, fixture.valid, fixture.now.Add(time.Hour).Format(time.RFC3339), contents)
+		id := strings.Split(r.URL.Path, "/")[3]
+		if fixture.valid == nil {
+			fixture.valid = map[string]string{}
+		}
+		fixture.valid[id] = fmt.Sprintf("ghs_secret%d", fixture.mints)
+		w.Header().Set("Link", "<mint>")
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Del("Link")
+		fmt.Fprintf(w, `{"token":%q,"expires_at":%q,"permissions":{"contents":%q}}`, fixture.valid[id], fixture.now.Add(time.Hour).Format(time.RFC3339), contentsOf(id, contents))
 		return
 	}
-	_, password, _ := r.BasicAuth()
+	_, token, basic := r.BasicAuth()
+	if !basic {
+		token = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	}
+	target := strings.TrimPrefix(r.URL.Path, "/repos")
 	fixture.mu.Lock()
 	fixture.seen = append(fixture.seen, r.Clone(context.Background()))
-	authorized := r.Header.Get("Authorization") == "Bearer "+fixture.valid || password == fixture.valid && password != ""
+	authorized := false
+	for id, valid := range fixture.valid {
+		// A token works only for the repositories of its own installation.
+		authorized = authorized || token == valid && (strings.Count(target, "/") < 2 || r.Host == "api.github.com" && target == r.URL.Path || id == installationOf(strings.TrimPrefix(target, "/")))
+	}
 	fixture.mu.Unlock()
 	if !strings.HasPrefix(r.Host, "cdn") && !authorized {
 		w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)
@@ -131,6 +147,20 @@ func (fixture *proxyFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer(w, r)
+}
+
+func installationOf(repository string) string {
+	if strings.HasPrefix(repository, "reader/") {
+		return "12"
+	}
+	return "8"
+}
+
+func contentsOf(installation, contents string) string {
+	if installation == "12" {
+		return "read"
+	}
+	return contents
 }
 
 func (fixture *proxyFixture) requests() []*http.Request {
@@ -189,6 +219,8 @@ func TestProxyRefusesEverythingOutsideItsContract(t *testing.T) {
 	fixture := newProxyFixture(t)
 	selector := "Authorization: " + selectorFor("owner/repo") + "\r\n"
 	for name, raw := range map[string]string{
+		"method override":         "POST /user HTTP/1.1\r\nHost: api.github.com\r\nContent-Length: 0\r\nX-HTTP-Method-Override: DELETE\r\n" + selector,
+		"partial content":         "PUT /user HTTP/1.1\r\nHost: api.github.com\r\nContent-Length: 0\r\nContent-Range: bytes 0-1/9\r\n" + selector,
 		"other host":              "GET / HTTP/1.1\r\nHost: example.com\r\n" + selector,
 		"host with port":          "GET /user HTTP/1.1\r\nHost: api.github.com:443\r\n" + selector,
 		"host suffix":             "GET /user HTTP/1.1\r\nHost: api.github.com.evil.test\r\n" + selector,
@@ -262,7 +294,7 @@ func TestProxyRebuildsTheRequestAndCleansTheAnswer(t *testing.T) {
 	})
 	request, _ := http.NewRequest("PUT", "http://api.github.com/repos/owner/repo/contents/a%2Fb?ref=x%26y", strings.NewReader("payload"))
 	request.Header = http.Header{"Authorization": {selectorFor("owner/repo")}, "Accept": {"application/json"}, "Cookie": {"a=b"}, "X-Forwarded-For": {"1.2.3.4"},
-		"Proxy-Authorization": {"Basic eDp5"}, "X-Http-Method-Override": {"DELETE"}, "User-Agent": {"gh"}}
+		"Proxy-Authorization": {"Basic eDp5"}, "User-Agent": {"gh"}}
 	response, err := fixture.client().Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -379,10 +411,10 @@ func TestProxyHoldsOneTokenPerRepositoryAndConnection(t *testing.T) {
 	expect("removed App connection", 503, 3)
 	fixture.set(func() { fixture.loadErr = nil })
 	expect("restored App connection", 200, 4)
-	fixture.set(func() { fixture.valid = "revoked" })
+	fixture.set(func() { fixture.valid = nil })
 	expect("a read repeats after 401", 200, 5)
 
-	fixture.set(func() { fixture.valid = "revoked" })
+	fixture.set(func() { fixture.valid = nil })
 	before := len(fixture.requests())
 	response, _ := fixture.do(t, "POST", "http://api.github.com/graphql", strings.NewReader("{}"))
 	if response.StatusCode != 401 || len(fixture.requests()) != before+1 || fixture.minted() != 5 {

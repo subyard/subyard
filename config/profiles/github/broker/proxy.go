@@ -36,8 +36,12 @@ const (
 
 	proxyUnconfigured = "GitHub App is not configured on the owner host; run yard profile setup github there"
 
-	proxyIdle        = 5 * time.Minute
-	proxyConnections = 32
+	proxyIdle     = 5 * time.Minute
+	proxyGrace    = 10 * time.Second // for the rest of a request after its answer
+	proxyRequests = 32
+	// More connections than requests, so the owner's check of the broker always
+	// finds one. Each may hold 2 MiB of unread data in its SSH window.
+	proxyConnections = 48
 	proxyHeaderBytes = 32 << 10
 	proxyRedirects   = 3
 	heldTokens       = 64
@@ -49,7 +53,11 @@ var (
 	errProxyMode      = errors.New("this yard's GitHub broker is in proxy mode and gives out no tokens; run yard migrate on the owner host, then repeat the command")
 	proxyMethods      = []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}
 	proxyRequest      = []string{"Accept", "Accept-Encoding", "Content-Type", "Content-Encoding", "User-Agent", "X-Github-Api-Version",
-		"Graphql-Features", "If-None-Match", "If-Modified-Since", "Git-Protocol", "Time-Zone", "Range"}
+		"Graphql-Features", "X-Github-Next-Global-Id", "Git-Protocol", "Time-Zone", "Prefer", "Content-Md5", "Digest", "Content-Digest", "Repr-Digest"}
+	// Without these a request would mean something else; downloads get them too.
+	proxyConditions = []string{"Range", "If-Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"}
+	// These change what a request does and no GitHub client needs them.
+	proxyRefused      = []string{"Content-Range", "X-Http-Method-Override", "X-Http-Method", "X-Method-Override"}
 	proxyResponseDrop = []string{"Set-Cookie", "Www-Authenticate", "Alt-Svc", "Strict-Transport-Security", proxyHeader, refusalHeader}
 	// A percent sign never matches, so no encoded dot or slash reaches GitHub.
 	proxyGitPath = regexp.MustCompile(`^/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/(info/refs|git-upload-pack|git-receive-pack)$`)
@@ -95,10 +103,11 @@ type githubProxy struct {
 	idle             time.Duration
 	journal          io.Writer
 	tokens           tokenStore
+	active           chan struct{} // one entry per request to GitHub
 }
 
 func newGitHubProxy(load func() (*Issuer, error)) *githubProxy {
-	return &githubProxy{load: load, github: upstreamTransport(false), download: upstreamTransport(true), idle: proxyIdle, journal: os.Stderr}
+	return &githubProxy{load: load, github: upstreamTransport(false), download: upstreamTransport(true), idle: proxyIdle, journal: os.Stderr, active: make(chan struct{}, proxyRequests)}
 }
 
 // refusal is an answer of the broker itself: one line that names the next step.
@@ -136,6 +145,11 @@ func (proxy *githubProxy) refuse(w http.ResponseWriter, r *http.Request, answer 
 func (proxy *githubProxy) target(r *http.Request) (repository, operation string, denied *refusal) {
 	if r.URL.IsAbs() || r.URL.Host != "" || !strings.HasPrefix(r.URL.Path, "/") || r.Header.Get("Upgrade") != "" || !slices.Contains(proxyMethods, r.Method) {
 		return "", "", policyRefusal("this kind of request is not proxied; use gh or git over HTTPS")
+	}
+	for _, name := range proxyRefused {
+		if len(r.Header.Values(name)) > 0 {
+			return "", "", policyRefusal("the header " + name + " is not proxied; send the request without it")
+		}
 	}
 	switch r.Host {
 	case "api.github.com", "uploads.github.com":
@@ -220,10 +234,24 @@ func (proxy *githubProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		proxy.refuse(w, r, denied)
 		return
 	}
+	select {
+	case proxy.active <- struct{}{}:
+		defer func() { <-proxy.active }()
+	default:
+		proxy.refuse(w, r, &refusal{http.StatusServiceUnavailable, "unavailable", fmt.Sprintf("this yard already has %d GitHub requests in progress; repeat the command when some have finished", proxyRequests)})
+		return
+	}
 	controller := http.NewResponseController(w)
 	if errors.Join(controller.SetReadDeadline(time.Time{}), controller.SetWriteDeadline(time.Time{})) != nil {
 		panic(http.ErrAbortHandler)
 	}
+	// The server still reads the rest of an unfinished request, and sends the
+	// answer only after that.
+	defer func() {
+		grace := min(proxy.idle, proxyGrace)
+		_ = controller.SetReadDeadline(time.Now().Add(grace))
+		_ = controller.SetWriteDeadline(time.Now().Add(2 * grace))
+	}()
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
 	timer := time.AfterFunc(proxy.idle, func() {
@@ -235,7 +263,7 @@ func (proxy *githubProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer timer.Stop()
 	moved := func() { timer.Reset(proxy.idle) }
 
-	exchange := &proxyExchange{proxy: proxy, issuer: issuer, repository: repository, operation: operation, host: r.Host}
+	exchange := &proxyExchange{proxy: proxy, issuer: issuer, repository: repository, operation: operation, host: r.Host, ctx: ctx}
 	request := r.WithContext(ctx)
 	request.Body = &movingBody{r.Body, moved}
 	(&httputil.ReverseProxy{
@@ -245,7 +273,7 @@ func (proxy *githubProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Rewrite: func(out *httputil.ProxyRequest) {
 			out.Out.URL = &url.URL{Scheme: "https", Host: r.Host, Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: r.URL.RawQuery}
 			out.Out.Host, out.Out.Trailer, out.Out.Header = r.Host, nil, http.Header{}
-			for _, name := range proxyRequest {
+			for _, name := range slices.Concat(proxyRequest, proxyConditions) {
 				if values := r.Header.Values(name); len(values) > 0 {
 					out.Out.Header[name] = values
 				}
@@ -294,9 +322,25 @@ type proxyExchange struct {
 	proxy                       *githubProxy
 	issuer                      *Issuer
 	repository, operation, host string
+	ctx                         context.Context // without the trace that would pass 1xx answers on
 }
 
 func (exchange *proxyExchange) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := exchange.send(request.WithContext(exchange.ctx))
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode == http.StatusSwitchingProtocols {
+		response.Body.Close()
+		return nil, errors.New("unexpected protocol switch")
+	}
+	// The transport writes late trailers into its own response, not into a copy.
+	answer := *response
+	answer.Trailer = nil
+	return &answer, nil
+}
+
+func (exchange *proxyExchange) send(request *http.Request) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
 		token, err := exchange.proxy.tokens.get(request.Context(), exchange.issuer, exchange.repository, exchange.operation)
 		if err != nil {
@@ -349,9 +393,9 @@ func (exchange *proxyExchange) follow(request *http.Request, response *http.Resp
 			return nil, errRedirectTarget
 		}
 		next := (&http.Request{Method: request.Method, URL: target, Host: target.Host, Header: http.Header{}}).WithContext(request.Context())
-		for _, name := range []string{"User-Agent", "Range"} {
-			if value := request.Header.Get(name); value != "" {
-				next.Header.Set(name, value)
+		for _, name := range append([]string{"User-Agent"}, proxyConditions...) {
+			if values := request.Header.Values(name); len(values) > 0 {
+				next.Header[name] = values
 			}
 		}
 		if response, err = exchange.proxy.download.RoundTrip(next); err != nil {
@@ -376,15 +420,22 @@ type heldToken struct {
 func (store *tokenStore) reset(connection string) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
+	store.use(connection)
+}
+
+// use needs the lock.
+func (store *tokenStore) use(connection string) {
 	if store.connection != connection {
 		store.connection, store.held = connection, nil
 	}
 }
 
 func (store *tokenStore) get(ctx context.Context, issuer *Issuer, repository, operation string) (Token, error) {
-	store.reset(issuer.connection)
 	key := strings.ToLower(repository) + " " + operation
 	store.mu.Lock()
+	// The connection check and the lookup are one step: a mint of an earlier
+	// connection keeps its own entry, which nothing finds any more.
+	store.use(issuer.connection)
 	entry := store.held[key]
 	if entry == nil {
 		if store.held == nil || len(store.held) >= heldTokens {

@@ -157,6 +157,7 @@ func serveSSH(ctx context.Context, cfg RuntimeConfig) error {
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 10 * time.Second, MaxHeaderBytes: 4096}
 	if cfg.AccessMode == accessProxy {
 		// The proxy lifts the deadlines of a transfer and ends it when it stalls.
+		// It limits the requests itself; the slots only bound idle connections.
 		server.Handler, server.MaxHeaderBytes = newGitHubProxy(load), proxyHeaderBytes
 		listener.slots = make(chan struct{}, proxyConnections)
 	}
