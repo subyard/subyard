@@ -419,9 +419,14 @@ func (exchange *proxyExchange) follow(request *http.Request, response *http.Resp
 		}
 		// gh release download --archive recognizes this address and corrects it
 		// itself, but only when it follows the redirect.
-		if segments := strings.Split(target.Path, "/"); target.Host == "codeload.github.com" && len(segments) > 3 && request.Header.Get("Accept") == ghArchiveAccept {
-			segments[3] = strings.TrimPrefix(segments[3], "legacy.")
-			target.Path, target.RawPath = strings.Join(segments, "/"), ""
+		if target.Host == "codeload.github.com" && request.Header.Get("Accept") == ghArchiveAccept {
+			for _, path := range []*string{&target.Path, &target.RawPath} { // the second keeps an encoded tag name
+				segments := strings.SplitN(*path, "/", 5)
+				if len(segments) == 5 && (segments[3] == "legacy.zip" || segments[3] == "legacy.tar.gz") {
+					segments[3] = strings.TrimPrefix(segments[3], "legacy.")
+					*path = strings.Join(segments, "/")
+				}
+			}
 		}
 		next := (&http.Request{Method: request.Method, URL: target, Host: target.Host, Header: http.Header{}}).WithContext(request.Context())
 		for _, name := range append([]string{"User-Agent"}, proxyConditions...) {

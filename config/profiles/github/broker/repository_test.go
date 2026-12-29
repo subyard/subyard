@@ -67,6 +67,7 @@ func TestRepositoryFailuresAreSafeAndDoNotFallBack(t *testing.T) {
 		want                     error
 	}{
 		{"not installed", "upstream-secret", 404, 0, errRepositoryUnavailable},
+		{"unreadable 404", strings.Repeat("s", maxResponse+1), 404, 0, errInstallationLookup},
 		{"unauthorized", "upstream-secret", 401, 0, errInstallationLookup},
 		{"redirect", "upstream-secret", 301, 0, errInstallationLookup},
 		{"invalid id", `{"id":0}`, 200, 0, errInstallationLookup},

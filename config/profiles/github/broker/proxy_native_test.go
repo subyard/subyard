@@ -542,13 +542,13 @@ func TestNativeGh(t *testing.T) {
 			_, _ = w.Write(large)
 		case r.Host == "codeload.github.com":
 			name := "legacy-name.zip"
-			if path == "/owner/repo/zip/refs/tags/v1" {
+			if r.RequestURI == "/owner/repo/zip/refs/tags/legacy.v1%2Fa?token=SIGNED" {
 				name = "repo-1.zip"
 			}
 			w.Header().Set("Content-Disposition", "attachment; filename="+name)
 			_, _ = io.WriteString(w, name)
 		case strings.HasPrefix(path, repo+"/zipball/"):
-			http.Redirect(w, r, "https://codeload.github.com/owner/repo/legacy.zip/refs/tags/v1", http.StatusFound)
+			http.Redirect(w, r, "https://codeload.github.com/owner/repo/legacy.zip/refs/tags/legacy.v1%2Fa?token=SIGNED", http.StatusFound)
 		case r.Host == "uploads.github.com":
 			count, _ := io.Copy(io.Discard, r.Body)
 			uploaded.Store(count)
