@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.45.0
 
 - The GitHub remote helper supports Git 2.43's object-format negotiation, SHA-256 repositories,
   and partial clones with on-demand object fetching and `git fetch --refetch`.
