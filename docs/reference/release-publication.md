@@ -345,7 +345,9 @@ After verification and freezing, preparation signs a SLSA build provenance attes
 file in `.build/release/`, bound to the `release.yml` run. Published assets keep these bytes, so
 the attestation covers them. Provenance exists only from the first release prepared with this
 workflow; 0.33.0 and older releases have none. The installer does not verify attestations; verify
-a downloaded asset with the GitHub CLI:
+a downloaded asset with the GitHub CLI. Both commands need the Sigstore servers, so run them on the owner
+host or in a yard with `GITHUB_ACCESS_MODE=token`; [proxy mode](../github.md#proxy-mode-app-tokens-stay-on-the-owner)
+does not reach those servers:
 
 ```sh
 gh attestation verify FILE --repo subyard/subyard \

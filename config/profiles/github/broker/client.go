@@ -250,6 +250,10 @@ func runChild(ctx context.Context, client Client, command []string, token, repos
 			return 124
 		}
 		bridge.explain(stderr)
+		if client.Proxy && len(command) > 2 && filepath.Base(command[0]) == "gh" &&
+			(command[1] == "attestation" || command[1] == "release" && strings.HasPrefix(command[2], "verify")) {
+			fmt.Fprintln(stderr, "subyard-github: gh "+command[1]+" "+command[2]+" needs the Sigstore servers, which the broker does not proxy; run it on the owner host or in a yard in token mode")
+		}
 		var exitError *exec.ExitError
 		if errors.As(err, &exitError) {
 			return exitError.ExitCode()

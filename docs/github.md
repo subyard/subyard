@@ -312,6 +312,10 @@ identities and no repeated push. These differences remain:
   inside `run`. It is removed when the command ends; one left by a killed command is removed by the
   next `run`.
 - `subyard-github credential get` is refused. Git LFS is not proxied.
+- `gh attestation verify` and `gh release verify` also need the Sigstore servers, which the broker does not
+  proxy. Run them on the owner host or in a yard in token mode.
+- Git inside `run` reads a public repository without the App: when no installation covers the repository,
+  the broker sends clone and fetch requests without a token. Pushes and `gh` still need the App there.
 - A repository that was renamed on GitHub must be addressed by its new name.
 - Inside `run`, Git reaches `https://github.com/OWNER/REPO` through the broker; there it shows the address
   as `http://github.com/...`, the saved remote does not change. Entries of `NO_PROXY` that cover
@@ -322,7 +326,8 @@ identities and no repeated push. These differences remain:
 - Your own routes stay yours: SSH addresses and rewrites to SSH, a mirror on another host, a proxy set for
   one remote (`remote.NAME.proxy`) and one set for a narrower address than `https://github.com/` do not use the
   broker. Remove such a setting if the repository should go through it.
-- Git reaches the broker over loopback `http`. If you set `GIT_ALLOW_PROTOCOL` or `protocol.*.allow`, include `http`.
+- Inside `run`, Git reaches the broker over loopback `http`. If you set `GIT_ALLOW_PROTOCOL` or `protocol.*.allow`
+  there, include `http`. With `broker-first` and `broker-last`, ordinary Git needs only `subyard-github`.
 - Downloads that GitHub redirects to its storage are followed by the broker without credentials and
   only to public addresses. The proxy variables of the owner's environment are not used, so the owner
   host needs direct access to GitHub.

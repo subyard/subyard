@@ -146,10 +146,11 @@ func (bridge *gitBridge) authorization() string {
 }
 
 // helperEnvironment pins one stock HTTP helper to the bridge. The environment
-// keeps the secret out of the process list.
+// keeps the secret out of the process list. The child only talks to the bridge,
+// so it may use http also where the caller's GIT_ALLOW_PROTOCOL does not list it.
 func (bridge *gitBridge) helperEnvironment(environment []string) []string {
 	scope := "http." + bridge.target() + "."
-	return withGitParameters(append(withoutGitTraces(environment), "no_proxy=*", "NO_PROXY=*", "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never"),
+	return withGitParameters(append(withoutGitTraces(environment), "no_proxy=*", "NO_PROXY=*", "GIT_ALLOW_PROTOCOL=http", "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never"),
 		"credential.helper=", scope+"extraHeader=", scope+"extraHeader=Proxy-Authorization: "+bridge.authorization(),
 		scope+"proactiveAuth=none", scope+"emptyAuth=false", scope+"followRedirects=false")
 }

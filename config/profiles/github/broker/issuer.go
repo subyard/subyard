@@ -223,7 +223,7 @@ func (issuer *Issuer) issueRepository(ctx context.Context, repository, operation
 	installationID := issuer.cfg.InstallationID
 	if repository != "" {
 		data, status, lookupErr := issuer.appRequest(ctx, assertion, http.MethodGet, "/repos/"+repository+"/installation", nil)
-		if status == http.StatusNotFound {
+		if lookupErr == nil && status == http.StatusNotFound {
 			return Token{}, errRepositoryUnavailable
 		}
 		if lookupErr != nil || status != http.StatusOK {

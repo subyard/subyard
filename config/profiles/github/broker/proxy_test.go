@@ -33,16 +33,18 @@ type proxyFixture struct {
 	journal lockedBuffer
 	answer  http.HandlerFunc // authorized requests, downloads included
 
-	mu        sync.Mutex
-	loadErr   error
-	config    Config
-	now       time.Time
-	mints     int
-	mintDelay time.Duration
-	valid     map[string]string // the token GitHub accepts, by installation
-	installed func(repository string) bool
-	contents  string // permission of every installation but the read-only one
-	seen      []*http.Request
+	mu           sync.Mutex
+	loadErr      error
+	config       Config
+	now          time.Time
+	mints        int
+	mintDelay    time.Duration
+	public       string            // the repository that GitHub shows without a token
+	lookupStatus int               // of the installation lookup, instead of its answer
+	valid        map[string]string // the token GitHub accepts, by installation
+	installed    func(repository string) bool
+	contents     string // permission of every installation but the read-only one
+	seen         []*http.Request
 }
 
 type lockedBuffer struct {
@@ -70,7 +72,7 @@ func newProxyFixture(t *testing.T) *proxyFixture {
 	t.Cleanup(server.Close)
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
-	names := map[string]bool{"api.github.com": true, "uploads.github.com": true, "github.com": true, "cdn.test": true, "cdn2.test": true}
+	names := map[string]bool{"api.github.com": true, "uploads.github.com": true, "github.com": true, "codeload.github.com": true, "cdn.test": true, "cdn2.test": true}
 	reroute := func(transport *http.Transport) *http.Transport {
 		real := transport.DialContext
 		transport.TLSClientConfig = &tls.Config{RootCAs: roots, ServerName: "example.com"} // the name in the certificate of httptest
@@ -100,11 +102,15 @@ func newProxyFixture(t *testing.T) *proxyFixture {
 
 func (fixture *proxyFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fixture.mu.Lock()
-	installed, delay, contents, answer := fixture.installed, fixture.mintDelay, fixture.contents, fixture.answer
+	installed, delay, contents, answer, public, lookupStatus := fixture.installed, fixture.mintDelay, fixture.contents, fixture.answer, fixture.public, fixture.lookupStatus
 	fixture.mu.Unlock()
 	repository, lookup := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/repos/"), "/installation")
 	switch {
 	case r.Host == "api.github.com" && lookup:
+		if lookupStatus != 0 {
+			w.WriteHeader(lookupStatus)
+			return
+		}
 		if !installed(repository) {
 			http.NotFound(w, r)
 			return
@@ -141,7 +147,11 @@ func (fixture *proxyFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		authorized = authorized || token == valid && (strings.Count(target, "/") < 2 || r.Host == "api.github.com" && target == r.URL.Path || id == installationOf(strings.TrimPrefix(target, "/")))
 	}
 	fixture.mu.Unlock()
-	if !strings.HasPrefix(r.Host, "cdn") && !authorized {
+	if r.Host == "github.com" && len(r.Header.Values("Authorization")) == 0 {
+		repository, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), ".git/")
+		authorized = public != "" && repository == public && !strings.Contains(r.URL.String(), "receive-pack")
+	}
+	if !strings.HasPrefix(r.Host, "c") && !authorized { // cdn and codeload need no token
 		w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)
 		http.Error(w, "Bad credentials", http.StatusUnauthorized)
 		return
