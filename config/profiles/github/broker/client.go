@@ -375,10 +375,13 @@ func RunClient(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		if args[1] != "get" {
 			return 0
 		}
-		// Without quit, Git would go on to askpass or a prompt.
+		// Inside run, Git must not go on to askpass or a prompt. Elsewhere the
+		// user's own helpers may follow this one.
 		refuse := func(reason any) int {
 			fmt.Fprintln(stderr, "github-broker:", reason)
-			fmt.Fprintln(stdout, "quit=1")
+			if os.Getenv(runContext) != "" {
+				fmt.Fprintln(stdout, "quit=1")
+			}
 			return 1
 		}
 		if client.Proxy {

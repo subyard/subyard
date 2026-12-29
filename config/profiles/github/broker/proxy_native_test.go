@@ -650,9 +650,12 @@ func TestNativeGhChecksOutPullRequestsWithTheRouter(t *testing.T) {
 			}
 		}
 	}
-	output, code := yard.run("sh", "-c", "printf 'protocol=https\\nhost=github.com\\n\\n' | subyard-github credential get")
-	if code == 0 || !strings.Contains(output, "quit=1\n") {
-		t.Errorf("credential get = %d %s", code, output)
+	// Only inside run does a refusal stop Git; elsewhere the user's next helper follows.
+	ask := "printf 'protocol=https\\nhost=github.com\\n\\n' | subyard-github credential get"
+	for command, stops := range map[string]bool{ask: false, "SUBYARD_GITHUB_RUN_CONTEXT_V1=x; export SUBYARD_GITHUB_RUN_CONTEXT_V1; " + ask: true} {
+		if output, code := yard.run("sh", "-c", command); code == 0 || strings.Contains(output, "quit=1\n") != stops {
+			t.Errorf("%s = %d %s", command, code, output)
+		}
 	}
 	if _, err := os.Stat(root + "/asked"); err == nil || transfers() != before {
 		t.Error("a refused command asked for another login or reached GitHub")
