@@ -397,6 +397,8 @@ the controller and carries broker requests, ADB and media over SSH to the select
 L1 agents share the yard's `/srv/cache/gradle`. Each L2 environment keeps its own writable Gradle
 home at `/home/dev/.gradle` in that container; it survives container stops and is discarded when
 the environment is recreated. A writable Gradle cache is never shared across container boundaries.
+In the yard's cache, Gradle 8.0 and newer removes created files and build cache entries unused for 3 days instead of its default 7
+(recent versions free transforms about a day later); a retention in your own `init.d` script wins. Change the default with `yard -Y NAME config set GRADLE_CACHE_RETENTION_DAYS 5 --scope yard`, then `yard -Y NAME provision android`.
 
 ## View from a Linux laptop
 

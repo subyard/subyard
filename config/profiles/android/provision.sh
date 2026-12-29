@@ -27,6 +27,7 @@ export ANDROID_API JDK_VERSION
 ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/srv/cache/android-sdk}"
 # profile.conf's GRADLE_USER_HOME is for L2; L1 agents share this yard-local cache.
 GRADLE_USER_HOME="${YARD_GRADLE_USER_HOME:-/srv/cache/gradle}"
+GRADLE_CACHE_RETENTION_DAYS="${GRADLE_CACHE_RETENTION_DAYS:-3}"
 DEV_USER="${DEV_USER:-dev}"
 JDK_HOME="/opt/jdk-${JDK_VERSION}"
 PUBLIC_ROOT="${ANDROID_PUBLIC_ROOT:-$ANDROID_SDK_ROOT/.subyard}"
@@ -62,6 +63,8 @@ if [ "$check_only" -eq 1 ]; then
   expected_owner="$(id -u "$DEV_USER"):$(id -g "$DEV_USER")"
   [ -d "$gradle_root" ] && [ ! -L "$gradle_root" ] \
     && [ "$(stat -c '%u:%g' "$gradle_root" 2>/dev/null)" = "$expected_owner" ] || changed=1
+  gradle_init="$gradle_root/$ANDROID_GRADLE_RETENTION_INIT"
+  [ ! -L "$gradle_init" ] && android_gradle_retention_script "$GRADLE_CACHE_RETENTION_DAYS" | cmp -s - "$gradle_init" || changed=1
   [ "$(docker image inspect -f '{{.Config.User}}' subyard-android-env:1 2>/dev/null)" = "$expected_owner" ] || changed=1
   profile_env="$(rooted /etc/profile.d/subyard-android.sh)"
   [ -f "$profile_env" ] && [ ! -L "$profile_env" ] \
@@ -236,5 +239,8 @@ fi
 bash "$PROFILE_DIR/pool-install.sh"
 
 skill_delivery apply
+
+# Last, so that an unusable init.d does not hold back the toolchain environment and the pool.
+android_install_gradle_retention "$GRADLE_USER_HOME" "$GRADLE_CACHE_RETENTION_DAYS"
 
 echo "android provision OK: jdk=$("$JDK_HOME/bin/java" -version 2>&1 | sed -n '1p') sdk=$ANDROID_SDK_ROOT api=$ANDROID_API"

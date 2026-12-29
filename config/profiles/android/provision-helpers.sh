@@ -144,6 +144,37 @@ PYIDLE
   return 78
 }
 
+# Sorts before the file name of Gradle's documentation, so the developer's own retention wins.
+ANDROID_GRADLE_RETENTION_INIT=init.d/00-subyard-cache-retention.gradle
+
+# Prints the init script that shortens Gradle's own 7-day retention. Gradle before 8.0 has no such setting.
+android_gradle_retention_script() { # <days>
+  cat <<EOF
+// Managed by Subyard; provisioning replaces changes. Set GRADLE_CACHE_RETENTION_DAYS instead.
+if (GradleVersion.current() >= GradleVersion.version('8.0')) {
+    beforeSettings { settings ->
+        settings.caches.createdResources.removeUnusedEntriesAfterDays = $1
+        // Gradle 8.8 moved the build cache's retention into caches.
+        def buildCache = settings.caches.hasProperty('buildCache') ? settings.caches.buildCache : settings.buildCache.local
+        buildCache.removeUnusedEntriesAfterDays = $1
+    }
+}
+EOF
+}
+
+# The developer owns the Gradle home and may link init.d elsewhere, so the developer writes the file.
+android_install_gradle_retention() { # <Gradle home> <days>
+  local target="$1/$ANDROID_GRADLE_RETENTION_INIT" as_dev=()
+  [ "$(id -un)" = "$DEV_USER" ] || as_dev=(runuser -u "$DEV_USER" --)
+  # shellcheck disable=SC2016 # The inner shell expands its own arguments.
+  "${as_dev[@]}" bash -c 'mkdir -p -- "${1%/*}" && tmp="$(mktemp -- "$1.XXXXXX")" || exit
+    printf "%s\n" "$2" > "$tmp" && chmod 0644 -- "$tmp" && mv -fT -- "$tmp" "$1" || { rm -f -- "$tmp"; exit 1; }' \
+    android-gradle "$target" "$(android_gradle_retention_script "$2")" 2>/dev/null && return
+  printf 'subyard-adapter-refusal-v1 %s cannot write %.300s. Make its directory writable for %s, then retry provisioning.\n' \
+    "$DEV_USER" "$target" "$DEV_USER" >&2
+  return 78
+}
+
 # provision.sh loads the shared download helper; these lines name the stage and its time.
 android_download() { # <url> <destination> <stage> <checksum>
   local status=0 stage="$3" started=$SECONDS
