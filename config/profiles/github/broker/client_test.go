@@ -20,7 +20,31 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "_github-client" {
 		os.Exit(RunClient(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
-	os.Exit(m.Run())
+	if len(os.Args) > 1 && os.Args[1] == "_github-git-remote" {
+		os.Exit(RunGitRemote(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
+	os.Exit(runIsolated(m))
+}
+
+// runIsolated keeps the caller's Git and gh settings, and its broker, out.
+func runIsolated(m *testing.M) int {
+	home, err := os.MkdirTemp("", "github-broker-test-")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(home)
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		for _, prefix := range []string{"GIT_", "GH_", "GITHUB_", "XDG_", "SUBYARD_GITHUB_"} {
+			if strings.HasPrefix(key, prefix) {
+				os.Unsetenv(key)
+			}
+		}
+	}
+	os.Setenv("HOME", home)
+	os.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	return m.Run()
 }
 
 func brokerServer(t *testing.T, handler http.Handler) string {

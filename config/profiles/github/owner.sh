@@ -48,14 +48,15 @@ render_runtime() {
   jq -n --arg app "$app_config" --argjson port "$SSH_PORT" --arg dev "$DEV_USER" \
     --arg key "${SUBYARD_KEYS_CONSUMER_ROOT:-$SUBYARD_CONFIG_HOME/generated}/github/connection.json" \
     --arg identity "$SUBYARD_HOME/ssh/id_ed25519" --arg known "$SUBYARD_HOME/ssh/known_hosts" \
-    '{app_config:$app,key_file:$key,ssh_port:$port,developer:$dev,identity_file:$identity,known_hosts_file:$known}'
+    --arg mode "${GITHUB_ACCESS_MODE:-token}" \
+    '{app_config:$app,key_file:$key,ssh_port:$port,developer:$dev,identity_file:$identity,known_hosts_file:$known,access_mode:$mode}'
 }
 render_unit() {
   printf '%s\n' "$marker"
   printf '# engine: %s\n' "$(sha256sum "$engine" | cut -d' ' -f1)"
   cat <<UNIT
 [Unit]
-Description=Subyard GitHub token broker ($yard)
+Description=Subyard GitHub broker ($yard)
 StartLimitIntervalSec=0
 [Service]
 ExecStart="$(unit_quote "$broker_engine")" _github-broker "$(unit_quote "$runtime_file")"
@@ -64,7 +65,8 @@ RestartSec=5
 TimeoutStopSec=10
 UMask=0077
 LimitCORE=0
-MemoryMax=128M
+MemoryMax=256M
+Environment=GOMEMLIMIT=192MiB
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
@@ -108,7 +110,8 @@ fi
 guest_hook() {
   tar -C "$profile_dir" -cf - provision.sh git_wiring.py SKILL.md skills.json bin/subyard-github bin/git-remote-subyard-github \
     -C "$root/config/skills" --transform='s,^deliver.py$,agent-skills.py,' deliver.py | incus exec "$YARD_INSTANCE_NAME" --project "$INCUS_PROJECT" \
-    --env DEV_USER="$DEV_USER" --env GITHUB_GIT_MODE="${GITHUB_GIT_MODE:-off}" -- bash -euo pipefail -c '
+    --env DEV_USER="$DEV_USER" --env GITHUB_GIT_MODE="${GITHUB_GIT_MODE:-off}" \
+    --env GITHUB_ACCESS_MODE="${GITHUB_ACCESS_MODE:-token}" -- bash -euo pipefail -c '
       bundle="$(mktemp -d /tmp/subyard-github.XXXXXX)"
       trap '\''rm -rf -- "$bundle"'\'' EXIT
       tar -xf - -C "$bundle"
@@ -120,11 +123,17 @@ guest_status() {
   incus exec "$YARD_INSTANCE_NAME" --project "$INCUS_PROJECT" \
     -- runuser -u "$DEV_USER" -- /usr/local/bin/subyard-github status "$@"
 }
+# The running broker names the mode it loaded: files alone cannot tell whether an
+# interrupted run ever restarted it.
 guest_runtime_current() {
-  local wanted
+  local wanted loaded
+  runtime_reason=transport-unavailable
   wanted="$(sha256sum "$engine" | cut -d' ' -f1)"
-  guest_status --runtime | jq -e --arg wanted "$wanted" \
-    '.protocol == 1 and .broker_sha256 == $wanted and .client_sha256 == $wanted' >/dev/null
+  loaded="$(guest_status --runtime)" || return 1
+  jq -e --arg wanted "$wanted" \
+    '.protocol == 1 and .broker_sha256 == $wanted and .client_sha256 == $wanted' >/dev/null <<<"$loaded" || return 1
+  runtime_reason="loaded-configuration-mismatch"
+  jq -e --arg mode "${GITHUB_ACCESS_MODE:-token}" '(.mode // "token") == $mode' >/dev/null <<<"$loaded"
 }
 
 # Startup observes the installed transport independently of candidate payload drift.
@@ -266,8 +275,10 @@ if [ "$mode" = check ]; then
   linger_enabled || exit 1
   [ "${SUBYARD_PROFILE_STOPPED:-0}" != 1 ] || exit 0
   user_systemctl is-active --quiet "$unit" 2>/dev/null || check_drift unit-inactive
+  # An interrupted run may have left the manager with the previous unit limits.
+  [ "$(user_systemctl show "$unit" --property=NeedDaemonReload --value)" != yes ] || check_drift loaded-configuration-mismatch
   guest_payload_current || exit 1
-  guest_runtime_current >/dev/null 2>&1 || check_drift transport-unavailable
+  guest_runtime_current >/dev/null 2>&1 || check_drift "$runtime_reason"
   exit
 fi
 

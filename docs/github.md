@@ -1,7 +1,8 @@
 # GitHub App access
 
 The `github` profile installs the ordinary `gh` CLI and a small Subyard client for short-lived
-GitHub App installation tokens. The profile is available by default to the default yard when
+GitHub App installation tokens. With [`GITHUB_ACCESS_MODE=proxy`](#proxy-mode-app-tokens-stay-on-the-owner) the
+App key and the installation tokens stay on the owner host. The profile is available by default to the default yard when
 `ENVIRONMENT_PROFILES` is unset, and the Hermes preset selects `hermes github`. An explicit
 `ENVIRONMENT_PROFILES` list remains authoritative: keep its entries and append `github` when the
 profile is wanted. An explicit empty value disables it for that yard.
@@ -231,15 +232,16 @@ requests broker access or a token. Only failed discovery tries the broker; cance
 selection. If that broker attempt fails, the command fails without retrying the original transport.
 
 When tried, the broker checks the selected repository's installation and effective token
-permissions through `/git-access/v1`; legacy `/token` is unchanged. Reads require Contents read
+permissions: in token mode through `/git-access/v1`, in proxy mode with the ref discovery itself. Reads require Contents read
 or write; pushes require Contents write. A push that changes workflow files also needs
 Workflows write, which GitHub enforces and reports for that push. Missing or unknown grants,
 an unavailable/unconfigured broker, an old broker, or failed read-only broker discovery choose
 the original transport in `broker-first` before refs reach parent Git.
 Targeted requests never retry the default installation, and token scope remains installation-wide.
 
-Broker HTTPS uses stock Git with an ephemeral credential helper isolated from ordinary helpers,
-stores, authorization headers and `.netrc`, including inherited command configuration. Original
+Broker HTTPS uses stock Git isolated from ordinary credential helpers, stores, authorization headers
+and `.netrc`, including inherited command configuration. In token mode an ephemeral credential helper
+gives it the token; in proxy mode it sends its requests to the broker without one. Original
 HTTPS retains its existing credential configuration; original SSH uses native
 Git and the developer's SSH command, config, agent and host trust. Saved remote URLs, push URLs
 and refspecs are unchanged. After publishing refs, the selected identity stays fixed: rejection,
@@ -259,6 +261,80 @@ permission policy and external authentication still require verification with th
 
 Explicit `subyard-github run -- git ...` retains its earlier policy in either mode: HTTPS uses
 only the broker and SSH uses its original transport. `gh` wrapper behavior is unchanged.
+
+## Proxy mode: App tokens stay on the owner
+
+By default (`GITHUB_ACCESS_MODE=token`) a wrapped command receives an installation token that stays
+valid for up to an hour, also outside the yard. With `GITHUB_ACCESS_MODE=proxy` the yard's `gh` and
+Git send their requests to the broker on the owner host, which adds the App token there. The App key and
+the installation tokens stay on the owner host. Set the mode for a yard on its owner host:
+
+```sh
+yard -Y default config set GITHUB_ACCESS_MODE proxy --scope yard
+yard migrate
+yard -Y default profile status github --json
+```
+
+Until `yard migrate` finishes, profile status is not ready. If it was interrupted, run it again: status
+compares the mode that the running broker loaded, not only its files. The diagnostic
+`loaded-configuration-mismatch` means that the broker still runs with earlier settings. `yard config
+set GITHUB_ACCESS_MODE token --scope yard` and `yard migrate` switch back. Tokens issued before the
+switch to `proxy` stay valid until they expire, at most an hour.
+
+A broker restart cuts the `gh` and Git transfers that are running in the yard. It happens when you
+switch the mode, when an update changes the broker and when you stop the yard. Repeat the command; after a
+cut push, first check the result on GitHub.
+
+What proxy mode protects, and what it does not:
+
+- An agent cannot take the App key or an installation token out of the yard. **While the yard is
+  connected, it can still do everything the App may do**, for example push or delete a release. App
+  permissions and the repositories of its installation remain the limit.
+- Answers of GitHub pass unchanged. They may contain signed download links and whatever GitHub issues
+  on request, for example a runner registration token. Such a value works without the broker until it expires.
+- Do not give the App the Administration permission. With it, a request can create a deploy key or a
+  similar credential that keeps working after the yard is disconnected.
+- Every process of the yard's developer user can use the broker, not only wrapped commands.
+  The password of the local Git bridge only keeps other users of the yard out.
+- The repository of a command selects the installation, as in token mode; it does not restrict the
+  command to that repository.
+
+The commands stay the same: `subyard-github run -- gh ...`, `subyard-github run -- git ...` over HTTPS,
+and ordinary Git with `GITHUB_GIT_MODE=broker-first` or `broker-last`, with the same order of
+identities and no repeated push. These differences remain:
+
+- `GH_TOKEN` in the child only names the repository. Other programs that read it, such as curl
+  scripts, SDKs or release tools, do not work. `gh` outside `subyard-github run` is not covered.
+- `gh` runs with a temporary private configuration, so your `gh` aliases and settings do not apply
+  inside `run`. It is removed when the command ends; one left by a killed command is removed by the
+  next `run`.
+- `subyard-github credential get` is refused. Git LFS is not proxied.
+- A repository that was renamed on GitHub must be addressed by its new name.
+- Inside `run`, Git reaches `https://github.com/OWNER/REPO` through the broker; there it shows the address
+  as `http://github.com/...`, the saved remote does not change. Entries of `NO_PROXY` that cover
+  `github.com`, also `*`, do not apply inside `run`; the others stay.
+- Git rewrites an address only once. An `insteadOf` rule that turns `git@github.com:` or `gh:` into HTTPS,
+  or an address with a user name (`https://user@github.com/...`), therefore does not lead to the broker. Such
+  a transfer fails before it reaches GitHub, and a `subyard-github:` line names the likely cause.
+- Your own routes stay yours: SSH addresses and rewrites to SSH, a mirror on another host, a proxy set for
+  one remote (`remote.NAME.proxy`) and one set for a narrower address than `https://github.com/` do not use the
+  broker. Remove such a setting if the repository should go through it.
+- Git reaches the broker over loopback `http`. If you set `GIT_ALLOW_PROTOCOL` or `protocol.*.allow`, include `http`.
+- Downloads that GitHub redirects to its storage are followed by the broker without credentials and
+  only to public addresses. The proxy variables of the owner's environment are not used, so the owner
+  host needs direct access to GitHub.
+
+The broker keeps tokens in memory, one for each repository and kind of access, and reuses a token until
+five minutes before it expires or until GitHub answers 401. It drops all of them when the App connection changes or is revoked. A transfer has no total
+time limit, but one that moves no data for five minutes is ended.
+A yard can have 32 GitHub requests in progress. The broker refuses a further one with status 503 and says so;
+repeat the command when others have finished. The broker writes one line to its journal for each request that it answers itself with
+an error, without paths, queries or content. Errors that GitHub answers are not recorded.
+
+The mode needs a matching client and broker. A client that expects proxy mode never asks an older broker
+for a token and tells you to run `yard migrate`; an older client gets no token from a broker in proxy mode.
+**A rollback to 0.44.0 or older turns token mode on again**, because that release does not know the setting.
+The setting is kept, and proxy mode returns with the next update and `yard migrate`.
 
 ## Use and verify access
 
@@ -287,10 +363,10 @@ installation. A token serves one installation; run separate wrappers for `gh` co
 repositories in different installations.
 
 For Git HTTPS, use `subyard-github run -- git clone https://github.com/owner/repo.git` (or
-wrap `git fetch` / `git push`). The wrapper supplies an ephemeral credential helper through the
-child process environment. Each GitHub credential URL selects its own installation, including
-when a command accesses multiple remotes. Direct Git commands obtain tokens only through that
-helper; they do not mint an initial `GH_TOKEN`. Pass `run --repo owner/repo` if a Git hook also
+wrap `git fetch` / `git push`). In token mode the wrapper supplies an ephemeral credential helper through the
+child process environment, and direct Git commands obtain tokens only through it; they do not mint
+an initial `GH_TOKEN`. In both modes each GitHub URL selects its own installation, including
+when a command accesses multiple remotes. Pass `run --repo owner/repo` if a Git hook also
 needs GitHub CLI authorization. With the default `GITHUB_GIT_MODE=off`, ordinary unwrapped commands keep their existing
 authentication. The GitHub CLI auth store is unchanged. The optional mode below owns a separate
 Git configuration include. Token requests have no per-call approval or
@@ -300,8 +376,8 @@ repositories and actions. Repository selection uses
 so every repository granted to this App can select its personal or organization installation.
 A missing installation or unavailable repository fails without falling back to the default.
 Installation lookup and token rejection have separate diagnostics; a successful mint does not
-prove an operation's permission. Each token request creates a new token, including when a previous one is
-still valid. GitHub installation tokens expire after one hour; rerun the wrapper to refresh authorization
+prove an operation's permission. In token mode each token request creates a new token, including when a previous
+one is still valid. Those tokens expire after one hour; rerun the wrapper to refresh authorization
 for a later command. See [GitHub’s installation-token contract](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app). The read-only status surface reports a configured boolean; it does not
 expose token material or per-request authorization details.
 

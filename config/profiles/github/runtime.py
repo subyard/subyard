@@ -18,7 +18,7 @@ OWNER_BARRIER = SOURCE.parents[2]/'scripts/lib/native-owner-barrier.py'
 OWNER_TIMEOUT = 90
 OWNER_CANCEL_SECONDS = 2
 CHECK_REASONS = {'boot-link-missing', 'boot-link-target-mismatch', 'unit-fragment-mismatch',
-                 'boot-dependency-unloaded', 'unit-inactive', 'transport-unavailable'}
+                 'boot-dependency-unloaded', 'unit-inactive', 'transport-unavailable', 'loaded-configuration-mismatch'}
 
 
 def apply_owner(environment):
@@ -161,7 +161,7 @@ def observe():
     # These are transport paths and settings; connection contents never enter a fingerprint.
     settings = {key: os.environ.get(key, '') for key in ('SUBYARD_YARD', 'INCUS_PROJECT',
         'YARD_INSTANCE_NAME', 'SUBYARD_HOME', 'SUBYARD_CONFIG_HOME', 'SUBYARD_OPERATOR_HOME',
-        'SUBYARD_KEYS_CONSUMER_ROOT', 'SUBYARD_USER', 'DEV_USER', 'SSH_PORT', 'GITHUB_GIT_MODE')}
+        'SUBYARD_KEYS_CONSUMER_ROOT', 'SUBYARD_USER', 'DEV_USER', 'SSH_PORT', 'GITHUB_GIT_MODE', 'GITHUB_ACCESS_MODE')}
     desired = digest({'schema': 1, 'selected': selected, 'inputs': inputs, 'settings': settings})
     state = Path(os.environ['SUBYARD_HOME'])/'github-broker'
     unit = Path(os.environ['SUBYARD_OPERATOR_HOME'])/'.config/systemd/user'/f'subyard-github-{yard}.service'
@@ -179,7 +179,8 @@ def observe():
             for candidate in CHECK_REASONS:
                 if result.stderr == f'subyard-profile-readiness-v1 {candidate}\n'.encode():
                     reason = candidate
-                    if reason not in ('unit-inactive', 'transport-unavailable'):
+                    # systemd may restart the broker between the plan and its apply.
+                    if reason not in ('unit-inactive', 'transport-unavailable', 'loaded-configuration-mismatch'):
                         facts['check_reason'] = reason
                     break
     except subprocess.TimeoutExpired:

@@ -133,7 +133,7 @@ func assertConnectionFixtureIssuer(t *testing.T, connection, publicKey, app stri
 		t.Fatal("received connection returned an invalid status")
 	}
 	digest, _ := observed["executable_sha256"].(string)
-	if status.Code != http.StatusOK || len(observed) != 3 || observed["configured"] != true || observed["protocol"] != float64(runtimeProtocol) || !validRuntimeDigest(digest) {
+	if status.Code != http.StatusOK || len(observed) != 4 || observed["mode"] != accessToken || observed["configured"] != true || observed["protocol"] != float64(runtimeProtocol) || !validRuntimeDigest(digest) {
 		t.Fatal("received connection is not configured")
 	}
 	if token, err := issuer.Issue(t.Context()); err != nil || token.Value != "ghs_synthetic-connection-fixture" {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -23,6 +24,7 @@ type RuntimeConfig struct {
 	Developer      string `json:"developer"`
 	IdentityFile   string `json:"identity_file"`
 	KnownHostsFile string `json:"known_hosts_file"`
+	AccessMode     string `json:"access_mode"` // absent in files of older releases: token
 }
 
 func GuestSocket(developer string) string {
@@ -36,7 +38,8 @@ func RunServer(ctx context.Context, filename string) error {
 	}
 	var cfg RuntimeConfig
 	if len(data) > 16384 || json.Unmarshal(data, &cfg) != nil || cfg.SSHPort < 1 || cfg.SSHPort > 65535 ||
-		cfg.Developer == "" || strings.ContainsAny(cfg.Developer, "/'\" \t\r\n") || !strings.HasPrefix(cfg.AppConfig, "/") {
+		cfg.Developer == "" || strings.ContainsAny(cfg.Developer, "/'\" \t\r\n") || !strings.HasPrefix(cfg.AppConfig, "/") ||
+		(cfg.AccessMode != "" && cfg.AccessMode != accessToken && cfg.AccessMode != accessProxy) {
 		return errors.New("invalid GitHub broker transport configuration")
 	}
 	return serveSSH(ctx, cfg)
@@ -136,18 +139,14 @@ func serveSSH(ctx context.Context, cfg RuntimeConfig) error {
 			}
 		}
 	}()
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		issuer, err := LoadIssuer(cfg.AppConfig, cfg.KeyFile)
+	load := func() (*Issuer, error) { return LoadIssuer(cfg.AppConfig, cfg.KeyFile) }
+	var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		issuer, err := load()
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "no-store")
 			if r.Method == http.MethodGet && r.URL.Path == "/status" && r.URL.RawQuery == "" {
-				status, identityErr := runtimeStatus(false)
-				if identityErr != nil {
-					http.Error(w, identityErr.Error(), http.StatusServiceUnavailable)
-					return
-				}
-				writeJSON(w, http.StatusOK, status)
+				serveStatus(w, false, accessToken)
 				return
 			}
 			http.Error(w, "GitHub App is not configured on the owner host", http.StatusServiceUnavailable)
@@ -156,6 +155,12 @@ func serveSSH(ctx context.Context, cfg RuntimeConfig) error {
 		NewHandler(issuer).ServeHTTP(w, r)
 	})
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 10 * time.Second, MaxHeaderBytes: 4096}
+	if cfg.AccessMode == accessProxy {
+		// The proxy lifts the deadlines of a transfer and ends it when it stalls.
+		// It limits the requests itself; the slots only bound idle connections.
+		server.Handler, server.MaxHeaderBytes = newGitHubProxy(load), proxyHeaderBytes
+		listener.slots = make(chan struct{}, proxyConnections)
+	}
 	defer server.Close()
 	err = server.Serve(listener)
 	if ctx.Err() != nil {
@@ -173,6 +178,7 @@ type transportListener struct {
 	client   *ssh.Client
 	incoming <-chan ssh.NewChannel
 	socket   string
+	slots    chan struct{} // nil: no limit on open connections
 }
 
 func (listener transportListener) Close() error { return listener.client.Close() }
@@ -187,6 +193,14 @@ func (listener transportListener) Accept() (net.Conn, error) {
 			_ = channel.Reject(ssh.Prohibited, "unknown socket")
 			continue
 		}
+		if listener.slots != nil {
+			select {
+			case listener.slots <- struct{}{}:
+			default:
+				_ = channel.Reject(ssh.ResourceShortage, "too many connections")
+				continue
+			}
+		}
 		remote, requests, err := channel.Accept()
 		if err != nil {
 			return nil, err
@@ -195,9 +209,28 @@ func (listener transportListener) Accept() (net.Conn, error) {
 		// SSH channels do not implement deadlines. The pipe lets net/http enforce
 		// timeouts and interrupt background reads when a response ends.
 		local, server := net.Pipe()
-		go func() { defer local.Close(); defer remote.Close(); _, _ = io.Copy(local, remote) }()
-		go func() { defer local.Close(); defer remote.Close(); _, _ = io.Copy(remote, local) }()
-		return server, nil
+		end := sync.OnceFunc(func() {
+			remote.Close()
+			local.Close()
+			if listener.slots != nil {
+				<-listener.slots
+			}
+		})
+		go func() { defer end(); _, _ = io.Copy(local, remote) }()
+		go func() { defer end(); _, _ = io.Copy(remote, local) }()
+		return yardConnection{server, end}, nil
 	}
 	return nil, io.EOF
+}
+
+// yardConnection ends a channel whose yard side stopped reading: closing the
+// pipe alone would leave the copy blocked in its last write.
+type yardConnection struct {
+	net.Conn
+	end func()
+}
+
+func (connection yardConnection) Close() error {
+	time.AfterFunc(5*time.Second, connection.end)
+	return connection.Conn.Close()
 }

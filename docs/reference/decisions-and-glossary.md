@@ -766,6 +766,12 @@ command completion. Installed App permissions/repositories define scope. Per-cal
 operation allowlists/hard push boundary are outside current credential contract; agent
 commit/push prompts remain separate policy. See [GitHub](../github.md).
 
+`GITHUB_ACCESS_MODE=proxy` keeps installation tokens on the owner too: the broker rebuilds each `gh`
+and Git request and authenticates it, over the existing per-yard socket. The default stays `token`,
+because other programs that read `GH_TOKEN` need one. The mode is part of the installed guest commands
+and of the broker's handshake, so neither side falls back to a token after a partial switch or an update.
+Proxy mode adds no second policy: GitHub enforces the App's permissions.
+
 <a id="orca-registration-and-runtime"></a>
 
 ## Orca registration and runtime

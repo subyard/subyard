@@ -17,11 +17,15 @@ def read_only_commands(package, *, project="subyard", instance="yard", user="dev
     invocation = owner.split('| incus exec ', 1)[1].split('\n}', 1)[0].replace('\\\n', '')
     substitutions = {'$YARD_INSTANCE_NAME': instance, '$INCUS_PROJECT': project,
                      'DEV_USER=$DEV_USER': 'DEV_USER='+user,
-                     'GITHUB_GIT_MODE=${GITHUB_GIT_MODE:-off}': 'GITHUB_GIT_MODE=off', '$@': '--check-removed'}
+                     'GITHUB_GIT_MODE=${GITHUB_GIT_MODE:-off}': 'GITHUB_GIT_MODE=off',
+                     'GITHUB_ACCESS_MODE=${GITHUB_ACCESS_MODE:-token}': 'GITHUB_ACCESS_MODE=token', '$@': '--check-removed'}
     removed = ['exec'] + [substitutions.get(word, word) for word in shlex.split(invocation)]
-    assert removed[:13] == ['exec', instance, '--project', project, '--env',
-                            'DEV_USER='+user, '--env', 'GITHUB_GIT_MODE=off', '--', 'bash', '-euo', 'pipefail', '-c']
-    assert removed[14:] == ['subyard', '--check-removed']
+    # Published releases before the proxy mode do not send the access mode.
+    access = ['--env', 'GITHUB_ACCESS_MODE=token'] if 'GITHUB_ACCESS_MODE' in invocation else []
+    expected = ['exec', instance, '--project', project, '--env', 'DEV_USER='+user,
+                '--env', 'GITHUB_GIT_MODE=off', *access, '--', 'bash', '-euo', 'pipefail', '-c']
+    assert removed[:len(expected)] == expected
+    assert removed[len(expected)+1:] == ['subyard', '--check-removed']
     probe_args = [user, 'off'] if 'runuser' in probe else [user]
     return [(prefix + ['getent', 'passwd', user], f'{user}:x:1000:1000::/home/{user}:/bin/bash\n'),
             (removed, ''),

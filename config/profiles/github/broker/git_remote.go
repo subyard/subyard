@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -240,36 +241,35 @@ func brokerConfig(ctx context.Context, helper string) ([]string, error) {
 	return args, nil
 }
 
-func startCurl(ctx context.Context, name, target, token string, tentative bool, options []gitOption, stderr io.Writer) (*curlRemote, error) {
-	// git --exec-path locates the stock helper, without a PATH shim or reimplementation.
-	probe := gitCommand(ctx, "--exec-path")
-	data, err := probe.Output()
-	if err != nil {
-		return nil, err
+func startCurl(ctx context.Context, name, target, token string, bridge *gitBridge, tentative bool, options []gitOption, stderr io.Writer) (*curlRemote, error) {
+	var cmd *exec.Cmd
+	if token == "" && bridge == nil {
+		// git --exec-path locates the stock helper, without a PATH shim or reimplementation.
+		data, err := gitCommand(ctx, "--exec-path").Output()
+		if err != nil {
+			return nil, err
+		}
+		cmd = gitCommand(ctx)
+		cmd.Path = strings.TrimSpace(string(data)) + "/git-remote-https"
+		cmd.Args = []string{cmd.Path, name, target}
+		cmd.Env = os.Environ()
 	}
-	cmd := gitCommand(ctx)
-	cmd.Path = strings.TrimSpace(string(data)) + "/git-remote-https"
-	cmd.Args = []string{cmd.Path, name, target}
-	cmd.Env = os.Environ()
 	if token != "" {
 		executable, e := os.Executable()
 		if e != nil {
 			return nil, e
 		}
 		helper := "!" + shellQuote(executable) + " _github-git-credential"
-		authorization, configErr := brokerConfig(ctx, helper)
-		err = configErr
+		authorization, err := brokerConfig(ctx, helper)
 		if err != nil {
 			return nil, err
 		}
 		cmd = gitCommand(ctx, append(authorization, "remote-https", name, target)...)
-		for _, entry := range os.Environ() {
-			key, _, _ := strings.Cut(entry, "=")
-			if !strings.HasPrefix(key, "GIT_TRACE") && key != "GIT_CURL_VERBOSE" {
-				cmd.Env = append(cmd.Env, entry)
-			}
-		}
-		cmd.Env = append(cmd.Env, ephemeralToken+"="+token, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
+		cmd.Env = append(withoutGitTraces(os.Environ()), ephemeralToken+"="+token, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
+	}
+	if bridge != nil {
+		cmd = gitCommand(ctx, "remote-http", name, target)
+		cmd.Env = bridge.helperEnvironment(os.Environ())
 	}
 	cmd.Env = withProtocolV0(cmd.Env)
 	input, err := cmd.StdinPipe()
@@ -284,6 +284,9 @@ func startCurl(ctx context.Context, name, target, token string, tentative bool, 
 	diagnostics := &gitDiagnostics{output: stderr, enabled: !tentative}
 	if token != "" {
 		diagnostics.sensitive = []string{token, base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token)), target, strings.Replace(target, "x-access-token@", "", 1)}
+	}
+	if bridge != nil {
+		diagnostics.sensitive = []string{bridge.secret, bridge.authorization(), target}
 	}
 	cmd.Stderr = diagnostics
 	if err = cmd.Start(); err != nil {
@@ -305,11 +308,30 @@ func startCurl(ctx context.Context, name, target, token string, tentative bool, 
 	return remote, nil
 }
 
+// tracePrivacy also overrides trace2.* of the user's Git configuration, by which
+// Git would record settings and variables that hold a credential.
+var tracePrivacy = []string{"GIT_TRACE2_CONFIG_PARAMS=none", "GIT_TRACE2_ENV_VARS=none", "GIT_TRACE_REDACT=1"}
+
+// withoutGitTraces keeps credentials of a stock helper out of Git's trace files.
+func withoutGitTraces(environment []string) []string {
+	return append(slices.DeleteFunc(slices.Clone(environment), func(entry string) bool {
+		return strings.HasPrefix(entry, "GIT_TRACE") || strings.HasPrefix(entry, "GIT_CURL_VERBOSE=")
+	}), tracePrivacy...)
+}
+
 // This helper relays list/fetch/push and does not offer stateless-connect. Under
 // protocol v2 the stock HTTPS helper answers list with no refs, so it must speak v0
 // regardless of the user's protocol.version; a later command-line setting wins.
 func withProtocolV0(environment []string) []string {
-	const parameter = "'protocol.version=0'"
+	return withGitParameters(environment, "protocol.version=0")
+}
+
+// withGitParameters appends command-line settings through the environment.
+func withGitParameters(environment []string, settings ...string) []string {
+	for index, setting := range settings {
+		settings[index] = shellQuote(setting)
+	}
+	parameter := strings.Join(settings, " ")
 	result := make([]string, 0, len(environment)+1)
 	merged := false
 	for _, entry := range environment {
@@ -536,7 +558,11 @@ func nativeBatch(ctx context.Context, target, verb string, batch []string, optio
 
 // RunGitRemote implements only the standard helper command protocol. Parent Git
 // retains hooks, refspec expansion, tracking refs, policy and command ownership.
-func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
+	proxied := len(args) == 3 && args[0] == "--proxy"
+	if proxied {
+		args = args[1:]
+	}
 	if len(args) != 2 {
 		fmt.Fprintln(stderr, "subyard-github: invalid remote helper invocation")
 		return 2
@@ -575,6 +601,21 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	defer func() {
 		if remote != nil {
 			_ = remote.close()
+		}
+	}()
+	var bridge *gitBridge
+	openBridge := func(client Client, checkPermissions bool) (err error) {
+		if bridge, err = startGitBridge(client, repository, checkPermissions); err == nil {
+			remote, err = startCurl(ctx, args[0], bridge.target(), "", bridge, true, options, stderr)
+		}
+		return err
+	}
+	defer func() {
+		if code != 0 {
+			bridge.explain(stderr)
+		}
+		if bridge != nil {
+			bridge.close()
 		}
 	}()
 	scanner := bufio.NewScanner(stdin)
@@ -623,7 +664,7 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 			var refs string
 			discoverOriginal := func(diagnostics io.Writer) {
 				if https {
-					remote, err = startCurl(ctx, args[0], args[1], "", brokerLast, options, stderr)
+					remote, err = startCurl(ctx, args[0], args[1], "", nil, brokerLast, options, stderr)
 					if err == nil {
 						refs, err = remote.exchange(line, true)
 					}
@@ -650,11 +691,16 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 			}
 			if explicit {
 				// Explicit run retains its existing HTTPS-only credential policy.
-				if https {
+				if https && proxied {
+					if err = openBridge(explicitClient, false); err != nil {
+						fmt.Fprintln(stderr, "subyard-github: explicit GitHub broker access failed")
+						return commandExit(err)
+					}
+				} else if https {
 					token, tokenErr := explicitClient.token(ctx, repository)
 					err = tokenErr
 					if err == nil {
-						remote, err = startCurl(ctx, args[0], "https://x-access-token@github.com/"+repository+".git", token.Value, true, options, stderr)
+						remote, err = startCurl(ctx, args[0], "https://x-access-token@github.com/"+repository+".git", token.Value, nil, true, options, stderr)
 					}
 					if err != nil {
 						fmt.Fprintln(stderr, "subyard-github: explicit GitHub broker authorization failed")
@@ -662,12 +708,20 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 					}
 				}
 			} else if refs == "" {
-				access := (Client{}).gitAccess(ctx, repository, operation)
+				// Behind the proxy the ref discovery itself brings the verdict.
+				access := GitAccess{State: "available"}
+				if !proxied {
+					access = (Client{}).gitAccess(ctx, repository, operation)
+				}
 				if ctx.Err() != nil {
 					return commandExit(ctx.Err())
 				}
 				if access.State == "available" {
-					remote, err = startCurl(ctx, args[0], "https://x-access-token@github.com/"+repository+".git", access.Token.Value, true, options, stderr)
+					if proxied {
+						err = openBridge(Client{}, true)
+					} else {
+						remote, err = startCurl(ctx, args[0], "https://x-access-token@github.com/"+repository+".git", access.Token.Value, nil, true, options, stderr)
+					}
 					if err == nil {
 						refs, err = remote.exchange(line, true)
 					}
@@ -678,7 +732,15 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 						}
 						if !brokerLast {
 							err = nil
-							fmt.Fprintln(stderr, "subyard-github: "+fallbackReason("discovery-failed"))
+							reason := "discovery-failed"
+							if bridge != nil {
+								if state, _ := bridge.refusal(); state != "" {
+									reason = state
+								}
+								bridge.close() // its refusal does not explain a later failure
+								bridge = nil
+							}
+							fmt.Fprintln(stderr, "subyard-github: "+fallbackReason(reason))
 						}
 					}
 				} else if brokerLast {

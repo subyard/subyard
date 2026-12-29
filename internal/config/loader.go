@@ -182,6 +182,15 @@ func load(
 	if values["SUBYARD_ENGINE_CONTEXT"] == "1" && values["SUBYARD_CONFIG_LOADED"] != "1" {
 		resetInheritedContext(values)
 	}
+	if values["SUBYARD_ENGINE_CONTEXT"] == "1" {
+		// An earlier load of this process or its parent, maybe for another yard,
+		// put these here: a command cannot set them, so they are no override.
+		for name := range values {
+			if definition, ok := tracker.catalog.LookupSetting(name); ok && !definition.allows(ScopeCommand) && !IsProfileOnlySetting(name) {
+				delete(values, name)
+			}
+		}
+	}
 	commandEnvironment := cloneEnvironment(values)
 	// A command-environment profile-only value never takes part in evaluation;
 	// the command layer below only reports it.

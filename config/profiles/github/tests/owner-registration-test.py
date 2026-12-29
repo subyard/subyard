@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Exercise boot registration and repair through the actual owner hook."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import shutil
 import subprocess
 import tempfile
@@ -14,7 +16,7 @@ PROFILE = Path(__file__).resolve().parents[1]
 ROOT = PROFILE.parents[2]
 
 
-class OwnerRegistrationTest(unittest.TestCase):
+class OwnerFixture(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='github-registration-', dir='/tmp')
         self.addCleanup(self.temporary.cleanup)
@@ -54,9 +56,27 @@ control=pathlib.Path(os.environ['CONTROL']); state=json.loads(control.read_text(
 with open(os.environ['CALLS'],'a') as log: log.write(json.dumps([name,*args])+'\\n')
 unit=pathlib.Path(os.environ['UNIT']); link=unit.parent/'default.target.wants'/unit.name
 def save(): control.write_text(json.dumps(state))
+def digest(data): return hashlib.sha256(data).hexdigest()
+data=pathlib.Path(os.environ['SUBYARD_HOME'])/'github-broker'
+def load():
+    # A starting broker reads the installed engine and its transport file.
+    state['loaded']=[digest((data/'fixture-engine').read_bytes()),json.loads((data/'fixture.json').read_text()).get('access_mode')]
+def guest(args,payload):
+    # The yard's side keeps what the real owner delivered to it.
+    joined=' '.join(args)
+    if 'mktemp /usr/local/libexec' in joined: state['guest_digest']=digest(payload)
+    elif 'bash' in args:
+        mode=next(value.split('=',1)[1] for value in args if value.startswith('GITHUB_ACCESS_MODE='))
+        if args[-1]=='subyard': state['guest_mode']=mode
+        elif args[-1]=='--check' and state['guest_mode']!=mode: sys.exit(10)
+    elif 'status' in args:
+        broker,mode=state['loaded']
+        state['status_output']=json.dumps(dict(protocol=1,broker_sha256=broker,client_sha256=state['guest_digest'],**({'mode':mode} if mode else {})))
+    save()
 if name=='loginctl': print(state.get('linger','yes')); sys.exit(0)
 if name=='incus':
-    sys.stdin.buffer.read()
+    payload=sys.stdin.buffer.read()
+    if 'model' in state: guest(args,payload)
     if 'sha256sum' in args: print(state.get('guest_digest',os.environ['ENGINE_DIGEST'])+'  client')
     if 'status' in args:
         print(state.get('status_output',json.dumps(dict(configured=False,protocol=1,broker_sha256=os.environ['ENGINE_DIGEST'],client_sha256=os.environ['ENGINE_DIGEST']))))
@@ -67,7 +87,8 @@ action=args.pop(0)
 if action=='is-enabled': sys.exit(0 if state['enabled'] else 1)
 if action=='is-active': sys.exit(0 if state['active'] else 3)
 if action=='show':
-    if 'default.target' in args: print(unit.name if state['graph'] else '')
+    if '--property=NeedDaemonReload' in args: print('yes' if state.get('model') and state['unit']!=digest(unit.read_bytes()) else state.get('reload','no'))
+    elif 'default.target' in args: print(unit.name if state['graph'] else '')
     elif '--property=FragmentPath' in args: print(state['fragment'])
     elif '--property=ActiveState,SubState,ActiveEnterTimestampMonotonic,Job' in args:
         print('ActiveState='+state.get('active_state','active' if state['active'] else 'inactive'))
@@ -79,8 +100,11 @@ elif action=='enable':
     link.parent.mkdir(parents=True,exist_ok=True)
     if not link.is_symlink(): link.symlink_to(unit)
     state['enabled']=True; state['graph']=True; save()
-elif action=='daemon-reload': state['graph']=link.is_symlink(); save()
-elif action in ('start','restart'): state['active']=True; save()
+elif action=='daemon-reload': state['graph']=link.is_symlink(); state['unit']=digest(unit.read_bytes()); save()
+elif action in ('start','restart'):
+    state['active']=True
+    if 'model' in state: load()
+    save()
 elif action=='show-environment': sys.exit(state.get('manager_exit',0))
 else: raise AssertionError([action,*args])
 ''')
@@ -110,7 +134,7 @@ else: raise AssertionError([action,*args])
 
     def run_owner(self, argument, success=True):
         result = subprocess.run(['bash', str(self.owner), argument], env=self.environment, stdin=subprocess.DEVNULL,
-                                capture_output=True, text=True, timeout=10)
+                                capture_output=True, text=True, timeout=30)
         if success:
             self.assertEqual(result.returncode, 0, result.stderr)
         else:
@@ -120,6 +144,7 @@ else: raise AssertionError([action,*args])
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
+class OwnerRegistrationTest(OwnerFixture):
     def test_startup_distinguishes_transport_delay_from_stable_payload_drift(self):
         def startup():
             result = self.run_owner('--startup-check')
@@ -295,6 +320,168 @@ else: raise AssertionError([action,*args])
         self.run_owner('--yes', success=False)
         self.assertFalse(any(call[0] == 'systemctl' and call[2] in
             ('start', 'restart') for call in self.calls()))
+
+
+class AccessModeActivationTest(OwnerFixture):
+    """Kill the real owner run after each of its steps, then let the next run finish."""
+
+    def setUp(self):
+        super().setUp()
+        self.steps = self.root/'steps'
+        real = self.root/'real'
+        real.mkdir()
+        for name in ('mv', 'incus', 'systemctl'):
+            (real/name).symlink_to(shutil.which(name) if name == 'mv' else self.root/'commands/shim')
+            wrapper = self.root/'commands'/name
+            wrapper.unlink(missing_ok=True)
+            # A finished step is counted; the chosen one takes the owner down like SIGKILL.
+            wrapper.write_text(f"""#!/bin/bash
+{real/name} "$@"; code=$?
+case "$*" in *is-active*|*is-enabled*|*show*|*--check*|*sha256sum*|*status*) exit $code ;; esac
+[ -n "${{KILL_AT:-}}" ] || exit $code
+printf '%s\\n' "{name} ${{*%%$'\\n'*}}" >> "$STEPS"
+[ "$(wc -l < "$STEPS")" != "$KILL_AT" ] || kill -KILL 0
+exit $code
+""")
+            wrapper.chmod(0o755)
+        self.environment['STEPS'] = str(self.steps)
+
+    def install(self, mode, predecessor=False):
+        """Converge on one mode; a predecessor has another engine and reports no mode."""
+        self.environment['GITHUB_ACCESS_MODE'] = mode
+        self.drift(model=True, guest_digest=self.digest, guest_mode='', loaded=['', None], unit='')
+        self.run_owner('--yes')
+        if predecessor:
+            engine = self.root/'data/github-broker/fixture-engine'
+            engine.write_bytes(b'published engine')
+            self.unit.write_text(self.unit.read_text().replace('256M', '128M'))
+            old = hashlib.sha256(b'published engine').hexdigest()
+            self.drift(guest_digest=old, loaded=[old, None], unit=hashlib.sha256(self.unit.read_bytes()).hexdigest())
+        else:
+            self.run_owner('--check')
+
+    def interrupt(self, number):
+        self.steps.write_text('')
+        result = subprocess.run(['bash', str(self.owner), '--yes'], env=dict(self.environment, KILL_AT=str(number)),
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, start_new_session=True)
+        return result.returncode == -9
+
+    @staticmethod
+    def copy(source, target):
+        if source.is_file():
+            shutil.copy2(source, target)
+            return
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(source, target, symlinks=True)
+
+    def restart_broker(self):
+        files = self.root/'data/github-broker'
+        self.drift(loaded=[hashlib.sha256((files/'fixture-engine').read_bytes()).hexdigest(),
+                           json.loads((files/'fixture.json').read_text()).get('access_mode')])
+
+    def loaded(self):
+        return json.loads(self.control.read_text())['loaded']
+
+    def interruption_variant(self, before, after, predecessor=False, broker_restarts=False):
+        self.install(before, predecessor)
+        saved = {path: self.root/f'saved-{path.name}' for path in (self.home, self.root/'data', self.control)}
+        for path, copy in saved.items():
+            self.copy(path, copy)
+        self.environment['GITHUB_ACCESS_MODE'] = after
+        self.assertFalse(self.interrupt(1000), 'the owner run has no end')
+        steps = self.steps.read_text().splitlines()
+        restart = next(number for number, step in enumerate(steps, 1) if ' restart ' in step)
+        numbers = range(1, len(steps)+1)
+        self.assertGreaterEqual(len(numbers), 9, 'the owner run was not interrupted at each step')
+        if broker_restarts:
+            # systemd replaces a broker that lost its transport. That matters only
+            # between the new transport file and the owner's own restart.
+            numbers = range(next(number for number, step in enumerate(steps, 1) if step.startswith('mv ') and 'fixture.json' in step), restart+1)
+        for number in numbers:
+            for path, copy in saved.items():
+                self.copy(copy, path)
+            where = f'{before} to {after}, predecessor={predecessor}, killed after: {steps[number-1]}'
+            self.assertTrue(self.interrupt(number), where)
+            if broker_restarts:
+                self.restart_broker()
+            checked = subprocess.run(['bash', str(self.owner), '--check'], env=self.environment, stdin=subprocess.DEVNULL,
+                                     capture_output=True, text=True, timeout=30)
+            if checked.returncode == 0:
+                self.assertEqual(self.loaded(), [self.digest, after], 'an old broker looks current; '+where)
+            if not broker_restarts and number < restart:
+                self.assertNotEqual(checked.returncode, 0, 'the old broker is not reported; '+where)
+            self.run_owner('--yes')
+            self.assertEqual(self.loaded(), [self.digest, after], where)
+        self.run_owner('--check')
+
+    def test_every_interruption_is_visible_and_repaired(self):
+        def run(variant):
+            fixture = AccessModeActivationTest()
+            try:
+                fixture.setUp()
+                fixture.interruption_variant(**variant)
+            finally:
+                fixture.doCleanups()
+        variants = (dict(before='token', after='proxy', predecessor=True), dict(before='proxy', after='token'),
+                    dict(before='token', after='proxy', broker_restarts=True))
+        with ThreadPoolExecutor(len(variants)) as pool:
+            for result in [pool.submit(run, variant) for variant in variants]:
+                result.result()
+
+    def test_unrestarted_broker_is_named_and_only_restarted(self):
+        self.install('token')
+        self.environment['GITHUB_ACCESS_MODE'] = 'proxy'
+        self.run_owner('--yes')
+        self.drift(loaded=[self.digest, 'token'])
+        result = self.run_owner('--check', success=False)
+        self.assertEqual(result.stderr, 'subyard-profile-readiness-v1 loaded-configuration-mismatch\n')
+        before = self.unit.stat().st_ino
+        self.run_owner('--yes')
+        self.assertEqual((self.loaded(), self.unit.stat().st_ino), ([self.digest, 'proxy'], before))
+
+    def test_unloaded_unit_change_is_not_current(self):
+        self.install('proxy')
+        self.drift(unit='previous')
+        self.assertIn('loaded-configuration-mismatch', self.run_owner('--check', success=False).stderr)
+        self.run_owner('--yes')
+        self.run_owner('--check')
+
+
+class InstalledCommandTest(unittest.TestCase):
+    def test_installed_commands_carry_the_access_mode(self):
+        """Run the whole provisioning below a scratch prefix, then its commands."""
+        with tempfile.TemporaryDirectory(prefix='github-provision-', dir='/tmp') as temporary:
+            root = Path(temporary)
+            package, commands, home = root/'package', root/'commands', root/'home'
+            shutil.copytree(PROFILE/'bin', package/'bin', ignore=shutil.ignore_patterns('broker'))
+            for directory in (commands, home):
+                directory.mkdir()
+            for name in ('git_wiring.py', 'SKILL.md', 'skills.json'):
+                shutil.copy2(PROFILE/name, package/name)
+            (package/'provision.sh').write_text((PROFILE/'provision.sh').read_text().replace('/usr/local/', f'{root}/usr/'))
+            (package/'agent-skills.py').write_text('')  # skills have their own tests
+            engine = root/'usr/libexec/subyard/github-client'
+            engine.parent.mkdir(parents=True)
+            engine.write_text('#!/bin/sh\nprintf "%s\\n" "$*"\n')
+            engine.chmod(0o755)
+            user = pwd.getpwuid(os.getuid()).pw_name
+            # The account lookup leads to the scratch home; ownership stays the caller's.
+            for name, body in (('getent', f'echo "{user}:x:1:1::{home}:/bin/sh"'), ('gh', 'exit 0'),
+                               ('id', '[ "$*" != -u ] || { echo 0; exit; }; exec /usr/bin/id "$@"')):
+                (commands/name).write_text('#!/bin/sh\n'+body+'\n')
+                (commands/name).chmod(0o755)
+            for mode, option in (('token', ''), ('proxy', '--proxy '), ('token', '')):
+                subprocess.run(['bash', str(package/'provision.sh')], check=True, capture_output=True, timeout=30,
+                               env=dict(os.environ, PATH=f'{commands}:{os.environ["PATH"]}', DEV_USER=user, GITHUB_ACCESS_MODE=mode))
+                for name, action in (('subyard-github', '_github-client'), ('git-remote-subyard-github', '_github-git-remote')):
+                    # The installed command names its engine absolutely.
+                    installed = root/'usr/bin'/name
+                    command = root/name
+                    command.write_text(installed.read_text().replace('/usr/local/', f'{root}/usr/'))
+                    result = subprocess.run(['sh', str(command), 'status', 'a b'], capture_output=True, text=True, check=True, timeout=10)
+                    self.assertEqual(result.stdout, f'{action} {option}status a b\n')
+                    self.assertEqual(installed.stat().st_mode & 0o777, 0o755)
 
 
 if __name__ == '__main__':

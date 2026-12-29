@@ -10,11 +10,11 @@ import (
 )
 
 func TestRuntimeStatusReportsLoadedExecutableWithoutCredentials(t *testing.T) {
-	status, err := runtimeStatus(false)
+	status, err := runtimeStatus(false, accessProxy)
 	if err != nil || status["protocol"] != runtimeProtocol || status["configured"] != false || !validRuntimeDigest(status["executable_sha256"].(string)) {
 		t.Fatalf("runtime status = %#v, %v", status, err)
 	}
-	if len(status) != 3 {
+	if len(status) != 4 || status["mode"] != accessProxy {
 		t.Fatalf("unexpected status fields: %#v", status)
 	}
 }
@@ -41,7 +41,7 @@ func TestClientRuntimeStatusProjectsBothLoadedIdentities(t *testing.T) {
 	var output, diagnostic strings.Builder
 	code := RunClient(context.Background(), []string{"--socket", socket, "status", "--runtime"}, strings.NewReader(""), &output, &diagnostic)
 	var status map[string]any
-	if code != 0 || json.Unmarshal([]byte(output.String()), &status) != nil || len(status) != 3 || status["broker_sha256"] != wanted || !validRuntimeDigest(status["client_sha256"].(string)) || diagnostic.Len() != 0 {
+	if code != 0 || json.Unmarshal([]byte(output.String()), &status) != nil || len(status) != 4 || status["mode"] != accessToken || status["broker_sha256"] != wanted || !validRuntimeDigest(status["client_sha256"].(string)) || diagnostic.Len() != 0 {
 		t.Fatalf("runtime projection = %d %q %q", code, output.String(), diagnostic.String())
 	}
 }
