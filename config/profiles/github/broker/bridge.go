@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -30,7 +31,7 @@ const (
 // connection ends without an answer; the bridge always answers. Its secret
 // only keeps other users of the yard out.
 type gitBridge struct {
-	repository string // empty: serve as the HTTP proxy of http://github.com
+	repository string // empty: serve every repository to a wrapped command
 	address    string
 	secret     string
 	server     *http.Server
@@ -73,10 +74,8 @@ func startGitBridge(client Client, repository string, checkPermissions bool) (*g
 			if response.Header.Get(proxyHeader) == "" {
 				return &refusal{state: "unavailable", text: bridgeWrongBroker}
 			}
-			if value := response.Header.Get(refusalHeader); value != "" {
-				state, text, _ := strings.Cut(value, " ")
-				bridge.record(state, text)
-			}
+			state, text, _ := strings.Cut(response.Header.Get(refusalHeader), " ")
+			bridge.record(state, text)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
@@ -91,11 +90,7 @@ func startGitBridge(client Client, repository string, checkPermissions bool) (*g
 			http.Error(w, "subyard-github: this port serves only the Git command that opened it", http.StatusProxyAuthRequired)
 			return
 		}
-		served := strings.HasPrefix(r.URL.Path, "/"+repository+".git/") && r.URL.Host == ""
-		if repository == "" {
-			served = r.URL.Scheme == "http" && r.URL.Host == "github.com"
-		}
-		if !served {
+		if r.URL.Host != "" || repository != "" && !strings.HasPrefix(r.URL.Path, "/"+repository+".git/") {
 			http.Error(w, "subyard-github: only GitHub repositories are served here", http.StatusForbidden)
 			return
 		}
@@ -120,6 +115,13 @@ func (bridge *gitBridge) refusal() (state, text string) {
 	return bridge.state, bridge.text
 }
 
+// explain prints the broker's last answer when it was a refusal.
+func (bridge *gitBridge) explain(output io.Writer) {
+	if _, text := bridge.refusal(); text != "" {
+		fmt.Fprintln(output, "subyard-github: "+text)
+	}
+}
+
 func (bridge *gitBridge) target() string {
 	return "http://" + bridge.address + "/" + bridge.repository + ".git"
 }
@@ -128,9 +130,8 @@ func (bridge *gitBridge) authorization() string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte("subyard:"+bridge.secret))
 }
 
-// helperEnvironment pins one stock HTTP helper to the bridge. Settings of the
-// exact URL win over every setting of the user, and the environment keeps the
-// secret out of the process list.
+// helperEnvironment pins one stock HTTP helper to the bridge. The environment
+// keeps the secret out of the process list.
 func (bridge *gitBridge) helperEnvironment(environment []string) []string {
 	result := make([]string, 0, len(environment)+4)
 	for _, entry := range environment {
@@ -139,79 +140,123 @@ func (bridge *gitBridge) helperEnvironment(environment []string) []string {
 			result = append(result, entry)
 		}
 	}
-	scope := "http." + bridge.target() + "."
-	return withGitParameters(append(result, "no_proxy=*", "NO_PROXY=*", "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never"),
-		"credential.helper=", scope+"extraHeader=", scope+"extraHeader=Proxy-Authorization: "+bridge.authorization(),
-		scope+"proactiveAuth=none", scope+"emptyAuth=false", scope+"followRedirects=false")
+	parameters := []string{"credential.helper="}
+	for _, setting := range bridge.httpSettings("http." + bridge.target() + ".") {
+		parameters = append(parameters, setting[0]+"="+setting[1])
+	}
+	return withGitParameters(append(result, "no_proxy=*", "NO_PROXY=*", "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never"), parameters...)
 }
 
 // commandSettings routes HTTPS Git of a wrapped command, also Git that gh
-// starts. The rewrite keeps the host name, by which gh recognizes a remote.
+// starts. The rewrite keeps the host name, by which gh recognizes a remote. The
+// port is new for every command, so no saved setting for an address matches it.
 func (bridge *gitBridge) commandSettings() [][2]string {
-	const plain = "http.http://github.com/."
-	return [][2]string{
-		{"url.http://github.com/.insteadOf", "https://github.com/"},
-		{plain + "proxy", "http://subyard:" + bridge.secret + "@" + bridge.address},
-		{plain + "proxyAuthMethod", "basic"}, {plain + "extraHeader", ""}, {plain + "followRedirects", "false"},
-		{"credential.http://github.com.helper", ""}, {"credential.https://github.com.helper", ""},
-	}
+	host := "http://github.com:" + bridge.address[strings.LastIndex(bridge.address, ":")+1:]
+	settings := [][2]string{{"url." + host + "/.insteadOf", githubHTTPS}, {"http." + host + "/.curloptResolve", strings.TrimPrefix(host, "http://") + ":127.0.0.1"},
+		{"credential." + host + ".helper", ""}, {"credential.https://github.com.helper", ""}}
+	return append(settings, bridge.httpSettings("http."+host+"/.")...)
 }
 
-// bypassesProxy reports whether curl would leave the bridge out for GitHub.
-func bypassesProxy(value string) bool {
-	for _, entry := range strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' }) {
-		if entry == "*" || strings.HasSuffix(".github.com", "."+strings.ToLower(strings.TrimPrefix(entry, "."))) {
-			return true
+// httpSettings identify the command to the bridge and nothing else. Settings of
+// the exact address win over every setting of the user.
+func (bridge *gitBridge) httpSettings(scope string) [][2]string {
+	return [][2]string{{scope + "extraHeader", ""}, {scope + "extraHeader", "Proxy-Authorization: " + bridge.authorization()},
+		{scope + "proactiveAuth", "none"}, {scope + "emptyAuth", "false"}, {scope + "followRedirects", "false"}}
+}
+
+// directGitHub makes curl connect to the bridge itself: an entry in no_proxy
+// also wins over http.proxy and remote.NAME.proxy.
+func directGitHub(environment []string) []string {
+	result := make([]string, 0, len(environment)+2)
+	values := map[string]string{}
+	for _, entry := range environment {
+		key, value, _ := strings.Cut(entry, "=")
+		if key == "no_proxy" || key == "NO_PROXY" {
+			values[key] = value
+			continue
 		}
+		result = append(result, entry)
 	}
-	return false
+	for key, other := range map[string]string{"no_proxy": "NO_PROXY", "NO_PROXY": "no_proxy"} {
+		value := values[key]
+		if value == "" {
+			value = values[other]
+		}
+		if value != "*" {
+			value = strings.TrimPrefix(value+",github.com", ",")
+		}
+		result = append(result, key+"="+value)
+	}
+	return result
 }
 
 // ghConfig gives gh the broker's socket, which it reads only from a file. The
 // private directory lives as long as the command. A killed command cannot
 // remove its own, so each start removes those whose lock nobody holds.
 func ghConfig(socket string) (directory string, remove func(), err error) {
-	fail := errors.New("cannot create the private gh configuration in the user cache directory")
 	cache, err := os.UserCacheDir()
 	if err != nil {
-		return "", nil, fail
+		return "", nil, errors.New("cannot find the cache directory for the private gh configuration; set HOME or XDG_CACHE_HOME")
 	}
 	base := filepath.Join(cache, "subyard-github")
-	if os.MkdirAll(base, 0o700) != nil {
-		return "", nil, fail
-	}
-	lock := func(path string, how int) *os.File {
-		file, err := os.Open(path)
+	defer func() {
 		if err != nil {
-			return nil
+			err = fmt.Errorf("cannot create the private gh configuration: %w; repair %s or set XDG_CACHE_HOME", err, base)
 		}
-		if syscall.Flock(int(file.Fd()), how) != nil {
-			file.Close()
-			return nil
-		}
-		return file
+	}()
+	if err = os.MkdirAll(base, 0o700); err != nil {
+		return "", nil, err
 	}
-	guard := lock(base, syscall.LOCK_EX) // no sweep between creating and locking
-	if guard == nil {
-		return "", nil, fail
+	// No symlink and no directory of another user is opened, locked or removed.
+	lock := func(path string, how int) (*os.File, error) {
+		file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+		if err != nil {
+			return nil, err
+		}
+		info, err := file.Stat()
+		if err == nil {
+			if owner, ok := info.Sys().(*syscall.Stat_t); !ok || int(owner.Uid) != os.Geteuid() {
+				err = errors.New(path + " belongs to another user")
+			}
+		}
+		if err == nil {
+			err = syscall.Flock(int(file.Fd()), how)
+		}
+		if err != nil {
+			file.Close()
+			return nil, err
+		}
+		return file, nil
+	}
+	guard, err := lock(base, syscall.LOCK_EX) // no sweep between creating and locking
+	if err != nil {
+		return "", nil, err
 	}
 	defer guard.Close()
-	stale, _ := filepath.Glob(filepath.Join(base, "gh-*"))
-	for _, path := range stale {
-		if held := lock(path, syscall.LOCK_EX|syscall.LOCK_NB); held != nil {
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "gh-") {
+			continue
+		}
+		path := filepath.Join(base, entry.Name())
+		if held, err := lock(path, syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
 			_ = os.RemoveAll(path)
 			held.Close()
 		}
 	}
-	directory, err = os.MkdirTemp(base, "gh-")
+	if directory, err = os.MkdirTemp(base, "gh-"); err != nil {
+		return "", nil, err
+	}
+	held, err := lock(directory, syscall.LOCK_EX|syscall.LOCK_NB)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(directory, "config.yml"), []byte("version: \"1\"\nhttp_unix_socket: '"+strings.ReplaceAll(socket, "'", "''")+"'\n"), 0o600)
+	}
 	if err != nil {
-		return "", nil, fail
-	}
-	held := lock(directory, syscall.LOCK_EX|syscall.LOCK_NB)
-	remove = func() { _ = os.RemoveAll(directory); held.Close() }
-	if held == nil || os.WriteFile(filepath.Join(directory, "config.yml"), []byte("version: \"1\"\nhttp_unix_socket: '"+strings.ReplaceAll(socket, "'", "''")+"'\n"), 0o600) != nil {
 		_ = os.RemoveAll(directory)
-		return "", nil, fail
+		return "", nil, err
 	}
-	return directory, remove, nil
+	return directory, func() { _ = os.RemoveAll(directory); held.Close() }, nil
 }

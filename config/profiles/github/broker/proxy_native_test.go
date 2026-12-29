@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/cgi" //nolint:gosec // G504: the CVE concerns Go before 1.6.3
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,7 +28,8 @@ type nativeYard struct {
 	client      string // subyard-github as the wrapper of a proxy yard runs it
 	environment []string
 	pushes      atomic.Int32
-	loseReply   atomic.Bool
+	loseReply   atomic.Bool // of GitHub to the broker
+	loseAnswer  atomic.Bool // of the broker to the yard
 }
 
 func newNativeYard(t *testing.T) *nativeYard {
@@ -44,7 +46,7 @@ func newNativeYard(t *testing.T) *nativeYard {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(yard.socket, socket); err != nil {
+	if err := os.Symlink(brokerServer(t, http.HandlerFunc(yard.broker)), socket); err != nil {
 		t.Fatal(err)
 	}
 	yard.client = filepath.Join(root, "bin/subyard-github")
@@ -96,6 +98,18 @@ type discardResponse struct{ header http.Header }
 func (w discardResponse) Header() http.Header       { return w.header }
 func (discardResponse) Write(p []byte) (int, error) { return len(p), nil }
 func (discardResponse) WriteHeader(int)             {}
+
+func (discardResponse) Flush()                           {}
+func (discardResponse) SetReadDeadline(time.Time) error  { return nil }
+func (discardResponse) SetWriteDeadline(time.Time) error { return nil }
+
+func (yard *nativeYard) broker(w http.ResponseWriter, r *http.Request) {
+	if yard.loseAnswer.Load() && strings.HasSuffix(r.URL.Path, "/git-receive-pack") {
+		yard.proxy.ServeHTTP(discardResponse{http.Header{}}, r)
+		panic(http.ErrAbortHandler)
+	}
+	yard.proxy.ServeHTTP(w, r)
+}
 
 // configure writes the user's Git settings; GitHub's own names never resolve.
 func (yard *nativeYard) configure(settings string) {
@@ -259,17 +273,80 @@ func TestNativeGitRouterIgnoresForeignSettings(t *testing.T) {
 func TestNativeGitNeverSendsAPushTwice(t *testing.T) {
 	yard := newNativeYard(t)
 	yard.ok("subyard-github", "run", "--", "git", "clone", "-q", "https://github.com/owner/repo.git", yard.work+"/clone")
-	yard.loseReply.Store(true)
-	for index, router := range []string{"", routerSettings + "broker-first", routerSettings + "broker-last"} {
-		yard.configure(router)
-		arguments := []string{"git", "-C", yard.work + "/clone", "push", "https://github.com/owner/repo.git", fmt.Sprintf("main:refs/heads/lost%d", index)}
-		if index == 0 {
-			arguments = append([]string{"subyard-github", "run", "--"}, arguments...)
+	pushes := int32(0)
+	for name, lose := range map[string]*atomic.Bool{"github": &yard.loseReply, "broker": &yard.loseAnswer} {
+		lose.Store(true)
+		for index, router := range []string{"", routerSettings + "broker-first", routerSettings + "broker-last"} {
+			yard.configure(router)
+			branch := fmt.Sprintf("refs/heads/%s%d", name, index)
+			arguments := []string{"git", "-C", yard.work + "/clone", "push", "https://github.com/owner/repo.git", "main:" + branch}
+			if index == 0 {
+				arguments = append([]string{"subyard-github", "run", "--"}, arguments...)
+			}
+			output, code := yard.run(arguments[0], arguments[1:]...)
+			pushes++
+			if code == 0 || yard.pushes.Load() != pushes || yard.ref(branch) == "" || !strings.Contains(output, "502") {
+				t.Fatalf("lost reply of %s, %d: exit=%d pushes=%d of %d %s", name, index, code, yard.pushes.Load(), pushes, output)
+			}
+			// Ours says whether the push may have arrived.
+			if !strings.Contains(output, "subyard-github: ") || !strings.Contains(output, "check the result on GitHub") {
+				t.Fatalf("lost reply of %s, %d: no explanation: %s", name, index, output)
+			}
 		}
-		output, code := yard.run(arguments[0], arguments[1:]...)
-		if code == 0 || yard.pushes.Load() != int32(index+1) || yard.ref(fmt.Sprintf("refs/heads/lost%d", index)) == "" {
-			t.Fatalf("lost reply %d: exit=%d pushes=%d %s", index, code, yard.pushes.Load(), output)
+		lose.Store(false)
+	}
+}
+
+// Settings of the user that would lead Git to another proxy or past the broker.
+func TestNativeGitCannotLeaveTheBroker(t *testing.T) {
+	yard := newNativeYard(t)
+	var strays atomic.Int32
+	trap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		strays.Add(1)
+		http.Error(w, "trap", http.StatusBadGateway)
+	}))
+	defer trap.Close()
+	const https = "https://github.com/owner/repo.git"
+	clone := yard.work + "/clone"
+	yard.ok("subyard-github", "run", "--", "git", "clone", "-q", https, clone)
+	yard.ok("git", "-C", clone, "config", "remote.origin.proxy", trap.URL)
+	yard.configure(fmt.Sprintf("[http]\n\tproxy = %[1]s\n[http \"http://github.com/owner/\"]\n\tproxy = %[1]s\n[http \"https://github.com/owner/repo.git\"]\n\tproxy = %[1]s\n[http \"http://*.com/\"]\n\tproxy = %[1]s\n", trap.URL))
+	yard.environment = append(yard.environment, "HTTP_PROXY="+trap.URL, "http_proxy="+trap.URL, "ALL_PROXY="+trap.URL)
+	yard.ok("subyard-github", "run", "--", "git", "-C", clone, "fetch", "origin")
+	yard.ok("subyard-github", "run", "--", "git", "-C", clone, "push", "origin", "main:refs/heads/proxied")
+	if strays.Load() != 0 {
+		t.Fatal("repository traffic went to another proxy")
+	}
+
+	yard.configure("[url \"https://github.com/\"]\n\tinsteadOf = git@github.com:\n\tinsteadOf = gh:\n[url \"https://user:user-secret@github.com/\"]\n\tpushInsteadOf = https://github.com/")
+	before := len(yard.requests())
+	for _, test := range []struct {
+		setting   string
+		arguments []string
+	}{
+		{"url.https://github.com/.insteadof", []string{"clone", "git@github.com:owner/repo.git", yard.work + "/a"}},
+		{"url.https://github.com/.insteadof", []string{"ls-remote", "gh:owner/repo"}},
+		{"the address in the command", []string{"clone", "https://user:user-secret@github.com/owner/repo.git", yard.work + "/b"}},
+		{"url.*.pushinsteadof", []string{"-C", clone, "push", "origin", "main"}},
+	} {
+		output, code := yard.run("subyard-github", append([]string{"run", "--", "git"}, test.arguments...)...)
+		if code != 1 || !strings.Contains(output, "subyard-github: "+test.setting+" leads Git past") || !strings.Contains(output, "use https://github.com/OWNER/REPO.git") ||
+			strings.Count(output, "\n") != 1 || strings.Contains(output, "user-secret") {
+			t.Errorf("%v = %d %s", test.arguments, code, output)
 		}
+	}
+	if len(yard.requests()) != before {
+		t.Fatal("a refused command reached GitHub")
+	}
+	// The same settings do not stop a command that does not use them.
+	yard.ok("subyard-github", "run", "--", "git", "-C", clone, "fetch", "origin")
+	yard.ok("git", "-C", clone, "remote", "set-url", "origin", "git@github.com:owner/repo.git")
+	if output := yard.ok("subyard-github", "run", "--", "sh", "-c", "cd "+clone+" && git status -s"); strings.Contains(output, "leads Git past") {
+		t.Fatalf("warning for another directory: %s", output)
+	}
+	yard.work = clone
+	if output := yard.ok("subyard-github", "run", "--", "sh", "-c", "git status -s"); !strings.Contains(output, "leads Git past") {
+		t.Fatalf("no warning: %s", output)
 	}
 }
 

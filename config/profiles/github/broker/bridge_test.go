@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,10 +136,71 @@ func TestInterruptedCommandRemovesItsGhConfig(t *testing.T) {
 	}
 }
 
-func TestBypassesProxy(t *testing.T) {
-	for value, want := range map[string]bool{"*": true, "github.com": true, ".github.com": true, "a, GitHub.com": true, "com": true, "localhost,api.github.com": false, "hub.com": false, "": false} {
-		if got := bypassesProxy(value); got != want {
-			t.Errorf("bypassesProxy(%q) = %v", value, got)
+func TestDirectGitHubKeepsTheUsersEntries(t *testing.T) {
+	for _, test := range []struct{ given, lower, upper string }{
+		{"", "github.com", "github.com"},
+		{"NO_PROXY=intern.test, 10.0.0.0/8", "intern.test, 10.0.0.0/8,github.com", "intern.test, 10.0.0.0/8,github.com"},
+		{"no_proxy=a NO_PROXY=b", "a,github.com", "b,github.com"},
+		{"no_proxy=*", "*", "*"},
+	} {
+		var environment []string
+		if strings.HasPrefix(test.given, "no_proxy=a") {
+			environment = strings.Fields(test.given)
+		} else if test.given != "" {
+			environment = []string{test.given}
 		}
+		got := directGitHub(append(environment, "HTTPS_PROXY=http://proxy.test"))
+		for _, want := range []string{"no_proxy=" + test.lower, "NO_PROXY=" + test.upper, "HTTPS_PROXY=http://proxy.test"} {
+			if !slices.Contains(got, want) {
+				t.Errorf("%q = %q, want %q", test.given, got, want)
+			}
+		}
+	}
+}
+
+func TestGhConfigReadsItsDirectoryLiterally(t *testing.T) {
+	root := t.TempDir()
+	foreign := filepath.Join(root, "cache1/subyard-github/gh-other")
+	cache := filepath.Join(root, "cache[1]")
+	kept := filepath.Join(root, "kept")
+	base := filepath.Join(cache, "subyard-github")
+	for _, directory := range []string{foreign, kept, filepath.Join(base, "notes"), filepath.Join(base, "gh-stale")} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(kept, filepath.Join(base, "gh-link")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CACHE_HOME", cache)
+	_, remove, err := ghConfig("/socket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remove()
+	for path, stays := range map[string]bool{foreign: true, kept: true, filepath.Join(base, "notes"): true, filepath.Join(base, "gh-link"): true, filepath.Join(base, "gh-stale"): false} {
+		if _, err := os.Lstat(path); (err == nil) != stays {
+			t.Errorf("%s: stays=%v, want %v", path, err == nil, stays)
+		}
+	}
+}
+
+func TestGhConfigNamesPathAndCause(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(cache, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CACHE_HOME", cache)
+	fixture := newProxyFixture(t)
+	run := func(arguments ...string) (int, string) {
+		var stdout, stderr strings.Builder
+		code := RunClient(t.Context(), append([]string{"--proxy", "--socket", fixture.socket, "run", "--"}, arguments...), strings.NewReader(""), &stdout, &stderr)
+		return code, stderr.String()
+	}
+	if code, text := run("true"); code != 1 || !strings.Contains(text, cache) || !strings.Contains(text, "not a directory") {
+		t.Fatalf("run = %d %q", code, text)
+	}
+	if code, text := run("git", "--version"); code != 0 {
+		t.Fatalf("Git alone needs no gh configuration: %d %q", code, text)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -155,10 +156,7 @@ func runChild(ctx context.Context, client Client, command []string, token, repos
 	}
 	environment := make([]string, 0, len(os.Environ())+1)
 	for _, entry := range os.Environ() {
-		key, value, ok := strings.Cut(entry, "=")
-		if client.Proxy && (key == "GH_CONFIG_DIR" || strings.EqualFold(key, "no_proxy") && bypassesProxy(value)) {
-			continue
-		}
+		key, _, ok := strings.Cut(entry, "=")
 		if ok && (key == "GH_TOKEN" || key == "GITHUB_TOKEN" || key == "GIT_CONFIG_COUNT" || (repository != "" && key == "GH_REPO")) {
 			continue
 		}
@@ -180,21 +178,31 @@ func runChild(ctx context.Context, client Client, command []string, token, repos
 	helper := "!" + quote(executable) + " _github-client --socket " + quote(socket) + " credential"
 	settings := [][2]string{{"credential.https://github.com.helper", ""}, {"credential.https://github.com.helper", helper},
 		{"credential.https://github.com.useHttpPath", "true"}}
+	var bridge *gitBridge
 	if client.Proxy {
-		bridge, err := startGitBridge(client, "", false)
+		if conflict, certain := gitConflict(ctx, command); conflict != "" {
+			fmt.Fprintln(stderr, "subyard-github:", conflict)
+			if certain {
+				return 1
+			}
+		}
+		bridge, err = startGitBridge(client, "", false)
 		if err != nil {
 			fmt.Fprintln(stderr, "github-broker:", err)
 			return 1
 		}
 		defer bridge.close()
-		directory, remove, err := ghConfig(socket)
-		if err != nil {
-			fmt.Fprintln(stderr, "github-broker:", err)
-			return 1
+		if token != "" { // Git alone gets no gh access
+			directory, remove, err := ghConfig(socket)
+			if err != nil {
+				fmt.Fprintln(stderr, "github-broker:", err)
+				return 1
+			}
+			defer remove()
+			environment = append(slices.DeleteFunc(environment, func(entry string) bool { return strings.HasPrefix(entry, "GH_CONFIG_DIR=") }), "GH_CONFIG_DIR="+directory)
 		}
-		defer remove()
 		settings = bridge.commandSettings()
-		environment = append(environment, "GH_CONFIG_DIR="+directory)
+		environment = directGitHub(environment)
 	}
 	context, _ := json.Marshal(gitRunContext{Version: 1, Socket: socket})
 	environment = append(environment, runContext+"="+string(context), "GH_TOKEN="+token, "GIT_CONFIG_COUNT="+strconv.Itoa(count+len(settings)))
@@ -212,6 +220,9 @@ func runChild(ctx context.Context, client Client, command []string, token, repos
 	if err := process.Run(); err != nil {
 		if ctx.Err() != nil {
 			return 124
+		}
+		if bridge != nil {
+			bridge.explain(stderr)
 		}
 		var exitError *exec.ExitError
 		if errors.As(err, &exitError) {

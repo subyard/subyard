@@ -234,24 +234,25 @@ func brokerConfig(ctx context.Context, helper string) ([]string, error) {
 }
 
 func startCurl(ctx context.Context, name, target, token string, bridge *gitBridge, tentative bool, options []gitOption, stderr io.Writer) (*curlRemote, error) {
-	// git --exec-path locates the stock helper, without a PATH shim or reimplementation.
-	probe := gitCommand(ctx, "--exec-path")
-	data, err := probe.Output()
-	if err != nil {
-		return nil, err
+	var cmd *exec.Cmd
+	if token == "" && bridge == nil {
+		// git --exec-path locates the stock helper, without a PATH shim or reimplementation.
+		data, err := gitCommand(ctx, "--exec-path").Output()
+		if err != nil {
+			return nil, err
+		}
+		cmd = gitCommand(ctx)
+		cmd.Path = strings.TrimSpace(string(data)) + "/git-remote-https"
+		cmd.Args = []string{cmd.Path, name, target}
+		cmd.Env = os.Environ()
 	}
-	cmd := gitCommand(ctx)
-	cmd.Path = strings.TrimSpace(string(data)) + "/git-remote-https"
-	cmd.Args = []string{cmd.Path, name, target}
-	cmd.Env = os.Environ()
 	if token != "" {
 		executable, e := os.Executable()
 		if e != nil {
 			return nil, e
 		}
 		helper := "!" + shellQuote(executable) + " _github-git-credential"
-		authorization, configErr := brokerConfig(ctx, helper)
-		err = configErr
+		authorization, err := brokerConfig(ctx, helper)
 		if err != nil {
 			return nil, err
 		}
@@ -559,13 +560,6 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 			bridge.close()
 		}
 	}()
-	explainBridge := func() {
-		if bridge != nil {
-			if _, text := bridge.refusal(); text != "" {
-				fmt.Fprintln(stderr, "subyard-github: "+text)
-			}
-		}
-	}
 	scanner := bufio.NewScanner(stdin)
 	scanner.Buffer(make([]byte, 4096), 1<<20)
 	selected := false
@@ -701,7 +695,9 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 				}
 			}
 			if err != nil {
-				explainBridge()
+				if bridge != nil {
+					bridge.explain(stderr)
+				}
 				fmt.Fprintln(stderr, "subyard-github: Git ref discovery failed")
 				return commandExit(err)
 			}
@@ -752,6 +748,9 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 			}
 			fmt.Fprint(stdout, response)
 			if err != nil {
+				if bridge != nil {
+					bridge.explain(stderr)
+				}
 				fmt.Fprintln(stderr, "subyard-github: selected Git transport failed; operation was not retried")
 				return commandExit(err)
 			}
@@ -766,7 +765,11 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	if remote != nil {
 		current := remote
 		remote = nil
-		return commandExit(current.close())
+		err := current.close()
+		if err != nil && bridge != nil {
+			bridge.explain(stderr)
+		}
+		return commandExit(err)
 	}
 	return 0
 }
