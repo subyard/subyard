@@ -123,6 +123,8 @@ const routerSettings = `[protocol "subyard-github"]
 	insteadOf = https://github.com/
 [url "subyard-github::git@github.com:"]
 	insteadOf = git@github.com:
+[url "subyard-github::ssh://git@github.com/"]
+	insteadOf = ssh://git@github.com/
 [subyard]
 	githubGitMode = `
 
@@ -628,5 +630,114 @@ func TestNativeGh(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(yard.home + "/.cache/subyard-github/gh-*"); len(left) != 0 {
 		t.Fatalf("private gh configuration left: %v", left)
+	}
+}
+
+func TestNativeGhChecksOutPullRequestsWithTheRouter(t *testing.T) {
+	if _, err := exec.LookPath("gh"); err != nil {
+		t.Skip("gh is not installed")
+	}
+	yard := newNativeYard(t)
+	root := filepath.Dir(yard.work)
+	bare := root + "/srv/owner/repo.git"
+	yard.ok("git", "-C", bare, "branch", "topic", "main")
+	yard.ok("git", "-C", bare, "update-ref", "refs/pull/2/head", "main")
+	git := yard.answer
+	yard.serve(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "github.com" {
+			git(w, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		number, owner, branch := 1, "owner", "topic"
+		if strings.Contains(string(body), `"pr_number":2`) {
+			number, owner, branch = 2, "contributor", "fork-topic"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"data":{"repository":{"id":"R","name":"repo","owner":{"login":"owner"},"url":"https://github.com/owner/repo","sshUrl":"git@github.com:owner/repo.git","defaultBranchRef":{"name":"main"},"pullRequest":{"id":"P","number":%d,"title":"Fixture pull","headRefName":%q,"headRepository":{"id":"H","name":"repo"},"headRepositoryOwner":{"id":"O","login":%q},"isCrossRepository":%t,"maintainerCanModify":true}}}}`, number, branch, owner, owner != "owner")
+	})
+	// No login of the user may take the broker's place.
+	testkit.WriteFile(t, yard.home+"/.netrc", []byte("default login user password user-secret\n"), 0o600)
+	testkit.WriteFile(t, root+"/bin/askpass", []byte("#!/bin/sh\necho asked >>"+root+"/asked\necho user\n"), 0o755)
+	yard.environment = append(yard.environment, "GIT_ASKPASS="+root+"/bin/askpass")
+	const logins = "[credential]\n\thelper = \"!f() { echo username=user; echo password=user-secret; }; f\"\n[http \"https://github.com/\"]\n\textraHeader = Authorization: Basic user\n"
+	transfers := func() (count int) {
+		for _, request := range yard.requests() {
+			if request.Host != "github.com" {
+				continue
+			}
+			count++
+			if user, _, _ := request.BasicAuth(); user != "x-access-token" {
+				t.Errorf("another identity reached GitHub: %q", user)
+			}
+		}
+		return count
+	}
+	top := yard.work
+	for _, mode := range []string{"off", "broker-first", "broker-last"} {
+		settings := logins
+		if mode != "off" {
+			settings = routerSettings + mode + "\n" + logins
+		}
+		yard.configure(settings)
+		for index, origin := range []string{"https://github.com/", "git@github.com:", "ssh://git@github.com/"} {
+			t.Run(mode+"/"+strings.Trim(origin, "/:"), func(t *testing.T) {
+				yard.t = t
+				clone := fmt.Sprintf("%s/%s%d", top, mode, index)
+				yard.ok("git", "clone", "-q", bare, clone)
+				yard.ok("git", "-C", clone, "remote", "set-url", "origin", origin+"owner/repo.git")
+				yard.work = clone
+				defer func() { yard.work, yard.t = top, t }()
+				_ = os.Remove(root + "/ssh.log")
+				before := transfers()
+				if output := yard.ok("subyard-github", "run", "--", "gh", "pr", "view", "1", "--json", "title"); !strings.Contains(output, "Fixture pull") {
+					t.Errorf("gh pr view = %s", output)
+				}
+				yard.ok("subyard-github", "run", "--", "gh", "pr", "checkout", "1")
+				yard.ok("git", "config", "remote.origin.pushurl", "git@github.com:owner/repo.git")
+				nested := yard.client + " run --repo owner/repo -- gh pr checkout 2"
+				yard.ok("subyard-github", "run", "--repo", "owner/repo", "--", "sh", "-c", nested)
+				if branch := yard.ok("git", "branch", "--show-current"); branch != "fork-topic\n" {
+					t.Errorf("branch = %q", branch)
+				}
+				if remote := yard.ok("git", "config", "branch.fork-topic.remote"); remote != "https://github.com/contributor/repo.git\n" {
+					t.Errorf("remote of the fork = %q", remote)
+				}
+				if saved, err := os.ReadFile(clone + "/.git/config"); err != nil || strings.Contains(string(saved), "subyard-github") || strings.Contains(string(saved), "http://") {
+					t.Errorf("an internal address was saved: %v %s", err, saved)
+				}
+				_, err := os.Stat(root + "/ssh.log")
+				if https := index == 0; https != (transfers() > before) || https == (err == nil) {
+					t.Errorf("transfers through the broker = %d, SSH = %v", transfers()-before, err == nil)
+				}
+			})
+		}
+	}
+	yard.t = t
+
+	yard.set(func() { yard.installed = func(string) bool { return false }; yard.now = yard.now.Add(2 * time.Hour) })
+	before := transfers()
+	for _, mode := range []string{"off", "broker-first"} {
+		if mode == "off" {
+			yard.configure(logins)
+		} else {
+			yard.configure(routerSettings + mode + "\n" + logins)
+		}
+		yard.work = top + "/" + mode + "0"
+		for _, script := range []string{"gh pr checkout 1", "git ls-remote https://github.com/owner/repo.git"} {
+			if output, code := yard.run("subyard-github", "run", "--repo", "owner/repo", "--", "sh", "-c", script); code == 0 || !strings.Contains(output, "GitHub App is not installed") {
+				t.Errorf("%s: %s without an installation = %d %s", mode, script, code, output)
+			}
+		}
+	}
+	// Only inside run does a refusal stop Git; elsewhere the user's next helper follows.
+	ask := "printf 'protocol=https\\nhost=github.com\\n\\n' | subyard-github credential get"
+	for command, stops := range map[string]bool{ask: false, "SUBYARD_GITHUB_RUN_CONTEXT_V1=x; export SUBYARD_GITHUB_RUN_CONTEXT_V1; " + ask: true} {
+		if output, code := yard.run("sh", "-c", command); code == 0 || strings.Contains(output, "quit=1\n") != stops {
+			t.Errorf("%s = %d %s", command, code, output)
+		}
+	}
+	if _, err := os.Stat(root + "/asked"); err == nil || transfers() != before {
+		t.Error("a refused command asked for another login or reached GitHub")
 	}
 }
