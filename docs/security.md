@@ -67,8 +67,9 @@ can bypass the policy that `yard security` is designed to verify.
 
 The [`github` profile](github.md) gives a yard the permissions of your GitHub App. By default a wrapped
 command receives an installation token, which anyone who obtains it can use for up to an hour.
-With [`GITHUB_ACCESS_MODE=proxy`](github.md#proxy-mode-no-token-in-the-yard) the key and the tokens stay on the
-owner host and the broker makes the requests. This stops a credential from leaving the yard; it does
+With [`GITHUB_ACCESS_MODE=proxy`](github.md#proxy-mode-app-tokens-stay-on-the-owner) the key and the tokens stay on the
+owner host and the broker makes the requests. This keeps them out of the yard; GitHub's
+answers pass unchanged and may contain signed links or other values that GitHub issues. Proxy mode does
 not limit what an agent may do on GitHub while the yard is connected. The App's permissions and repositories
 do that, so grant only what the work needs, and not Administration, which can create lasting keys.
 
