@@ -3,6 +3,7 @@ package githubbroker
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +28,7 @@ const (
 // Client talks to the owner-side GitHub broker over its Unix socket.
 type Client struct {
 	SocketPath string
+	Proxy      bool // the yard's wrappers were installed for proxy mode
 }
 
 func (client Client) socketPath() (string, error) {
@@ -83,7 +86,7 @@ func (client Client) request(ctx context.Context, method, path string, body io.R
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		// Only broker-owned diagnostics may pass through; never upstream bodies.
-		for _, safe := range []error{errRepositoryUnavailable, errInstallationLookup, errTokenRejected} {
+		for _, safe := range []error{errRepositoryUnavailable, errInstallationLookup, errTokenRejected, errProxyMode} {
 			if strings.TrimSpace(string(payload)) == safe.Error() {
 				return nil, response.StatusCode, safe
 			}
@@ -128,19 +131,44 @@ func gitIsRouted(ctx context.Context) bool {
 // originalAddresses undoes the managed rewrites for one command, because gh
 // recognizes a remote only by the address that Git shows. Git prefers the
 // longest insteadOf and, between equal ones, the one in the file. So each rule
-// is longer by the first character of the owner. The first two settings keep
+// is longer by the first character of the owner. Behind the proxy, HTTPS leads
+// to the bridge as in commandSettings. Otherwise the first two settings keep
 // .netrc (since Git 2.46) and general authorization headers of the user from
 // replacing the broker; a header for a narrower address and a helper passed
 // with git -c still can.
-func originalAddresses() [][2]string {
-	settings := [][2]string{{"http.https://github.com/.proactiveAuth", "basic"}, {"http.https://github.com/.extraHeader", ""}}
-	for _, prefix := range []string{"https://github.com/", "git@github.com:", "ssh://git@github.com/"} {
+func originalAddresses(proxy bool) (settings [][2]string) {
+	https := "http://github.com/"
+	if !proxy {
+		https = "https://github.com/"
+		settings = [][2]string{{"http.https://github.com/.proactiveAuth", "basic"}, {"http.https://github.com/.extraHeader", ""}}
+	}
+	for _, rule := range [][2]string{{https, "https://github.com/"}, {"git@github.com:", "git@github.com:"}, {"ssh://git@github.com/", "ssh://git@github.com/"}} {
 		for _, first := range "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" {
-			address := prefix + string(first)
-			settings = append(settings, [2]string{"url." + address + ".insteadOf", address})
+			settings = append(settings, [2]string{"url." + rule[0] + string(first) + ".insteadOf", rule[1] + string(first)})
 		}
 	}
 	return settings
+}
+
+// selector stands in for a token in GH_TOKEN and only names the repository. It
+// asks first which mode the running broker loaded: one that reports none
+// predates the proxy, and this client then stops instead of taking a token.
+func (client Client) selector(ctx context.Context, repository string) (string, error) {
+	body, _, err := client.request(ctx, http.MethodGet, "/status", nil)
+	if err != nil {
+		return "", errors.New(bridgeNoBroker)
+	}
+	var status struct {
+		Configured bool   `json:"configured"`
+		Mode       string `json:"mode"`
+	}
+	if json.Unmarshal(body, &status) != nil || status.Mode != accessProxy {
+		return "", errors.New(bridgeWrongBroker)
+	}
+	if !status.Configured {
+		return "", errors.New(proxyUnconfigured)
+	}
+	return selectorPrefix + base64.RawURLEncoding.EncodeToString([]byte(repository)), nil
 }
 
 func runChild(ctx context.Context, client Client, command []string, token, repository string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -181,8 +209,28 @@ func runChild(ctx context.Context, client Client, command []string, token, repos
 	helper := "!" + quote(executable) + " _github-client --socket " + quote(socket) + " credential"
 	settings := [][2]string{{"credential.https://github.com.helper", ""}, {"credential.https://github.com.helper", helper},
 		{"credential.https://github.com.useHttpPath", "true"}}
+	var bridge *gitBridge
+	if client.Proxy {
+		bridge, err = startGitBridge(client, "", false)
+		if err != nil {
+			fmt.Fprintln(stderr, "github-broker:", err)
+			return 1
+		}
+		defer bridge.close()
+		if token != "" { // Git alone gets no gh access
+			directory, remove, err := ghConfig(socket)
+			if err != nil {
+				fmt.Fprintln(stderr, "github-broker:", err)
+				return 1
+			}
+			defer remove()
+			environment = append(slices.DeleteFunc(environment, func(entry string) bool { return strings.HasPrefix(entry, "GH_CONFIG_DIR=") }), "GH_CONFIG_DIR="+directory)
+		}
+		settings = bridge.commandSettings()
+		environment = commandEnvironment(environment)
+	}
 	if filepath.Base(command[0]) != "git" && gitIsRouted(ctx) {
-		settings = append(settings, originalAddresses()...)
+		settings = append(settings, originalAddresses(client.Proxy)...)
 	}
 	context, _ := json.Marshal(gitRunContext{Version: 1, Socket: socket})
 	environment = append(environment, runContext+"="+string(context), "GH_TOKEN="+token, "GIT_CONFIG_COUNT="+strconv.Itoa(count+len(settings)))
@@ -201,6 +249,7 @@ func runChild(ctx context.Context, client Client, command []string, token, repos
 		if ctx.Err() != nil {
 			return 124
 		}
+		bridge.explain(stderr)
 		var exitError *exec.ExitError
 		if errors.As(err, &exitError) {
 			return exitError.ExitCode()
@@ -253,13 +302,16 @@ func printHelp(output io.Writer) {
 	fmt.Fprintln(output, "usage: subyard-github [--socket PATH] run [--repo OWNER/REPO] -- COMMAND [ARGS...]")
 	fmt.Fprintln(output, "       subyard-github [--socket PATH] credential get|store|erase")
 	fmt.Fprintln(output, "       subyard-github [--socket PATH] status [--runtime|--git]")
-	fmt.Fprintln(output, "run supplies short-lived GitHub CLI and Git HTTPS authorization only to COMMAND.")
+	fmt.Fprintln(output, "run supplies GitHub CLI and Git HTTPS authorization only to COMMAND.")
 }
 
 // RunClient executes the small user-facing broker client. It never prints a token
 // except for the Git credential get protocol's password field on stdout.
 func RunClient(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	client := Client{}
+	if len(args) > 0 && args[0] == "--proxy" {
+		client.Proxy, args = true, args[1:]
+	}
 	for len(args) > 0 && args[0] == "--socket" {
 		if len(args) < 2 || args[1] == "" {
 			fmt.Fprintln(stderr, "github-broker: --socket requires a path")
@@ -299,7 +351,11 @@ func RunClient(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		// fail first on an unrelated default installation or checkout origin.
 		token := Token{}
 		if filepath.Base(command[0]) != "git" || repository != "" {
-			token, err = client.token(ctx, repository)
+			if client.Proxy {
+				token.Value, err = client.selector(ctx, repository)
+			} else {
+				token, err = client.token(ctx, repository)
+			}
 		}
 		if err != nil {
 			fmt.Fprintln(stderr, "github-broker:", err)
@@ -324,6 +380,9 @@ func RunClient(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 			fmt.Fprintln(stderr, "github-broker:", reason)
 			fmt.Fprintln(stdout, "quit=1")
 			return 1
+		}
+		if client.Proxy {
+			return refuse("this yard receives no GitHub tokens; run the command as subyard-github run -- git ...")
 		}
 		repository := ""
 		if input.path != "" {
@@ -359,6 +418,7 @@ func RunClient(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 			Configured *bool  `json:"configured"`
 			Protocol   int    `json:"protocol"`
 			Executable string `json:"executable_sha256"`
+			Mode       string `json:"mode"`
 		}
 		if json.Unmarshal(body, &status) != nil || status.Configured == nil {
 			fmt.Fprintln(stderr, "github-broker: invalid broker status")
@@ -370,7 +430,10 @@ func RunClient(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 				fmt.Fprintln(stderr, "github-broker: incompatible broker runtime")
 				return 1
 			}
-			_ = json.NewEncoder(stdout).Encode(map[string]any{"protocol": status.Protocol, "broker_sha256": status.Executable, "client_sha256": clientDigest})
+			if status.Mode == "" { // a broker older than the proxy
+				status.Mode = accessToken
+			}
+			_ = json.NewEncoder(stdout).Encode(map[string]any{"protocol": status.Protocol, "broker_sha256": status.Executable, "client_sha256": clientDigest, "mode": status.Mode})
 		} else {
 			_ = json.NewEncoder(stdout).Encode(map[string]any{"configured": status.Configured})
 		}

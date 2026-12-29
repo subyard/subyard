@@ -25,9 +25,9 @@ var loadedRuntime = sync.OnceValues(func() (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 })
 
-func runtimeStatus(configured bool) (map[string]any, error) {
+func runtimeStatus(configured bool, mode string) (map[string]any, error) {
 	digest, err := loadedRuntime()
-	return map[string]any{"configured": configured, "protocol": runtimeProtocol, "executable_sha256": digest}, err
+	return map[string]any{"configured": configured, "protocol": runtimeProtocol, "executable_sha256": digest, "mode": mode}, err
 }
 
 func validRuntimeDigest(value string) bool {

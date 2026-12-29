@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -59,6 +60,8 @@ type Issuer struct {
 	client *http.Client
 	base   string
 	now    func() time.Time
+	// connection identifies the effective App connection without its secret.
+	connection string
 }
 
 func LoadConfig(path, defaultKeyFile string) (Config, error) {
@@ -170,7 +173,8 @@ func LoadIssuer(configPath, connectionPath string) (*Issuer, error) {
 }
 
 func newIssuerWithKey(cfg Config, key *rsa.PrivateKey) *Issuer {
-	return &Issuer{cfg: cfg, key: key, client: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, base: defaultBaseURL, now: time.Now}
+	digest := sha256.Sum256([]byte(cfg.AppID + " " + strconv.FormatInt(cfg.InstallationID, 10) + " " + key.N.String()))
+	return &Issuer{cfg: cfg, key: key, connection: hex.EncodeToString(digest[:]), client: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, base: defaultBaseURL, now: time.Now}
 }
 
 func (issuer *Issuer) Issue(ctx context.Context) (Token, error) {
@@ -309,12 +313,7 @@ func (handler Handler) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 			http.Error(writer, "github broker is not configured", http.StatusServiceUnavailable)
 			return
 		}
-		status, err := runtimeStatus(true)
-		if err != nil {
-			http.Error(writer, err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		writeJSON(writer, http.StatusOK, status)
+		serveStatus(writer, true, accessToken)
 	case "/git-access/v1":
 		handler.gitAccess(writer, request)
 	case "/token":

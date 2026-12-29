@@ -17,4 +17,9 @@ but do not authorize `gh`. Explicit `run` keeps HTTPS broker-only and SSH origin
 App pushes need Contents write and, for workflow changes, Workflows write.
 Never automatically retry a failed/partial push under another identity.
 
+`subyard-github status --runtime` reports the access mode. In `proxy` mode the same commands
+work, but `GH_TOKEN` in the child is not a credential: only `gh` and Git over HTTPS can use it,
+not curl, SDKs or other tools, and Git LFS is not proxied. A line that starts with
+`subyard-github:` is the broker's own answer and says what to do next.
+
 See [Git modes, owner configuration and compatibility limits](https://github.com/Subyard/Subyard/blob/master/docs/github.md#ordinary-git-with-original-authentication-fallback).

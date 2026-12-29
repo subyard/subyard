@@ -60,7 +60,7 @@ def manager(unit,*arguments):
 
 def projected(content,user):
     value=json.loads(content)
-    if set(value)!={'app_config','key_file','ssh_port','developer','identity_file','known_hosts_file'}:
+    if set(value)-{'access_mode'}!={'app_config','key_file','ssh_port','developer','identity_file','known_hosts_file'}:
         raise ValueError('unknown broker runtime contract')
     return subprocess.run(['jq','--arg','developer',user,'.developer = $developer'],input=content,capture_output=True,check=True).stdout
 

@@ -32,7 +32,8 @@ def public_digest_input(value):
         settings = {'SUBYARD_YARD', 'INCUS_PROJECT', 'YARD_INSTANCE_NAME', 'SUBYARD_HOME',
                     'SUBYARD_CONFIG_HOME', 'SUBYARD_OPERATOR_HOME', 'SUBYARD_KEYS_CONSUMER_ROOT',
                     'SUBYARD_USER', 'DEV_USER', 'SSH_PORT', 'GITHUB_GIT_MODE'}
-        if set(value['settings']) != settings:
+        # Releases before the proxy mode have no access mode.
+        if set(value['settings']) - {'GITHUB_ACCESS_MODE'} != settings:
             raise ValueError('unexpected desired settings schema')
         return 'desired', value
     facts = {'paths', 'selected', 'check_status', 'check_reason', 'check_timeout', 'ready', 'guest_available', 'guest', 'loaded', 'manager'}

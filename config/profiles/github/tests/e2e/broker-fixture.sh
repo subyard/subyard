@@ -142,6 +142,36 @@ verify_scoped_broker_lifecycle() {
     || die 'scoped operations changed Hermes opaque state'
 }
 
+# The access mode reaches the running broker and both installed commands, both ways.
+verify_access_mode() {
+  local mode output refused
+  for mode in proxy token; do
+    yard config set GITHUB_ACCESS_MODE "$mode" --scope yard --yes
+    yard profile status github --json | jq -e '.ready == false' >/dev/null \
+      || die "profile status took the previous access mode for $mode"
+    yard migrate --yes
+    wait_active
+    wait_status '{"configured":true}'
+    yard profile status github --json | jq -e '.ready' >/dev/null || die "access mode $mode is not ready"
+    guest_dev /usr/local/bin/subyard-github status --runtime | jq -e --arg mode "$mode" '.mode == $mode' >/dev/null \
+      || die "the running broker did not load access mode $mode"
+    [ "$mode" = proxy ] || continue
+    # A client that still wants a token gets none, not even from a configured broker.
+    if output="$(guest_dev /usr/local/libexec/subyard/github-client _github-client run -- true 2>&1)"; then
+      die 'the proxy broker gave out a token'
+    fi
+    # The installed wrapper, sshd and the service carry a real request. The broker
+    # refuses its path before it needs a token, so GitHub is not contacted.
+    if refused="$(guest_dev /usr/local/bin/subyard-github run -- git ls-remote https://github.com/owner/repo/extra.git 2>&1)"; then
+      die 'the proxy broker accepted a path that is no repository'
+    fi
+    grep -F 'subyard-github: only Git fetch and push are proxied on github.com' <<<"$refused" >/dev/null \
+      || die "unexpected proxy refusal: $refused"
+    grep -F 'proxy mode and gives out no tokens' <<<"$output" >/dev/null || die "unexpected token refusal: $output"
+  done
+  ok 'the GitHub access mode switched to proxy and back, and proxy mode gave out no token'
+}
+
 cleanup_default_broker() {
   disable_default_broker
   # shellcheck disable=SC2034

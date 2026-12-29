@@ -531,6 +531,9 @@ class NativeGitTest(GitFixture):
         (self.home/'.netrc').write_text('machine github.com login netrc-user password netrc-password\n')
         (self.home/'.netrc').chmod(0o600)
         self.git('config', '--global', 'credential.https://github.com.helper', str(self.bin/'original-credential'))
+        trace = self.work/'trace2'
+        for key, value in dict(eventTarget=trace, configParams='*', envVars='SUBYARD_GITHUB_GIT_TOKEN_V1').items():
+            self.git('config', '--global', 'trace2.'+key, value)
         clone = self.work/'broker-clone'
         self.git('clone', 'https://github.com/owner/repo.git', clone)
         self.assertTrue(self.auth and all('synthetic-broker-token' in value for value in self.auth))
@@ -538,6 +541,9 @@ class NativeGitTest(GitFixture):
         self.change(clone, 'broker push')
         self.git('push', '--atomic', 'origin', 'main', cwd=clone)
         self.assertFalse(log.exists())
+        self.assertGreater(trace.stat().st_size, 0)
+        for value in ('synthetic-broker-token', base64.b64encode(b'x-access-token:synthetic-broker-token').decode()):
+            self.assertNotIn(value, trace.read_text(), 'the token entered a Git trace')
         (self.home/'.netrc').unlink()
         self.discovery_failure = True
         self.git('ls-remote', 'https://github.com/owner/repo.git')
