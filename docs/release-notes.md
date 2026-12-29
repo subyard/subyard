@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The GitHub remote helper supports Git 2.43's object-format negotiation, SHA-256 repositories,
+  and partial clones with on-demand object fetching and `git fetch --refetch`.
 - With the `subyard-dev` profile, new login shells of the developer and the agents started from them find `cargo`,
   `rustc` and `rustup` even when their dotfiles replaced the lines that Rust's installer wrote. In an existing yard
   this starts after `yard -Y NAME provision subyard-dev`.
