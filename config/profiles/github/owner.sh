@@ -66,6 +66,7 @@ TimeoutStopSec=10
 UMask=0077
 LimitCORE=0
 MemoryMax=256M
+Environment=GOMEMLIMIT=192MiB
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only

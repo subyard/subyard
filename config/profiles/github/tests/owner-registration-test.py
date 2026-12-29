@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Exercise boot registration and repair through the actual owner hook."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import shutil
 import subprocess
 import tempfile
@@ -381,34 +383,51 @@ exit $code
     def loaded(self):
         return json.loads(self.control.read_text())['loaded']
 
-    def test_every_interruption_is_visible_and_repaired(self):
-        for before, after, predecessor, broker_restarts in (('token', 'proxy', True, False), ('proxy', 'token', False, False), ('token', 'proxy', False, True)):
-            number = 0
-            self.install(before, predecessor)
-            saved = {path: self.root/f'saved-{before}-{predecessor}-{path.name}' for path in (self.home, self.root/'data', self.control)}
+    def interruption_variant(self, before, after, predecessor=False, broker_restarts=False):
+        self.install(before, predecessor)
+        saved = {path: self.root/f'saved-{path.name}' for path in (self.home, self.root/'data', self.control)}
+        for path, copy in saved.items():
+            self.copy(path, copy)
+        self.environment['GITHUB_ACCESS_MODE'] = after
+        self.assertFalse(self.interrupt(1000), 'the owner run has no end')
+        steps = self.steps.read_text().splitlines()
+        restart = next(number for number, step in enumerate(steps, 1) if ' restart ' in step)
+        numbers = range(1, len(steps)+1)
+        self.assertGreaterEqual(len(numbers), 9, 'the owner run was not interrupted at each step')
+        if broker_restarts:
+            # systemd replaces a broker that lost its transport. That matters only
+            # between the new transport file and the owner's own restart.
+            numbers = range(next(number for number, step in enumerate(steps, 1) if step.startswith('mv ') and 'fixture.json' in step), restart+1)
+        for number in numbers:
             for path, copy in saved.items():
-                self.copy(path, copy)
-            self.environment['GITHUB_ACCESS_MODE'] = after
-            while True:
-                number += 1
-                for path, copy in saved.items():
-                    self.copy(copy, path)
-                if not self.interrupt(number):
-                    break
-                steps = self.steps.read_text().splitlines()
-                with self.subTest(before=before, after=after, predecessor=predecessor, step=steps[-1]):
-                    if broker_restarts:  # systemd replaces a broker that lost its transport
-                        self.restart_broker()
-                    checked = subprocess.run(['bash', str(self.owner), '--check'], env=self.environment, stdin=subprocess.DEVNULL,
-                                             capture_output=True, text=True, timeout=30)
-                    if checked.returncode == 0:
-                        self.assertEqual(self.loaded(), [self.digest, after], 'an old broker looks current')
-                    if not broker_restarts and not any('restart' in line for line in steps):
-                        self.assertNotEqual(checked.returncode, 0, 'the old broker is not reported')
-                    self.run_owner('--yes')
-                    self.assertEqual(self.loaded(), [self.digest, after])
-            self.run_owner('--check')
-            self.assertGreaterEqual(number, 9, 'the owner run was not interrupted at each step')
+                self.copy(copy, path)
+            where = f'{before} to {after}, predecessor={predecessor}, killed after: {steps[number-1]}'
+            self.assertTrue(self.interrupt(number), where)
+            if broker_restarts:
+                self.restart_broker()
+            checked = subprocess.run(['bash', str(self.owner), '--check'], env=self.environment, stdin=subprocess.DEVNULL,
+                                     capture_output=True, text=True, timeout=30)
+            if checked.returncode == 0:
+                self.assertEqual(self.loaded(), [self.digest, after], 'an old broker looks current; '+where)
+            if not broker_restarts and number < restart:
+                self.assertNotEqual(checked.returncode, 0, 'the old broker is not reported; '+where)
+            self.run_owner('--yes')
+            self.assertEqual(self.loaded(), [self.digest, after], where)
+        self.run_owner('--check')
+
+    def test_every_interruption_is_visible_and_repaired(self):
+        def run(variant):
+            fixture = AccessModeActivationTest()
+            try:
+                fixture.setUp()
+                fixture.interruption_variant(**variant)
+            finally:
+                fixture.doCleanups()
+        variants = (dict(before='token', after='proxy', predecessor=True), dict(before='proxy', after='token'),
+                    dict(before='token', after='proxy', broker_restarts=True))
+        with ThreadPoolExecutor(len(variants)) as pool:
+            for result in [pool.submit(run, variant) for variant in variants]:
+                result.result()
 
     def test_unrestarted_broker_is_named_and_only_restarted(self):
         self.install('token')
@@ -430,16 +449,39 @@ exit $code
 
 
 class InstalledCommandTest(unittest.TestCase):
-    def test_access_mode_is_part_of_the_installed_commands(self):
-        source = (PROFILE/'provision.sh').read_text()
-        function = 'command_body() {'+source.split('command_body() {', 1)[1].split('\n}\n', 1)[0]+'\n}\n'
-        for name, action in (('subyard-github', '_github-client'), ('git-remote-subyard-github', '_github-git-remote')):
-            path = PROFILE/'bin'/name
-            for mode, expected in (('token', path.read_text()), ('proxy', path.read_text().replace(action, action+' --proxy'))):
-                result = subprocess.run(['bash', '-euc', function+'command_body "$1"', 'bash', str(path)], env=dict(os.environ, access_mode=mode),
-                                        capture_output=True, text=True, check=True, timeout=10)
-                self.assertEqual(result.stdout, expected)
-                self.assertIn(action, expected)
+    def test_installed_commands_carry_the_access_mode(self):
+        """Run the whole provisioning below a scratch prefix, then its commands."""
+        with tempfile.TemporaryDirectory(prefix='github-provision-', dir='/tmp') as temporary:
+            root = Path(temporary)
+            package, commands, home = root/'package', root/'commands', root/'home'
+            shutil.copytree(PROFILE/'bin', package/'bin', ignore=shutil.ignore_patterns('broker'))
+            for directory in (commands, home):
+                directory.mkdir()
+            for name in ('git_wiring.py', 'SKILL.md', 'skills.json'):
+                shutil.copy2(PROFILE/name, package/name)
+            (package/'provision.sh').write_text((PROFILE/'provision.sh').read_text().replace('/usr/local/', f'{root}/usr/'))
+            (package/'agent-skills.py').write_text('')  # skills have their own tests
+            engine = root/'usr/libexec/subyard/github-client'
+            engine.parent.mkdir(parents=True)
+            engine.write_text('#!/bin/sh\nprintf "%s\\n" "$*"\n')
+            engine.chmod(0o755)
+            user = pwd.getpwuid(os.getuid()).pw_name
+            # The account lookup leads to the scratch home; ownership stays the caller's.
+            for name, body in (('getent', f'echo "{user}:x:1:1::{home}:/bin/sh"'), ('gh', 'exit 0'),
+                               ('id', '[ "$*" != -u ] || { echo 0; exit; }; exec /usr/bin/id "$@"')):
+                (commands/name).write_text('#!/bin/sh\n'+body+'\n')
+                (commands/name).chmod(0o755)
+            for mode, option in (('token', ''), ('proxy', '--proxy '), ('token', '')):
+                subprocess.run(['bash', str(package/'provision.sh')], check=True, capture_output=True, timeout=30,
+                               env=dict(os.environ, PATH=f'{commands}:{os.environ["PATH"]}', DEV_USER=user, GITHUB_ACCESS_MODE=mode))
+                for name, action in (('subyard-github', '_github-client'), ('git-remote-subyard-github', '_github-git-remote')):
+                    # The installed command names its engine absolutely.
+                    installed = root/'usr/bin'/name
+                    command = root/name
+                    command.write_text(installed.read_text().replace('/usr/local/', f'{root}/usr/'))
+                    result = subprocess.run(['sh', str(command), 'status', 'a b'], capture_output=True, text=True, check=True, timeout=10)
+                    self.assertEqual(result.stdout, f'{action} {option}status a b\n')
+                    self.assertEqual(installed.stat().st_mode & 0o777, 0o755)
 
 
 if __name__ == '__main__':
