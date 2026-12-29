@@ -1981,8 +1981,8 @@ case "$(uname -m)" in
   aarch64|arm64) arch=arm64 ;;
   *) echo "unsupported architecture" >&2; exit 1 ;;
 esac
-bundle="subyard-0.44.0-linux-$arch.tar.gz"
-url="https://github.com/Subyard/Subyard/releases/download/v0.44.0"
+bundle="subyard-0.45.0-linux-$arch.tar.gz"
+url="https://github.com/Subyard/Subyard/releases/download/v0.45.0"
 dir="$(mktemp -d "$HOME/subyard-uninstall.XXXXXX")"
 cd "$dir"
 curl -fsSLO "$url/$bundle"
