@@ -1,0 +1,355 @@
+package githubbroker
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cgi" //nolint:gosec // G504: the CVE concerns Go before 1.6.3
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Subyard/Subyard/internal/testkit"
+)
+
+// nativeYard runs the installed gh and git against the fake GitHub with a
+// scratch HOME. Every way around the broker ends at a closed loopback port.
+type nativeYard struct {
+	*proxyFixture
+	t           *testing.T
+	home, work  string
+	client      string // subyard-github as the wrapper of a proxy yard runs it
+	environment []string
+	pushes      atomic.Int32
+	loseReply   atomic.Bool
+}
+
+func newNativeYard(t *testing.T) *nativeYard {
+	t.Helper()
+	root := testkit.TempDir(t)
+	yard := &nativeYard{proxyFixture: newProxyFixture(t), t: t, home: filepath.Join(root, "home"), work: filepath.Join(root, "work")}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(yard.home, defaultSocketSuffix)
+	for _, directory := range []string{filepath.Dir(socket), yard.work, filepath.Join(root, "bin"), filepath.Join(root, "srv/owner")} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(yard.socket, socket); err != nil {
+		t.Fatal(err)
+	}
+	yard.client = filepath.Join(root, "bin/subyard-github")
+	testkit.WriteFile(t, yard.client, []byte("#!/bin/sh\nexec "+executable+" _github-client --proxy \"$@\"\n"), 0o755)
+	testkit.WriteFile(t, filepath.Join(root, "bin/git-remote-subyard-github"), []byte("#!/bin/sh\nexec "+executable+" _github-git-remote --proxy \"$@\"\n"), 0o755)
+	testkit.WriteFile(t, filepath.Join(root, "bin/ssh-original"), []byte("#!/bin/sh\necho used >>"+root+"/ssh.log\n[ ! -e "+root+"/ssh-denied ] || exit 9\neval \"set -- $(printf %s \"$*\" | sed 's/.*git-/git-/')\"\nexec \"$1\" "+root+"/srv/owner/repo.git\n"), 0o755)
+	yard.configure("")
+	closed := "http://127.0.0.1:1"
+	yard.environment = []string{"PATH=" + root + "/bin:" + os.Getenv("PATH"), "HOME=" + yard.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "LANG=C.UTF-8",
+		"HTTPS_PROXY=" + closed, "HTTP_PROXY=" + closed, "https_proxy=" + closed, "http_proxy=" + closed, "ALL_PROXY=" + closed, "GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1",
+		"GIT_SSH_COMMAND=" + root + "/bin/ssh-original", "GIT_SSH_VARIANT=ssh",
+		"GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.invalid", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.invalid"}
+	bare := filepath.Join(root, "srv/owner/repo.git")
+	yard.ok("git", "init", "-q", "--bare", "-b", "main", bare)
+	for _, setting := range []string{"http.receivepack", "receive.advertisePushOptions"} {
+		yard.ok("git", "-C", bare, "config", setting, "true")
+	}
+	testkit.WriteFile(t, filepath.Join(bare, "hooks/update"), []byte("#!/bin/sh\ncase $1 in */protected) exit 1;; esac\n"), 0o755)
+	seed := filepath.Join(root, "seed")
+	yard.ok("git", "init", "-q", "-b", "main", seed)
+	yard.ok("git", "-C", seed, "commit", "-q", "--allow-empty", "-m", "first")
+	yard.ok("git", "-C", seed, "push", "-q", bare, "main")
+	backend := &cgi.Handler{Path: "/usr/bin/git", Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + filepath.Join(root, "srv"), "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=x"}, Stderr: io.Discard}
+	api := yard.answer
+	yard.serve(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "github.com" {
+			api(w, r)
+			return
+		}
+		body, err := io.ReadAll(r.Body) // CGI needs a length
+		if err != nil {
+			return
+		}
+		r.Body, r.ContentLength, r.TransferEncoding = io.NopCloser(bytes.NewReader(body)), int64(len(body)), nil
+		if strings.HasSuffix(r.URL.Path, "/git-receive-pack") && len(body) > 4 {
+			yard.pushes.Add(1)
+			if yard.loseReply.Load() {
+				backend.ServeHTTP(discardResponse{http.Header{}}, r)
+				panic(http.ErrAbortHandler)
+			}
+		}
+		backend.ServeHTTP(w, r)
+	})
+	return yard
+}
+
+type discardResponse struct{ header http.Header }
+
+func (w discardResponse) Header() http.Header       { return w.header }
+func (discardResponse) Write(p []byte) (int, error) { return len(p), nil }
+func (discardResponse) WriteHeader(int)             {}
+
+// configure writes the user's Git settings; GitHub's own names never resolve.
+func (yard *nativeYard) configure(settings string) {
+	testkit.WriteFile(yard.t, filepath.Join(yard.home, ".gitconfig"),
+		[]byte("[http]\n\tcurloptResolve = github.com:80:127.0.0.1\n\tcurloptResolve = github.com:443:127.0.0.1\n"+settings+"\n"), 0o600)
+}
+
+const routerSettings = `[protocol "subyard-github"]
+	allow = always
+[url "subyard-github::https://github.com/"]
+	insteadOf = https://github.com/
+[url "subyard-github::git@github.com:"]
+	insteadOf = git@github.com:
+[subyard]
+	githubGitMode = `
+
+func (yard *nativeYard) run(name string, args ...string) (string, int) {
+	yard.t.Helper()
+	ctx, cancel := context.WithTimeout(yard.t.Context(), time.Minute)
+	defer cancel()
+	command := exec.CommandContext(ctx, name, args...)
+	if name == "subyard-github" {
+		command.Path, command.Err = yard.client, nil
+	}
+	command.Dir, command.Env, command.WaitDelay = yard.work, yard.environment, time.Second
+	output, _ := command.CombinedOutput()
+	if ctx.Err() != nil {
+		yard.t.Fatalf("%s %v timed out: %s", name, args, output)
+	}
+	if strings.Contains(string(output), "ghs_") {
+		yard.t.Fatalf("%s %v printed a token", name, args)
+	}
+	return string(output), command.ProcessState.ExitCode()
+}
+
+func (yard *nativeYard) ok(name string, args ...string) string {
+	yard.t.Helper()
+	output, code := yard.run(name, args...)
+	if code != 0 {
+		yard.t.Fatalf("%s %v = %d: %s", name, args, code, output)
+	}
+	return output
+}
+
+func (yard *nativeYard) ref(name string) string {
+	output, _ := yard.run("git", "-C", filepath.Join(yard.work, "../srv/owner/repo.git"), "rev-parse", "-q", "--verify", name)
+	return strings.TrimSpace(output)
+}
+
+func TestNativeGitThroughTheWrapper(t *testing.T) {
+	yard := newNativeYard(t)
+	git := func(args ...string) []string {
+		return append([]string{"run", "--", "git", "-C", yard.work + "/clone"}, args...)
+	}
+	yard.ok("subyard-github", "run", "--", "git", "clone", "-q", "https://github.com/owner/repo.git", yard.work+"/clone")
+	if origin := yard.ok("git", "-C", yard.work+"/clone", "config", "remote.origin.url"); strings.TrimSpace(origin) != "https://github.com/owner/repo.git" {
+		t.Fatalf("saved remote = %q", origin)
+	}
+	testkit.WriteFile(t, yard.work+"/clone/data", bytes.Repeat([]byte("0123456789abcdef"), 200<<10), 0o600)
+	yard.ok("git", "-C", yard.work+"/clone", "add", "data")
+	yard.ok("git", "-C", yard.work+"/clone", "-c", "core.compression=0", "commit", "-qm", "large")
+	yard.ok("subyard-github", git("push", "-q", "-o", "ci.skip", "origin", "main")...)
+	if head := strings.TrimSpace(yard.ok("git", "-C", yard.work+"/clone", "rev-parse", "HEAD")); yard.ref("main") != head {
+		t.Fatal("push did not arrive")
+	}
+	if output, code := yard.run("subyard-github", git("push", "--atomic", "origin", "main:refs/heads/one", "main:refs/heads/protected")...); code == 0 || yard.ref("refs/heads/one") != "" {
+		t.Fatalf("atomic push = %d %s", code, output)
+	}
+	yard.ok("git", "-C", yard.work+"/clone", "commit", "-q", "--amend", "-m", "again")
+	if _, code := yard.run("subyard-github", git("push", "--force-with-lease=main:"+strings.Repeat("0", 39)+"1", "origin", "main")...); code == 0 {
+		t.Fatal("stale lease was accepted")
+	}
+	yard.ok("subyard-github", git("push", "-q", "--force-with-lease", "origin", "main")...)
+
+	// A second login of the user stays out, and a proxy exception for GitHub does not skip the broker.
+	yard.configure("[credential]\n\thelper = \"!f() { echo username=u; echo password=user-secret; }; f\"\n[http \"https://github.com/\"]\n\textraHeader = Authorization: Basic user\n")
+	yard.environment = append(yard.environment, "no_proxy=localhost,github.com", "NO_PROXY=*")
+	yard.ok("subyard-github", git("fetch", "-q", "origin")...)
+
+	yard.set(func() { yard.installed = func(string) bool { return false }; yard.now = yard.now.Add(2 * time.Hour) })
+	if output, code := yard.run("subyard-github", git("fetch", "origin")...); code == 0 || !strings.Contains(output, "GitHub App is not installed") {
+		t.Fatalf("missing installation = %d %s", code, output)
+	}
+	for _, request := range yard.requests() {
+		if user, _, ok := request.BasicAuth(); !ok || user != "x-access-token" {
+			t.Fatal("a foreign identity reached GitHub")
+		}
+	}
+}
+
+func TestNativeGitRouterKeepsItsIdentityOrder(t *testing.T) {
+	yard := newNativeYard(t)
+	root := filepath.Dir(yard.work)
+	const https, ssh = "https://github.com/owner/repo.git", "git@github.com:owner/repo.git"
+	sshUsed := func() bool {
+		_, err := os.Stat(root + "/ssh.log")
+		_ = os.Remove(root + "/ssh.log")
+		return err == nil
+	}
+	denySSH := func(deny bool) {
+		if deny {
+			testkit.WriteFile(t, root+"/ssh-denied", nil, 0o600)
+		} else {
+			_ = os.Remove(root + "/ssh-denied")
+		}
+	}
+	yard.configure(routerSettings + "broker-first")
+	yard.ok("git", "clone", "-q", https, yard.work+"/clone")
+	yard.ok("git", "ls-remote", ssh)
+	if sshUsed() || len(yard.requests()) == 0 {
+		t.Fatal("broker-first did not use the broker")
+	}
+	yard.set(func() { yard.contents = "read"; yard.now = yard.now.Add(2 * time.Hour) })
+	output := yard.ok("git", "-C", yard.work+"/clone", "push", ssh, "main:refs/heads/fallback")
+	if !sshUsed() || yard.pushes.Load() != 0 || !strings.Contains(output, "permissions are insufficient; using original") {
+		t.Fatalf("broker-first without write access: %s", output)
+	}
+	yard.set(func() { yard.contents = "write" })
+
+	yard.configure(routerSettings + "broker-last")
+	before := len(yard.requests())
+	yard.ok("git", "ls-remote", ssh)
+	if !sshUsed() || len(yard.requests()) != before {
+		t.Fatal("broker-last asked the broker although the original access works")
+	}
+	denySSH(true)
+	yard.ok("git", "-C", yard.work+"/clone", "push", ssh, "main:refs/heads/last")
+	if yard.pushes.Load() != 1 || yard.ref("refs/heads/last") == "" {
+		t.Fatal("broker-last did not push through the broker")
+	}
+
+	// Explicit access never falls back, also with the router installed.
+	denySSH(false)
+	sshUsed()
+	yard.configure(routerSettings + "broker-first")
+	yard.ok("subyard-github", "run", "--", "git", "ls-remote", https)
+	yard.set(func() { yard.installed = func(string) bool { return false }; yard.now = yard.now.Add(2 * time.Hour) })
+	if output, code := yard.run("subyard-github", "run", "--", "git", "ls-remote", https); code == 0 || sshUsed() || !strings.Contains(output, "GitHub App is not installed") {
+		t.Fatalf("explicit access = %d %s", code, output)
+	}
+}
+
+func TestNativeGitRouterIgnoresForeignSettings(t *testing.T) {
+	yard := newNativeYard(t)
+	testkit.WriteFile(t, yard.home+"/.netrc", []byte("machine 127.0.0.1 login u password user-secret\n"), 0o600)
+	closed := "http://127.0.0.1:1"
+	yard.configure(routerSettings + "broker-first\n[http]\n\tproxy = " + closed + "\n\textraHeader = Authorization: Basic user\n\tproactiveAuth = basic\n\tversion = HTTP/2\n[http \"http://127.0.0.1/\"]\n\tproxy = " + closed +
+		"\n\textraHeader = X-User: 1\n[remote \"origin\"]\n\turl = https://github.com/owner/repo.git\n\tproxy = " + closed + "\n[credential]\n\thelper = \"!f() { echo username=u; echo password=user-secret; }; f\"\n")
+	yard.environment = append(yard.environment, "GIT_TRACE_CURL=1", "GIT_TRACE_REDACT=0", "GIT_ASKPASS=/bin/false", "GIT_CONFIG_PARAMETERS='http.extraheader=X-Late: 1'")
+	yard.ok("git", "init", "-q", yard.work+"/repo")
+	if output := yard.ok("git", "-C", yard.work+"/repo", "ls-remote", "origin", "main"); strings.Contains(output, "using original") || strings.Contains(output, "Authorization") {
+		t.Fatalf("ls-remote: %s", output)
+	}
+	for _, request := range yard.requests() {
+		if user, _, _ := request.BasicAuth(); user != "x-access-token" || request.Header.Get("X-User")+request.Header.Get("X-Late")+request.Header.Get("Proxy-Authorization") != "" {
+			t.Fatal("a user setting reached GitHub")
+		}
+	}
+}
+
+func TestNativeGitNeverSendsAPushTwice(t *testing.T) {
+	yard := newNativeYard(t)
+	yard.ok("subyard-github", "run", "--", "git", "clone", "-q", "https://github.com/owner/repo.git", yard.work+"/clone")
+	yard.loseReply.Store(true)
+	for index, router := range []string{"", routerSettings + "broker-first", routerSettings + "broker-last"} {
+		yard.configure(router)
+		arguments := []string{"git", "-C", yard.work + "/clone", "push", "https://github.com/owner/repo.git", fmt.Sprintf("main:refs/heads/lost%d", index)}
+		if index == 0 {
+			arguments = append([]string{"subyard-github", "run", "--"}, arguments...)
+		}
+		output, code := yard.run(arguments[0], arguments[1:]...)
+		if code == 0 || yard.pushes.Load() != int32(index+1) || yard.ref(fmt.Sprintf("refs/heads/lost%d", index)) == "" {
+			t.Fatalf("lost reply %d: exit=%d pushes=%d %s", index, code, yard.pushes.Load(), output)
+		}
+	}
+}
+
+func TestNativeGh(t *testing.T) {
+	if _, err := exec.LookPath("gh"); err != nil {
+		t.Skip("gh is not installed")
+	}
+	yard := newNativeYard(t)
+	const repo = "/repos/owner/repo"
+	large := bytes.Repeat([]byte("0123456789abcdef"), 512<<10)
+	var polls atomic.Int32
+	var uploaded atomic.Int64
+	run := `{"id":5,"name":"ci","status":%q,"conclusion":%q,"workflow_id":3,"event":"push","head_branch":"main","created_at":"2026-12-28T00:00:00Z","updated_at":"2026-12-28T00:00:00Z","jobs_url":"https://api.github.com` + repo + `/actions/runs/5/jobs","html_url":"https://github.com/owner/repo/actions/runs/5","repository":{"name":"repo","owner":{"login":"owner"}}}`
+	git := yard.answer
+	yard.serve(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "github.com" {
+			git(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		asset := `{"id":7,"name":"big","state":"uploaded","size":1,"url":"https://api.github.com` + repo + `/releases/assets/7"}`
+		switch path := r.URL.Path; {
+		case r.Host == "cdn.test":
+			_, _ = w.Write(large)
+		case r.Host == "uploads.github.com":
+			count, _ := io.Copy(io.Discard, r.Body)
+			uploaded.Store(count)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, asset)
+		case path == repo:
+			_, _ = io.WriteString(w, `{"full_name":"owner/repo"}`)
+		case strings.HasPrefix(path, repo+"/releases/assets/"):
+			http.Redirect(w, r, "https://cdn.test/big?sig=SIGNED", http.StatusFound)
+		case strings.HasPrefix(path, repo+"/releases"):
+			assets := asset
+			if uploaded.Load() == 0 {
+				assets = ""
+			}
+			fmt.Fprintf(w, `{"id":1,"tag_name":"v1","upload_url":"https://uploads.github.com%s/releases/1/assets{?name,label}","assets":[%s]}`, repo, assets)
+		case path == repo+"/actions/runs/5":
+			if polls.Add(1) < 3 {
+				fmt.Fprintf(w, run, "in_progress", "")
+			} else {
+				fmt.Fprintf(w, run, "completed", "success")
+			}
+		case strings.HasSuffix(path, "/jobs"):
+			_, _ = io.WriteString(w, `{"total_count":0,"jobs":[]}`)
+		case strings.HasSuffix(path, "/workflows/3"):
+			_, _ = io.WriteString(w, `{"id":3,"name":"ci"}`)
+		case path == "/graphql":
+			_, _ = io.WriteString(w, `{"data":{"repository":{"id":"R_1","name":"repo","owner":{"login":"owner"},"hasIssuesEnabled":true,"viewerPermission":"WRITE","defaultBranchRef":{"name":"main"},"release":{"databaseId":1,"isDraft":false}}}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	gh := func(args ...string) string {
+		return yard.ok("subyard-github", append([]string{"run", "--", "gh"}, args...)...)
+	}
+	if output := gh("api", "repos/owner/repo", "--jq", ".full_name"); output != "owner/repo\n" {
+		t.Fatalf("gh api = %q", output)
+	}
+	testkit.WriteFile(t, yard.work+"/big", large, 0o600)
+	gh("release", "upload", "v1", yard.work+"/big", "-R", "owner/repo")
+	if uploaded.Load() != int64(len(large)) {
+		t.Fatalf("uploaded %d bytes", uploaded.Load())
+	}
+	gh("release", "download", "v1", "-R", "owner/repo", "-p", "big", "-O", yard.work+"/copy")
+	if copied, err := os.ReadFile(yard.work + "/copy"); err != nil || !bytes.Equal(copied, large) {
+		t.Fatalf("download differs: %v", err)
+	}
+	gh("run", "watch", "5", "-R", "owner/repo", "--interval", "1", "--exit-status")
+	gh("repo", "clone", "owner/repo", yard.work+"/clone", "--", "-q")
+	if yard.minted() != 1 {
+		t.Fatalf("%d tokens were minted", yard.minted())
+	}
+	yard.set(func() { yard.installed = func(string) bool { return false }; yard.now = yard.now.Add(2 * time.Hour) })
+	if output, code := yard.run("subyard-github", "run", "--", "gh", "api", "repos/owner/repo"); code == 0 || !strings.Contains(output, "subyard-github: GitHub App is not installed") {
+		t.Fatalf("gh hides the refusal: %s", output)
+	}
+	if left, _ := filepath.Glob(yard.home + "/.cache/subyard-github/gh-*"); len(left) != 0 {
+		t.Fatalf("private gh configuration left: %v", left)
+	}
+}
