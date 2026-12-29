@@ -200,6 +200,69 @@ func TestNativeGitThroughTheWrapper(t *testing.T) {
 	}
 }
 
+func TestNativeGitObjectFormats(t *testing.T) {
+	yard := newNativeYard(t)
+	for _, format := range []string{"sha1", "sha256"} {
+		for route, prefix := range map[string][]string{"run": {"subyard-github", "run", "--", "git"}, "helper": {"git"}} {
+			t.Run(format+"/"+route, func(t *testing.T) {
+				if route == "helper" {
+					yard.configure(routerSettings + "broker-first")
+				} else {
+					yard.configure("")
+				}
+				git := func(args ...string) string {
+					t.Helper()
+					args = append(prefix[1:len(prefix):len(prefix)], args...)
+					output, code := yard.run(prefix[0], args...)
+					if code != 0 || strings.Contains(output, "subyard-github:") {
+						t.Fatalf("%v = %d: %s", args, code, output)
+					}
+					return output
+				}
+				name := format + "-" + route
+				url, bare := "https://github.com/owner/"+name+".git", filepath.Join(yard.work, "../srv/owner", name+".git")
+				clone, second, partial := yard.work+"/"+name, yard.work+"/"+name+"-second", yard.work+"/"+name+"-partial"
+				git("init", "-q", "--bare", "-b", "main", "--object-format="+format, bare)
+				for _, setting := range []string{"http.receivepack", "uploadpack.allowFilter", "uploadpack.allowReachableSHA1InWant"} {
+					git("-C", bare, "config", setting, "true")
+				}
+				before := len(yard.requests())
+				git("clone", "-q", url, clone) // still empty
+				if got := git("-C", clone, "rev-parse", "--show-object-format"); got != format+"\n" {
+					t.Fatalf("format of an empty clone = %q", got)
+				}
+				change := func(content string) string {
+					testkit.WriteFile(t, clone+"/file", []byte(content), 0o600)
+					git("-C", clone, "add", "file")
+					git("-C", clone, "commit", "-qm", content)
+					git("-C", clone, "push", "-q", "origin", "HEAD:refs/heads/main")
+					return git("-C", clone, "rev-parse", "HEAD")
+				}
+				change("one")
+				git("clone", "-q", url, second)
+				head := change("two")
+				git("-C", second, "fetch", "-q", "origin")
+				if got := git("-C", second, "rev-parse", "origin/main"); got != head {
+					t.Fatalf("fetched %q, want %q", got, head)
+				}
+				git("clone", "-q", "--no-checkout", "--filter=blob:none", url, partial)
+				missing := func() bool {
+					return strings.Contains(git("-C", partial, "rev-list", "--objects", "--missing=print", "-1", "HEAD"), "?")
+				}
+				if !missing() {
+					t.Fatal("the partial clone is complete")
+				}
+				if got := git("-C", partial, "show", "HEAD:file"); got != "two" || missing() {
+					t.Fatalf("the missing object was not loaded: %q", got)
+				}
+				if len(yard.requests()) == before {
+					t.Fatal("Git did not use the broker")
+				}
+			})
+		}
+	}
+}
+
 func TestNativeGitRouterKeepsItsIdentityOrder(t *testing.T) {
 	yard := newNativeYard(t)
 	root := filepath.Dir(yard.work)
