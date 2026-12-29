@@ -151,7 +151,7 @@ func TestIssueRejectsRedirectExpiryAndRedactsUpstreamBody(t *testing.T) {
 	}
 	status := httptest.NewRecorder()
 	handler.ServeHTTP(status, httptest.NewRequest(http.MethodGet, "/status", nil))
-	if status.Code != http.StatusOK || strings.Contains(status.Body.String(), "token") {
+	if status.Code != http.StatusOK || strings.Contains(status.Body.String(), "ghs_") {
 		t.Fatalf("status response = %d %q", status.Code, status.Body.String())
 	}
 }

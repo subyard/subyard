@@ -83,7 +83,7 @@ func (client Client) request(ctx context.Context, method, path string, body io.R
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		// Only broker-owned diagnostics may pass through; never upstream bodies.
-		for _, safe := range []error{errRepositoryUnavailable, errInstallationLookup, errTokenRejected} {
+		for _, safe := range []error{errRepositoryUnavailable, errInstallationLookup, errTokenRejected, errProxyMode} {
 			if strings.TrimSpace(string(payload)) == safe.Error() {
 				return nil, response.StatusCode, safe
 			}
@@ -326,6 +326,7 @@ func RunClient(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 			Configured *bool  `json:"configured"`
 			Protocol   int    `json:"protocol"`
 			Executable string `json:"executable_sha256"`
+			Mode       string `json:"mode"`
 		}
 		if json.Unmarshal(body, &status) != nil || status.Configured == nil {
 			fmt.Fprintln(stderr, "github-broker: invalid broker status")
@@ -337,7 +338,10 @@ func RunClient(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 				fmt.Fprintln(stderr, "github-broker: incompatible broker runtime")
 				return 1
 			}
-			_ = json.NewEncoder(stdout).Encode(map[string]any{"protocol": status.Protocol, "broker_sha256": status.Executable, "client_sha256": clientDigest})
+			if status.Mode == "" { // a broker older than the proxy
+				status.Mode = accessToken
+			}
+			_ = json.NewEncoder(stdout).Encode(map[string]any{"protocol": status.Protocol, "broker_sha256": status.Executable, "client_sha256": clientDigest, "mode": status.Mode})
 		} else {
 			_ = json.NewEncoder(stdout).Encode(map[string]any{"configured": status.Configured})
 		}
