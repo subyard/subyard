@@ -117,16 +117,21 @@ func (client Client) token(ctx context.Context, repository string) (Token, error
 }
 
 // gitIsRouted reports whether Git sends GitHub addresses to our remote helper.
+// The command may enter other directories, so the current one does not count.
 func gitIsRouted(ctx context.Context) bool {
-	address, err := gitCommand(ctx, "ls-remote", "--get-url", "https://github.com/owner/repo").Output()
+	probe := gitCommand(ctx, "ls-remote", "--get-url", "https://github.com/owner/repo")
+	probe.Dir = "/"
+	address, err := probe.Output()
 	return err == nil && strings.HasPrefix(string(address), "subyard-github::")
 }
 
 // originalAddresses undoes the managed rewrites for one command, because gh
 // recognizes a remote only by the address that Git shows. Git prefers the
 // longest insteadOf and, between equal ones, the one in the file. So each rule
-// is longer by the first character of the owner. HTTPS then stays with the
-// broker: .netrc and authorization headers of the user do not take its place.
+// is longer by the first character of the owner. The first two settings keep
+// .netrc (since Git 2.46) and general authorization headers of the user from
+// replacing the broker; a header for a narrower address and a helper passed
+// with git -c still can.
 func originalAddresses() [][2]string {
 	settings := [][2]string{{"http.https://github.com/.proactiveAuth", "basic"}, {"http.https://github.com/.extraHeader", ""}}
 	for _, prefix := range []string{"https://github.com/", "git@github.com:", "ssh://git@github.com/"} {
@@ -314,18 +319,22 @@ func RunClient(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		if args[1] != "get" {
 			return 0
 		}
+		// Without quit, Git would go on to askpass or a prompt.
+		refuse := func(reason any) int {
+			fmt.Fprintln(stderr, "github-broker:", reason)
+			fmt.Fprintln(stdout, "quit=1")
+			return 1
+		}
 		repository := ""
 		if input.path != "" {
 			repository = strings.TrimSuffix(input.path, ".git")
 			if !validRepository(repository) {
-				fmt.Fprintln(stderr, "github-broker: invalid GitHub credential repository")
-				return 1
+				return refuse("invalid GitHub credential repository")
 			}
 		}
 		token, err := client.token(ctx, repository)
 		if err != nil {
-			fmt.Fprintln(stderr, "github-broker:", err)
-			return 1
+			return refuse(err)
 		}
 		fmt.Fprintln(stdout, "protocol=https")
 		fmt.Fprintln(stdout, "host=github.com")

@@ -83,6 +83,7 @@ class GitFixture(unittest.TestCase):
         self.lose_push_response = False
         self.push_posts = 0
         self.legacy_available = True
+        self.refused_repository = None
         self.token_expires_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 3600))
         if self.credential_free:
             self.anonymous = True
@@ -94,11 +95,15 @@ class GitFixture(unittest.TestCase):
         class Broker(http.server.BaseHTTPRequestHandler):
             def log_message(self, *_): pass
             def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))) or '{}')
                 fixture.broker_requests.append(body)
                 if self.path == '/token':
                     if not fixture.legacy_available:
                         self.send_error(503); return
+                    if body.get('repository') and body['repository'] == fixture.refused_repository:
+                        reason = b'GitHub App is not installed on the repository or the repository is unavailable'
+                        self.send_response(404); self.send_header('Content-Length', str(len(reason))); self.end_headers(); self.wfile.write(reason)
+                        return
                     payload = json.dumps(dict(token='synthetic-broker-token', expires_at=fixture.token_expires_at)).encode()
                     self.send_response(200); self.send_header('Content-Length', str(len(payload))); self.end_headers(); self.wfile.write(payload)
                     return
@@ -660,6 +665,9 @@ class NativeGitTest(GitFixture):
             result = subprocess.run([*run, *command], cwd=cwd, env=self.env, text=True, capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout
+        broken = self.work/'broken'
+        self.git('init', '-q', broken)
+        (broken/'.git/config').write_text('[broken\n')
         for mode in ('off', 'broker-first', 'broker-last'):
             wiring.reconcile(self.home, mode, 'apply')
             for protocol, prefix in (('https', 'https://github.com/'), ('ssh', 'git@github.com:'), ('ssh', 'ssh://git@github.com/')):
@@ -673,9 +681,10 @@ class NativeGitTest(GitFixture):
                     self.assertIn('Fixture pull', wrapped('--', 'gh', 'pr', 'view', '1', '--json', 'title', cwd=clone))
                     wrapped('--', 'gh', 'pr', 'checkout', '1', cwd=clone)
                     self.assertEqual(self.git('rev-parse', '--abbrev-ref', '@{upstream}', cwd=clone).stdout, 'origin/topic\n')
-                    # The same in a script, with a separate push address, and in a nested run.
+                    # The same in a script, with a separate push address, and in a nested run
+                    # that starts in a repository with a broken configuration.
                     self.git('config', 'remote.origin.pushurl', 'git@github.com:owner/repo.git', cwd=clone)
-                    wrapped('--repo', 'owner/repo', '--', *run, '--repo', 'owner/repo', '--', 'sh', '-c', 'gh pr checkout 2', cwd=clone)
+                    wrapped('--repo', 'owner/repo', '--', *run, '--repo', 'owner/repo', '--', 'sh', '-c', 'cd "$1" && gh pr checkout 2', 'sh', str(clone), cwd=broken)
                     self.assertEqual(self.git('branch', '--show-current', cwd=clone).stdout, 'fork-topic\n')
                     copy = clone.with_suffix('.copy')
                     wrapped('--', 'gh', 'repo', 'clone', 'owner/repo', str(copy), cwd=clone)
@@ -694,6 +703,30 @@ class NativeGitTest(GitFixture):
                                      [dict(repository='owner/repo', operation='read')] if mode == 'broker-first' else [])
                     self.assertEqual(self.git('remote', 'get-url', 'origin', cwd=clone).stdout,
                                      ('' if mode == 'off' else 'subyard-github::')+prefix+'owner/repo.git\n')
+
+    def test_run_without_a_token_does_not_ask_for_another_login(self):
+        self.start_https()
+        self.git('config', '--global', '--unset-all', 'credential.helper')
+        askpass = self.bin/'askpass'
+        askpass.write_text(f'#!/bin/sh\necho asked >> {self.work}/asked\necho other\n')
+        askpass.chmod(0o755)
+        command = [str(self.engine), '_github-client', 'run', '--', 'sh', '-c', 'git ls-remote https://github.com/owner/repo.git']
+        def attempt():
+            # Without --repo the wrapper itself takes the first token, for the default installation.
+            return subprocess.run(command, cwd=self.work, env=dict(self.env, GIT_ASKPASS=str(askpass)),
+                                  text=True, capture_output=True, timeout=30)
+        self.refused_repository = 'owner/repo'
+        for mode in ('off', 'broker-first'):
+            with self.subTest(mode=mode):
+                wiring.reconcile(self.home, mode, 'apply')
+                result = attempt()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('GitHub App is not installed on the repository', result.stderr)
+                self.assertFalse((self.work/'asked').exists())
+                self.assertFalse(any(self.auth))
+        wiring.reconcile(self.home, 'off', 'apply')
+        self.anonymous = True
+        self.assertIn('refs/heads/main', attempt().stdout)
 
     def test_fallback_reasons_and_selected_native_errors(self):
         log = self.start_https()

@@ -260,7 +260,8 @@ permission policy and external authentication still require verification with th
 Explicit `subyard-github run -- git ...` retains its earlier policy in either mode: HTTPS uses
 only the broker and SSH uses its original transport. For other wrapped commands, such as `gh` or a
 script, Git skips the routing rules, so that `gh` recognizes the repository's remotes; the same policy
-applies to their transfers.
+applies to their transfers. Not isolated there are an authorization header configured for a narrower GitHub
+address, `.netrc` with Git older than 2.46, and a credential helper passed with `git -c`.
 
 ## Use and verify access
 
