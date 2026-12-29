@@ -5,6 +5,10 @@
 - With the `subyard-dev` profile, new login shells of the developer and the agents started from them find `cargo`,
   `rustc` and `rustup` even when their dotfiles replaced the lines that Rust's installer wrote. In an existing yard
   this starts after `yard -Y NAME provision subyard-dev`.
+- With the Android profile, Gradle 8.0 and newer keeps unused build outputs in the yard's shared cache for 3 days
+  instead of 7; `GRADLE_CACHE_RETENTION_DAYS` changes it. In an existing yard this starts after
+  `yard -Y NAME provision android`, which an interactive `yard migrate` also offers. After a rollback it stays in effect
+  until you delete `/srv/cache/gradle/init.d/00-subyard-cache-retention.gradle` in the yard.
 
 ## 0.44.0
 

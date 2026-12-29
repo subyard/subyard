@@ -126,6 +126,21 @@
       "minimum": 1,
       "maximum": 32,
       "default": "2"
+    },
+    {
+      "name": "GRADLE_CACHE_RETENTION_DAYS",
+      "summary": "Days that unused Gradle build outputs stay in the yard's cache",
+      "type": "integer",
+      "scopes": [
+        "shipped",
+        "host",
+        "yard",
+        "command"
+      ],
+      "application": "yard-init",
+      "minimum": 1,
+      "maximum": 365,
+      "default": "3"
     }
   ]
 }
