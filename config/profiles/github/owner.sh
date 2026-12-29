@@ -132,7 +132,7 @@ guest_runtime_current() {
   loaded="$(guest_status --runtime)" || return 1
   jq -e --arg wanted "$wanted" \
     '.protocol == 1 and .broker_sha256 == $wanted and .client_sha256 == $wanted' >/dev/null <<<"$loaded" || return 1
-  runtime_reason=loaded-configuration-mismatch
+  runtime_reason="loaded-configuration-mismatch"
   jq -e --arg mode "${GITHUB_ACCESS_MODE:-token}" '(.mode // "token") == $mode' >/dev/null <<<"$loaded"
 }
 

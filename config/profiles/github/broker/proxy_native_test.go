@@ -34,7 +34,7 @@ type nativeYard struct {
 
 func newNativeYard(t *testing.T) *nativeYard {
 	t.Helper()
-	root := testkit.TempDir(t)
+	root := testkit.SocketDir(t) // the broker socket below it needs a short path
 	yard := &nativeYard{proxyFixture: newProxyFixture(t), t: t, home: filepath.Join(root, "home"), work: filepath.Join(root, "work")}
 	executable, err := os.Executable()
 	if err != nil {
