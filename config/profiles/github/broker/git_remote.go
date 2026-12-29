@@ -751,10 +751,7 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	if remote != nil {
 		current := remote
 		remote = nil
-		if err := current.close(); err != nil {
-			fmt.Fprintln(stderr, "subyard-github: HTTPS transport exited unsuccessfully")
-			return commandExit(err)
-		}
+		return commandExit(current.close())
 	}
 	return 0
 }
