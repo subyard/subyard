@@ -91,36 +91,47 @@ func commandExit(err error) int {
 
 type gitOption struct{ name, value, line string }
 
-// This is the intersection implemented by native fetch-pack/send-pack and curl.
-// Unknown options are reported as unsupported, never silently acknowledged.
+// Git's remote helpers treat a missing value as true.
 func parseGitOption(line string) (gitOption, string) {
-	fields := strings.SplitN(line, " ", 3)
-	if len(fields) != 3 {
-		return gitOption{}, "error invalid option"
+	name, value, hasValue := strings.Cut(strings.TrimPrefix(line, "option "), " ")
+	option := gitOption{name: name, value: value, line: line}
+	if !hasValue {
+		option.value = "true"
 	}
-	option := gitOption{name: fields[1], value: fields[2], line: line}
+	var invalid string
 	if strings.HasPrefix(option.value, "\"") {
 		value, err := strconv.Unquote(option.value)
 		if err != nil {
-			return option, "error invalid quoted value"
+			invalid = "error invalid quoted value"
 		}
 		option.value = value
 	}
 	if strings.ContainsAny(option.value, "\x00\r\n") {
-		return option, "error invalid value"
+		invalid = "error invalid value"
 	}
-	switch option.name {
+	switch name {
 	case "verbosity":
 		if _, err := strconv.Atoi(option.value); err != nil {
 			return option, "error invalid verbosity"
 		}
-	case "progress", "cloning", "check-connectivity", "atomic", "dry-run", "followtags", "deepen-relative":
+	case "progress", "cloning", "check-connectivity", "atomic", "dry-run", "followtags",
+		"deepen-relative", "update-shallow", "thin", "force-if-includes":
 		if option.value != "true" && option.value != "false" {
 			return option, "error invalid boolean"
 		}
 	case "object-format":
 		if option.value != "true" {
-			return option, "unsupported"
+			return option, "error expected true"
+		}
+	case "from-promisor", "refetch":
+		// Git's clone sends "1" for from-promisor.
+		if option.value != "true" && option.value != "1" {
+			return option, "error expected true"
+		}
+		option.value = "true"
+	case "pushcert":
+		if option.value != "true" && option.value != "false" && option.value != "if-asked" {
+			return option, "error invalid push signing mode"
 		}
 	case "depth":
 		value, err := strconv.Atoi(option.value)
@@ -128,11 +139,14 @@ func parseGitOption(line string) (gitOption, string) {
 			return option, "error invalid depth"
 		}
 	case "deepen-since", "deepen-not", "filter", "cas", "push-option":
-		if option.value == "" {
+		if !hasValue || (option.value == "" && name != "push-option") {
 			return option, "error empty option"
 		}
 	default:
 		return option, "unsupported"
+	}
+	if invalid != "" {
+		return option, invalid
 	}
 	return option, "ok"
 }
@@ -368,6 +382,28 @@ func fallbackReason(state string) string {
 	}
 }
 
+// Older ls-remote versions do not print the object format. Read the capability
+// from Git's v0 packet trace on a dedicated descriptor, including for empty repos.
+func nativeObjectFormat(trace io.Reader) string {
+	reader := bufio.NewReader(trace)
+	for {
+		line, err := reader.ReadString('\n')
+		if _, packet, ok := strings.Cut(line, "ls-remote< "); ok {
+			_, capabilities, _ := strings.Cut(packet, `\0`)
+			for _, capability := range strings.Fields(capabilities) {
+				if format, ok := strings.CutPrefix(capability, "object-format="); ok {
+					return format
+				}
+			}
+			break
+		}
+		if err != nil {
+			break
+		}
+	}
+	return "sha1"
+}
+
 func nativeList(ctx context.Context, target string, push bool, stderr io.Writer) (string, error) {
 	args := []string{"-c", "url." + target + ".insteadOf=" + target, "-c", "protocol.version=0", "ls-remote", "--symref"}
 	if push {
@@ -375,11 +411,25 @@ func nativeList(ctx context.Context, target string, push bool, stderr io.Writer)
 	}
 	cmd := gitCommand(ctx, append(args, "--", target)...)
 	cmd.Stderr = stderr
+	trace, traceWriter, err := os.Pipe()
+	if err != nil {
+		return "", err
+	}
+	defer trace.Close()
+	cmd.ExtraFiles = []*os.File{traceWriter}
+	cmd.Env = append(os.Environ(), "GIT_TRACE_PACKET=3")
+	format := make(chan string, 1)
+	go func() {
+		format <- nativeObjectFormat(trace)
+		_, _ = io.Copy(io.Discard, trace)
+	}()
 	raw, err := cmd.Output()
+	_ = traceWriter.Close()
 	if err != nil {
 		return "", err
 	}
 	var response strings.Builder
+	fmt.Fprintln(&response, ":object-format", <-format)
 	seen := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
 		if line == "" {
@@ -407,22 +457,23 @@ func nativeBatch(ctx context.Context, target, verb string, batch []string, optio
 	for _, option := range options {
 		values[option.name] = option.value
 	}
+	verbosity, _ := strconv.Atoi(values["verbosity"])
 	if verb == "fetch" {
 		args = []string{"fetch-pack", "--stdin", "--lock-pack"}
+		if verbosity >= 3 {
+			args = append(args, "-v")
+		}
 		if values["progress"] == "false" {
 			args = append(args, "--no-progress")
 		}
-		if values["cloning"] == "true" {
-			args = append(args, "--cloning")
-		}
-		if values["check-connectivity"] == "true" {
-			args = append(args, "--check-self-contained-and-connected")
-		}
-		if values["followtags"] == "true" {
-			args = append(args, "--include-tag")
-		}
-		if values["deepen-relative"] == "true" {
-			args = append(args, "--deepen-relative")
+		for _, option := range []struct{ name, flag string }{
+			{"cloning", "cloning"}, {"check-connectivity", "check-self-contained-and-connected"},
+			{"followtags", "include-tag"}, {"deepen-relative", "deepen-relative"},
+			{"from-promisor", "from-promisor"}, {"refetch", "refetch"}, {"update-shallow", "update-shallow"}, {"thin", "thin"},
+		} {
+			if values[option.name] == "true" {
+				args = append(args, "--"+option.flag)
+			}
 		}
 		for _, key := range []string{"depth", "deepen-since", "filter"} {
 			if value := values[key]; value != "" {
@@ -438,24 +489,31 @@ func nativeBatch(ctx context.Context, target, verb string, batch []string, optio
 				args = append(args, "--shallow-exclude="+option.value)
 			}
 		}
-		// fetch-pack accepts OID/ref pairs on stdin and keeps the native pack engine.
+		// A ref or raw OID lets fetch-pack negotiate the server's object format.
 		for index, line := range batch {
 			fields := strings.SplitN(line, " ", 3)
 			if len(fields) != 3 {
 				return "", errors.New("invalid Git fetch batch")
 			}
-			batch[index] = fields[1] + " " + fields[2]
+			batch[index] = fields[2]
 		}
 	} else {
 		args = []string{"send-pack", "--stdin", "--helper-status"}
-		if values["atomic"] == "true" {
-			args = append(args, "--atomic")
+		if verbosity >= 2 {
+			args = append(args, "--verbose")
 		}
-		if values["dry-run"] == "true" {
-			args = append(args, "--dry-run")
+		for _, flag := range []string{"thin", "atomic", "dry-run", "force-if-includes"} {
+			if values[flag] == "true" {
+				args = append(args, "--"+flag)
+			}
+		}
+		if value := values["pushcert"]; value != "" {
+			args = append(args, "--signed="+value)
 		}
 		if values["progress"] == "false" {
 			args = append(args, "--quiet")
+		} else if values["progress"] == "true" {
+			args = append(args, "--progress")
 		}
 		for _, option := range options {
 			switch option.name {
@@ -544,6 +602,9 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 			if response == "ok" {
 				if remote != nil {
 					value, e := remote.exchange(line, false)
+					if e != nil || strings.HasPrefix(value, "error") {
+						fmt.Fprintln(stderr, "subyard-github: HTTPS transport failed to set option "+option.name)
+					}
 					if e != nil {
 						return 1
 					}
@@ -554,6 +615,9 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 					continue
 				}
 				options = append(options, option)
+			}
+			if reason, invalid := strings.CutPrefix(response, "error "); invalid {
+				fmt.Fprintln(stderr, "subyard-github: "+option.name+": "+reason)
 			}
 			fmt.Fprintln(stdout, response)
 		case line == "list" || line == "list for-push":
@@ -651,21 +715,6 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 			if remote != nil && remote.diagnostics != nil {
 				remote.diagnostics.selectBackend()
 			}
-			if remote == nil {
-				for _, option := range options {
-					if option.name == "object-format" {
-						format := "sha1"
-						for _, ref := range strings.Split(refs, "\n") {
-							value, _, _ := strings.Cut(ref, " ")
-							if len(value) == 64 {
-								format = "sha256"
-							}
-						}
-						fmt.Fprintln(stdout, ":object-format "+format)
-						break
-					}
-				}
-			}
 			fmt.Fprint(stdout, refs)
 		case strings.HasPrefix(line, "fetch ") || strings.HasPrefix(line, "push "):
 			if !selected {
@@ -679,11 +728,13 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 					break
 				}
 				if !strings.HasPrefix(scanner.Text(), verb+" ") {
+					fmt.Fprintln(stderr, "subyard-github: invalid Git "+verb+" batch")
 					return 2
 				}
 				batch = append(batch, scanner.Text())
 			}
 			if scanner.Err() != nil {
+				fmt.Fprintln(stderr, "subyard-github: cannot read Git helper batch")
 				return 1
 			}
 			var response string
@@ -703,12 +754,16 @@ func RunGitRemote(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		}
 	}
 	if scanner.Err() != nil {
+		fmt.Fprintln(stderr, "subyard-github: cannot read Git helper command")
 		return 1
 	}
 	if remote != nil {
 		current := remote
 		remote = nil
-		return commandExit(current.close())
+		if err := current.close(); err != nil {
+			fmt.Fprintln(stderr, "subyard-github: HTTPS transport exited unsuccessfully")
+			return commandExit(err)
+		}
 	}
 	return 0
 }
