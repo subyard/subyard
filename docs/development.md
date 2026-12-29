@@ -54,6 +54,7 @@ processes inherit the same defaults. Provisioning does not restart existing sess
 services; a system service that does not launch such a shell must pass the cache environment
 explicitly. The standard Go user configuration is still written to the developer's
 `~/.config/go/env`, independently of the provision caller's XDG settings.
+`/etc/profile.d/subyard-dev.sh` also puts `~/.cargo/bin` on the developer's `PATH`.
 
 The profile installs a dev-owned Go cache trim service and system timer, scheduled four times
 daily with up to 30 minutes of randomized delay and persistent catch-up. Set
