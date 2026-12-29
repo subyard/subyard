@@ -419,6 +419,13 @@ func TestNativeGh(t *testing.T) {
 	}
 	gh("run", "watch", "5", "-R", "owner/repo", "--interval", "1", "--exit-status")
 	gh("repo", "clone", "owner/repo", yard.work+"/clone", "--", "-q")
+	// Without -R, gh finds the repository by the checkout's remote, which Git
+	// shows with the bridge's address. A nested gh gets no GH_REPO either.
+	top := yard.work
+	yard.work = top + "/clone"
+	gh("release", "download", "v1", "-p", "big", "-O", top+"/copy2")
+	yard.ok("subyard-github", "run", "--repo", "owner/repo", "--", "env", "-u", "GH_REPO", "gh", "release", "download", "v1", "-p", "big", "-O", top+"/copy3")
+	yard.work = top
 	if yard.minted() != 1 {
 		t.Fatalf("%d tokens were minted", yard.minted())
 	}
