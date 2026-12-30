@@ -4,6 +4,7 @@ profile registration inputs from every supported direct baseline's tag.
 
 Run after updating published-upgrade-baselines.tsv. No network or installation.
 """
+import hashlib
 import json
 import pathlib
 import subprocess
@@ -45,12 +46,15 @@ def main():
     rows = [line.split() for line in
             (ROOT / "dev/e2e/published-upgrade-baselines.tsv").read_text().splitlines()]
     key = lambda row: tuple(map(int, row[0].split(".")))
-    version, _, bundle, _ = max(rows, key=key)
+    version, installer, bundle, _ = max(rows, key=key)
     # Supported direct sources: every anchor, hop and direct row from the current update-path anchor.
     path = json.loads((ROOT / "config/release-update-path.json").read_text())
     floor = tuple(map(int, path["boundaries"][-1]["anchor"].split(".")))
     gated = sorted((row for row in rows if row[3] in ("anchor", "hop", "direct") and key(row) >= floor), key=key)
     tag = f"v{version}"
+    # Published as subyard-install.sh; another script of the release has a similar name.
+    if hashlib.sha256(git("show", f"{tag}:dev/bootstrap-runtime.sh")).hexdigest() != installer:
+        raise SystemExit(f"{version}: the pinned installer SHA-256 is not that of subyard-install.sh")
     declaration = (json.loads(git("show", f"{tag}:config/release-rollback.json"))
                    if git("ls-tree", tag, "config/release-rollback.json").strip() else {})
     # The same Go inventory and canonical record ordering serve both readers.
