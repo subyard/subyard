@@ -2084,7 +2084,7 @@ type options struct {
 
 func (runtime *Runtime) prepareHelp() Prepared {
 	return Prepared{Action: "update.help", run: func(context.Context) error {
-		fmt.Fprintln(runtime.config.Stdout, "Usage: yard update [--check [--json]] [--version VERSION] [--offline] [--rollback] [--force]")
+		fmt.Fprintln(runtime.config.Stdout, "Usage: yard update [--check [--json]] [--version VERSION] [--offline] [--rollback] [--force] [--yes]\n--yes approves the plan and provisions the selected profiles that do not match the new release.")
 		return nil
 	}}
 }

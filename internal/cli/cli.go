@@ -194,7 +194,8 @@ type callState struct {
 	fullTeardownRecovery     string
 	localMetadataDiagnostics bool
 
-	// profileOfferSuppressed keeps init-embedded migration from offering provisioning.
+	// profileOfferSuppressed keeps init-embedded migration and the repair of an
+	// update path's hop from provisioning pending profiles.
 	profileOfferSuppressed bool
 
 	activation *releaseConfiguration

@@ -404,27 +404,39 @@ if [ "$lane" = skills ]; then
     android_candidate_command "$YARD_BIN" migrate --check --json | jq -e '.outcome.status == "ready"' >/dev/null
   }
   # A profile provisioned before shared skills existed has no receipt, installed skill or links.
-  # Its pending provision is listed and offered after migrate, never run unasked.
+  # Its pending provision is listed; migrate only names it without consent, offers it on a
+  # terminal and runs it with --yes.
   receipt=/var/lib/subyard/agent-skills/profile-android.json
-  incus --project "$project" exec "$instance" -- sh -eu -c '
-    rm "$1"
-    rm -r /usr/local/share/subyard/skills/subyard-android
-    for adapter in .agents/skills .claude/skills .config/opencode/skills; do
-      rm -f "/home/dev/$adapter/subyard-android"
-    done
-  ' _ "$receipt"
+  forget_skill() {
+    incus --project "$project" exec "$instance" -- sh -eu -c '
+      rm "$1"
+      rm -r /usr/local/share/subyard/skills/subyard-android
+      for adapter in .agents/skills .claude/skills .config/opencode/skills; do
+        rm -f "/home/dev/$adapter/subyard-android"
+      done
+    ' _ "$receipt"
+  }
+  skill_provisioned() {
+    incus --project "$project" exec "$instance" -- test -s "$receipt"
+    incus --project "$project" exec "$instance" -- test -r /home/dev/.agents/skills/subyard-android/SKILL.md
+  }
+  pending="Profile android in yard $YARD_NAME does not match the active release"
+  forget_skill
   yard profile list | tee "$state/pending-list.log"
   grep -Eq "provisioning required \\(run: [^ ]+ -Y $YARD_NAME provision android\\)" "$state/pending-list.log"
-  android_candidate_command "$YARD_BIN" migrate --yes </dev/null | tee "$state/pending-migrate.log"
-  grep -Fq "Profile android in yard $YARD_NAME is selected but not provisioned for this release." "$state/pending-migrate.log"
+  android_candidate_command timeout --foreground 1800 "$YARD_BIN" migrate --yes </dev/null | tee "$state/pending-consent.log"
+  grep -Fxq "$pending; provisioning it now." "$state/pending-consent.log"
+  skill_provisioned
+  forget_skill
+  android_candidate_command "$YARD_BIN" migrate </dev/null | tee "$state/pending-migrate.log"
+  grep -Fxq "$pending." "$state/pending-migrate.log"
   grep -Eq "Provision it with: [^ ]+ -Y $YARD_NAME provision android$" "$state/pending-migrate.log"
   incus --project "$project" exec "$instance" -- test ! -e "$receipt"
   android_candidate_command timeout --foreground 1800 python3 -I \
     "$root/config/profiles/android/tests/e2e/pty-confirm.py" "$YARD_BIN" migrate | tee "$state/pending-offer.log"
-  grep -Fq "Profile android in yard $YARD_NAME is selected but not provisioned for this release." "$state/pending-offer.log"
+  tr -d '\r' < "$state/pending-offer.log" | grep -Fx "$pending." >/dev/null
   grep -Eq '^pty_prompts_answered=[1-9]' "$state/pending-offer.log"
-  incus --project "$project" exec "$instance" -- test -s "$receipt"
-  incus --project "$project" exec "$instance" -- test -r /home/dev/.agents/skills/subyard-android/SKILL.md
+  skill_provisioned
   yard profile list | tee "$state/repaired-list.log"
   if grep -Fq 'provisioning required' "$state/repaired-list.log"; then exit 1; fi
   android_candidate_command "$YARD_BIN" migrate --yes </dev/null | tee "$state/repaired-migrate.log"

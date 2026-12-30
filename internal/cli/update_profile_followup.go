@@ -19,6 +19,10 @@ import (
 // profileProbeTimeout bounds one yard's read-only profile observation.
 const profileProbeTimeout = 2 * time.Minute
 
+// installerRunInput marks a command that the installer runs. Its own later steps
+// come after the release, so pending profiles are only named there.
+const installerRunInput = "SUBYARD_INSTALLER_RUN"
+
 // pendingProfile is a selected profile whose owning provision check reports
 // changes for the installed release.
 type pendingProfile struct {
@@ -28,10 +32,11 @@ type pendingProfile struct {
 
 // offerPendingProfileProvision runs after a successful release activation or
 // migration. The installed runtime observes the selected profiles of every
-// local yard through its read-only owning checks. Interactive runs offer each
-// pending profile through the ordinary scoped provision plan, which keeps its
-// own confirmation, guards and verification. It never changes the outcome of
-// the completed release operation.
+// local yard through its read-only owning checks. Each pending profile goes
+// through the ordinary scoped provision plan with its own guards and
+// verification: assumeYes passes the consent on, a terminal asks for it, and
+// any other run, and every run of the installer, only names the command. It never changes the outcome of the
+// completed release operation.
 func (cli *CLI) offerPendingProfileProvision(ctx context.Context, execution *releaseExecution, assumeYes bool) {
 	launcher := execution.launcher
 	if launcher == "" {
@@ -49,6 +54,7 @@ func (cli *CLI) offerPendingProfileProvision(ctx context.Context, execution *rel
 	environment := cli.freshMigrationEnvironment(cli.baseEnv, runtimeRoot)
 	delete(environment, "YARD_ENGINE_PATH")
 	delete(environment, "ASSUME_YES")
+	delete(environment, installerRunInput)
 	pending := []pendingProfile{}
 	for _, yard := range yards {
 		var output bytes.Buffer
@@ -75,23 +81,29 @@ func (cli *CLI) offerPendingProfileProvision(ctx context.Context, execution *rel
 		return
 	}
 	output := cli.options.Stdout
-	interactive := !assumeYes && cli.env["ASSUME_YES"] != "1" &&
-		cli.promptInputTerminal != nil && cli.promptInputTerminal()
+	interactive := cli.promptInputTerminal != nil && cli.promptInputTerminal()
+	namedOnly := cli.baseEnv[installerRunInput] == "1" || !assumeYes && !interactive
 	for _, item := range pending {
-		fmt.Fprintf(output, "\nProfile %s in yard %s is selected but not provisioned for this release.\n", item.profile, item.yard)
-		if !interactive {
-			fmt.Fprintf(output, "  Provision it with: %s\n", strings.Join(append([]string{cli.options.Program}, yardArguments(item.yard, "provision", item.profile)...), " "))
+		manual := strings.Join(append([]string{cli.options.Program}, yardArguments(item.yard, "provision", item.profile)...), " ")
+		arguments := []string{"-Y", item.yard, "provision", item.profile}
+		// The check cannot tell a first provision from files that this release changed.
+		state := fmt.Sprintf("Profile %s in yard %s does not match the active release", item.profile, item.yard)
+		switch {
+		case namedOnly || ctx.Err() != nil:
+			fmt.Fprintf(output, "\n%s.\n  Provision it with: %s\n", state, manual)
 			continue
+		case assumeYes:
+			arguments = append(arguments, "--yes")
+			fmt.Fprintf(output, "\n%s; provisioning it now.\n", state)
+		default:
+			fmt.Fprintf(output, "\n%s.\n", state)
 		}
-		command := exec.Command(launcher, "-Y", item.yard, "provision", item.profile)
+		command := exec.Command(launcher, arguments...)
 		command.Env = environmentList(environment, map[string]string{"SUBYARD_OPERATION_ID": newOperationID()})
 		command.Stdin, command.Stdout, command.Stderr = cli.options.Stdin, cli.options.Stdout, cli.options.Stderr
 		if childwork.RunEngine(ctx, command) != nil {
 			// A failed run may leave the earlier installation in place; it only did not finish.
-			fmt.Fprintf(output, "  Provisioning profile %s did not complete; the next yard update or yard migrate offers it again.\n", item.profile)
-		}
-		if ctx.Err() != nil {
-			return
+			fmt.Fprintf(output, "  Provisioning profile %s did not complete; the release stays active. Repeat with: %s\n", item.profile, manual)
 		}
 	}
 }

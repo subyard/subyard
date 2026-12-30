@@ -57,5 +57,7 @@ func (cli *CLI) runActivationRepair(ctx context.Context, execution *releaseExecu
 		return 1
 	}
 	operation.releaseRepairTarget = releasetransition.ReleaseID(execution.prepared.TargetRelease)
+	// Only the last release of an update path provisions pending profiles.
+	operation.profileOfferSuppressed = execution.updatePathHop() != nil
 	return operation.Run(ctx)
 }

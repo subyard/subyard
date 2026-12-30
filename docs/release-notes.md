@@ -5,6 +5,10 @@
 - With the `user-skills` profile, agents in the yard can switch a single skill off and on. In an existing yard this
   starts after `yard init`; after a rollback the next `yard init` links every skill again. See
   [user skills](user-skills.md#switch-one-skill-off-or-on).
+- `yard update --yes` and `yard migrate --yes` now also provision the selected profiles that do not match the new
+  release, for example Android, instead of only naming the command. A failed provision does not fail the update.
+  A stopped yard, or one whose check cannot be read, is skipped; the installer only names the command. This
+  starts with the next update that this version runs, or at once with `yard migrate --yes`.
 - `yard orca up` installs Orca 1.4.328 and restarts a running Orca once.
 
 ## 0.45.0
