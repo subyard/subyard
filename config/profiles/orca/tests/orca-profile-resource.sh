@@ -688,9 +688,29 @@ printf 'ok: Orca artifact stalls then resumes without a total deadline\n'
 sources="$TMP/sources.list.d"
 mkdir "$sources"
 guard="$ROOT/config/profiles/orca/resources/orca/apt-source.bash"
-bash "$guard" "$sources"
-grep -q '^#' "$sources/orca-ide.sources" && ! grep -q '^[^#]' "$sources/orca-ide.sources" \
-  || fail 'Orca install did not reserve a comment-only APT source for interrupted package recovery'
+(
+  # shellcheck disable=SC1090 # Exercise the production installer at the package boundary.
+  . <(awk '/^install_release\(\) \{/ { copy=1 } copy { print }
+    copy && /^\}$/ { exit } END { if (!copy) exit 1 }' "$ROOT/config/profiles/orca/resources/orca/handler.sh")
+  RESOURCE_DIR="${guard%/*}" ORCA_ARTIFACT=orca.deb
+  ok() { :; }
+  die() { fail "$*"; }
+  download_release() { :; }
+  svc_install_file() { :; }
+  # shellcheck disable=SC2034 # The sourced installer reads the prefix.
+  subyard_guest_work_prefix() { SUBYARD_GUEST_WORK=(guest-work); }
+  release_ready() { [ -e "$TMP/orca-package-installed" ]; }
+  yexec() {
+    case "$*" in
+      'bash -se') bash -se -- "$sources" ;;
+      *'apt-get install'*)
+        grep -q '^#' "$sources/orca-ide.sources" && ! grep -q '^[^#]' "$sources/orca-ide.sources" \
+          || fail 'Orca install did not reserve a comment-only APT source for interrupted package recovery'
+        touch "$TMP/orca-package-installed" ;;
+    esac
+  }
+  install_release
+)
 printf '# operator\n' >"$sources/orca-ide.sources"
 bash "$guard" "$sources"
 grep -Fxq '# operator' "$sources/orca-ide.sources" || fail 'Orca install replaced an existing APT source'
