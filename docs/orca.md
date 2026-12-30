@@ -685,11 +685,11 @@ Orca once. Terminals and chats on a separate daemon can continue. Native chats r
 an older service, as in Orca 1.4.244, stop and can be reopened. When the daemon protocol
 changes, new terminals start on the new release's terminal host.
 
-On Linux amd64, a paired client with host administration access can now update the
-[running server](https://github.com/stablyai/orca/blob/4f816346f01766765b7f5898dac160e3fed0160a/src/cli/runtime/launch.ts#L220-L228)
-separately. To keep the server on the pinned version, use Subyard for updates. A client
-update can leave a newer server active across restarts even though the installed Debian
-package still matches the pin.
+On Linux amd64, a separate [server update](https://github.com/stablyai/orca/blob/4f816346f01766765b7f5898dac160e3fed0160a/src/cli/runtime/launch.ts#L267-L295)
+starts only when you request it in a paired client with host administration access,
+including on a phone. The newer server stays active across restarts. `yard orca status`
+shows both versions. Once Subyard pins a newer version than the running server,
+`yard orca up` switches back to the packaged server.
 
 The [1.4.291 release notes](https://github.com/stablyai/orca/releases/tag/v1.4.291)
 say headless chats keep running through `orca serve` restarts on Linux. The [1.4.245 release notes](https://github.com/stablyai/orca/releases/tag/v1.4.245)

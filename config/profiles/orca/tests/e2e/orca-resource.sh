@@ -71,7 +71,8 @@ else
 fi
 stage 'preparing an independent stock Orca CLI client'
 sudo apt-get update -qq
-sudo env DEBIAN_FRONTEND=noninteractive ORCA_ADD_REPOSITORY=0 apt-get install -y -qq \
+sudo bash -se < "$ROOT/config/profiles/orca/resources/orca/apt-source.bash"
+sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
   "$artifact" file jq nftables python3-websocket xauth zlib1g-dev \
   libasound2t64 libgbm1 libgtk-3-0t64 libnss3 >/dev/null
 client=/usr/bin/orca-ide
@@ -781,8 +782,8 @@ run_orca up
 "${incus[@]}" exec "$instance" -- test -x /usr/bin/orca-ide
 [ "$("${incus[@]}" exec "$instance" -- dpkg-query -W -f='${Version}' orca-ide)" = \
   "$ORCA_VERSION" ] || die 'nested yard did not install the pinned deb'
-"${incus[@]}" exec "$instance" -- test ! -e /etc/apt/sources.list.d/orca-ide.sources \
-  || die 'installing the pinned deb registered the Orca APT repository'
+targets="$("${incus[@]}" exec "$instance" -- apt-get indextargets --no-release-info --format '$(URI)')"
+[[ "$targets" != *downloads.orca.dev* ]] || die 'installing the pinned deb enabled the Orca APT repository'
 stage 'probing pinned stock operations in a disposable profile'
 e2e_install_guest_file "$project" "$instance" "$ROOT/config/profiles/orca/tests/e2e/orca-projects-helper.py" \
   /tmp/orca-projects-helper.py --mode 0755 -- sudo incus
