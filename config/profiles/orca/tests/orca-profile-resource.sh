@@ -685,6 +685,36 @@ chmod 0755 "$TMP/bin/"*
 )
 printf 'ok: Orca artifact stalls then resumes without a total deadline\n'
 
+sources="$TMP/sources.list.d"
+mkdir "$sources"
+guard="$ROOT/config/profiles/orca/resources/orca/apt-source.bash"
+(
+  # shellcheck disable=SC1090 # Exercise the production installer at the package boundary.
+  . <(awk '/^install_release\(\) \{/ { copy=1 } copy { print }
+    copy && /^\}$/ { exit } END { if (!copy) exit 1 }' "$ROOT/config/profiles/orca/resources/orca/handler.sh")
+  RESOURCE_DIR="${guard%/*}" ORCA_ARTIFACT=orca.deb
+  ok() { :; }
+  die() { fail "$*"; }
+  download_release() { :; }
+  svc_install_file() { :; }
+  # shellcheck disable=SC2034 # The sourced installer reads the prefix.
+  subyard_guest_work_prefix() { SUBYARD_GUEST_WORK=(guest-work); }
+  release_ready() { [ -e "$TMP/orca-package-installed" ]; }
+  yexec() {
+    case "$*" in
+      'bash -se') bash -se -- "$sources" ;;
+      *'apt-get install'*)
+        grep -q '^#' "$sources/orca-ide.sources" && ! grep -q '^[^#]' "$sources/orca-ide.sources" \
+          || fail 'Orca install did not reserve a comment-only APT source for interrupted package recovery'
+        touch "$TMP/orca-package-installed" ;;
+    esac
+  }
+  install_release
+)
+printf '# operator\n' >"$sources/orca-ide.sources"
+bash "$guard" "$sources"
+grep -Fxq '# operator' "$sources/orca-ide.sources" || fail 'Orca install replaced an existing APT source'
+
 run_orca() {
   # Exercise the physical adapter contract in isolation. Native CLI bootstrap,
   # confirmation and init composition have separate CLI and real-host coverage.
@@ -1946,6 +1976,21 @@ if grep -Fq 'orca://pair?' "$TMP/pair-drift.out"; then
   fail 'pair exposed a capability before project registration converged'
 fi
 rm -f "$TMP/project-counts-drift"
+
+# A client update writes a second ready record to the same descriptor. Up
+# must leave the service alone and pair must restart it for a fresh link.
+newer="${ORCA_VERSION%.*}.$((${ORCA_VERSION##*.} + 1))"
+activation="${ready_file%/*}/config/orca/.orca-remote/orcad-active.json"
+mkdir -p "${activation%/*}"
+printf '{"schemaVersion":1,"active":"0.1.0+aaaaaaaaaaaa","activeAppVersion":"%s"}\n' "$newer" >"$activation"
+printf '%s\n' '{"type":"orca_server_ready","schemaVersion":1,"health":{"buildVersion":"0.1.0+aaaaaaaaaaaa"},"pairing":{"available":false,"reason":"disabled_by_operator"}}' >>"$ready_file"
+run_orca status >"$TMP/updated-status.out"
+grep -Fq "server $newer is newer than the pinned package $ORCA_VERSION" "$TMP/updated-status.out" \
+  || fail 'status hid the client-updated server version'
+restart_count="$(count_log 'systemctl restart subyard-orca.service')"
+run_orca up --yes >/dev/null
+[ "$(count_log 'systemctl restart subyard-orca.service')" -eq "$restart_count" ] \
+  || fail 'up restarted a ready client-updated server'
 
 sync_count="$(count_log 'env SUBYARD_ORCA_REGISTRATION_SCOPE=conditional /usr/local/libexec/subyard/projects-changed.d/orca')"
 mobile_pairing="$(run_orca pair --mobile --yes | tail -n1)"

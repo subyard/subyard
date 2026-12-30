@@ -175,11 +175,11 @@ release_ready() {
 }
 
 readiness_ready() {
-  yexec jq -e '
-    .type == "orca_server_ready" and
-    .schemaVersion == 1 and
-    .pairing.available == true and
-    (.pairing.url | type == "string" and startswith("orca://pair?"))
+  # A client update appends a new ready record without issuing a pairing link.
+  yexec jq -e -s '
+    .[-1] | .type == "orca_server_ready" and .schemaVersion == 1 and
+    (.pairing | (.available == false and .reason == "disabled_by_operator") or
+      (.available == true and (.url | type == "string" and startswith("orca://pair?"))))
   ' "$ORCA_READY" >/dev/null 2>&1
 }
 
@@ -381,6 +381,7 @@ install_release() {
   download_release
   local guest_artifact="/tmp/subyard-orca-$ORCA_VERSION.deb"
   svc_install_file "$ORCA_ARTIFACT" "$guest_artifact" 0644 >/dev/null
+  yexec bash -se < "$RESOURCE_DIR/apt-source.bash"
   subyard_guest_work_prefix
   yexec "${SUBYARD_GUEST_WORK[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$guest_artifact" >/dev/null
   yexec rm -f -- "$guest_artifact"
@@ -1201,8 +1202,8 @@ cmd_pair() {
   wait_owner_endpoint || die "Orca owner endpoint is not reachable after restart"
   run_project_sync
   projects_settled || die "Orca project registrations did not converge"
-  link="$(yexec jq -er --arg scope "$scope" '
-    select(.type == "orca_server_ready" and .schemaVersion == 1) |
+  link="$(yexec jq -er -s --arg scope "$scope" '
+    .[-1] | select(.type == "orca_server_ready" and .schemaVersion == 1) |
     .pairing | select(.available == true and .scope == $scope) |
     .url | select(type == "string" and startswith("orca://pair?code="))
   ' "$ORCA_READY")" || die "Orca did not publish a $scope pairing link"
@@ -1395,6 +1396,20 @@ cmd_readiness() {
     if length == 0 then {state: "ready"} else {state: "drift", findings: .} end'
 }
 
+report_newer_server() {
+  # Readiness names the orcad build (0.1.0+hash). Only the matching activation
+  # record identifies its Orca release. A newer package can leave an old record.
+  local running activation="$ORCA_STATE/config/orca/.orca-remote/orcad-active.json"
+  running="$(yexec jq -er -s --arg pin "$ORCA_VERSION" --slurpfile slot "$activation" '
+    def parts: split(".") | map(tonumber);
+    .[-1] | select(.type == "orca_server_ready" and .schemaVersion == 1) |
+    select($slot[0].schemaVersion == 1 and $slot[0].active != null and .health.buildVersion == $slot[0].active) |
+    $slot[0].activeAppVersion | select(type == "string" and test("^[0-9]+[.][0-9]+[.][0-9]+$")) |
+    select(parts > ($pin | parts))
+  ' "$ORCA_READY" 2>/dev/null)" || return 0
+  warn "Orca server $running is newer than the pinned package $ORCA_VERSION. Once Subyard pins a version newer than $running, '$(yard_cmd_hint) orca up' switches back to the packaged server."
+}
+
 cmd_status() {
   local report registered total diagnostic settings_state service_is_ready=0 warn_fd=1
   select_release
@@ -1407,7 +1422,13 @@ cmd_status() {
   orca_observe
   if [ "$ORCA_OBS_RELEASE" -eq 1 ]; then ok "pinned release verified"; else warn "pinned release missing or corrupt"; fi
   if [ "$ORCA_OBS_DISCOVERY" -eq 1 ]; then ok "periodic repository discovery scheduled"; else warn "repository discovery timer inactive; run 'yard orca up'"; fi
-  if [ "$ORCA_OBS_SERVICE" -eq 1 ]; then service_is_ready=1; ok "service ready"; else warn "service inactive or not ready"; fi
+  if [ "$ORCA_OBS_SERVICE" -eq 1 ]; then
+    service_is_ready=1
+    ok "service ready"
+    report_newer_server
+  else
+    warn "service inactive or not ready"
+  fi
   if [ "$ORCA_OBS_INGRESS" -eq 1 ]; then ok "L1 ingress guard active"; else warn "L1 ingress guard inactive"; fi
   case "$ORCA_OBS_ROUTE" in
     1) ok "owner route: $(jq -r '"\(.listen // "") -> \(.connect // "")"' <<<"$ORCA_OBS_DEVICE")" ;;
@@ -1563,7 +1584,7 @@ orca_steps_emit() {
   local action="$1" steps="$2" binding
   binding="$( { jq -c '[.[]|{id,target,desired,preconditions,dependsOn,verify}]' <<<"$steps";
     registration_contract_version; sha256sum "$RESOURCE_DIR/handler.sh" "$RESOURCE_DIR/registration-contract.sh" \
-      "$RESOURCE_DIR/registration-observer.bash" "$ORCA_PROFILE_DIR/release.env" | awk '{print $1}';
+      "$RESOURCE_DIR/registration-observer.bash" "$RESOURCE_DIR/apt-source.bash" "$ORCA_PROFILE_DIR/release.env" | awk '{print $1}';
     printf '%s\n' "${DEV_USER:-dev}" "$DEV_UID" "$ORCA_GUEST_PORT"; } | sha256sum | awk '{print $1}')"
   jq -cn --arg action "$action" --arg binding "$binding" --argjson steps "$steps" \
     '{schema:"yard.resource-action-assessment.v2",action:$action,binding:$binding,steps:$steps,
