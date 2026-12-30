@@ -304,9 +304,20 @@ def reload_and_verify_sidebar(
                 cdp,
                 object_id,
                 """function(expectedRepoLabel) {
+                  // New profiles start in Threads. The tour covers the real list with examples.
+                  const picker = document.querySelector('[data-contextual-tour-panel="unified-sidebar"]');
                   const sidebar = document.querySelector('[data-worktree-sidebar]');
+                  if (picker) {
+                    const workspaces = picker.querySelector('[role="radio"][value="workspaces"]');
+                    if (workspaces?.getAttribute('aria-checked') === 'false') {
+                      workspaces.click();
+                    } else if (sidebar && workspaces?.getAttribute('aria-checked') === 'true') {
+                      picker.querySelector('[data-contextual-tour-dismiss]')?.click();
+                    }
+                  }
                   return {
-                    sidebarVisible: Boolean(sidebar?.getClientRects().length &&
+                    pickerOpen: Boolean(picker),
+                    sidebarVisible: Boolean(!picker && sidebar?.getClientRects().length &&
                       getComputedStyle(sidebar).visibility !== 'hidden'),
                     repoRendered: Boolean(sidebar?.textContent?.includes(expectedRepoLabel))
                   };
@@ -323,7 +334,8 @@ def reload_and_verify_sidebar(
     if isinstance(value, dict):
         summary = (
             f"sidebarVisible={value.get('sidebarVisible') is True} "
-            f"repoRendered={value.get('repoRendered') is True}"
+            f"repoRendered={value.get('repoRendered') is True} "
+            f"pickerOpen={value.get('pickerOpen') is True}"
         )
     raise StageFailure("sidebar", summary)
 
