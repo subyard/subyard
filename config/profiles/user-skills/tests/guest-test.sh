@@ -302,7 +302,7 @@ cmp -s "$guest" "$own/guest.sh" || fail 'refresh did not update the command'
 [ "$(yard_command list)" = "$(printf 'on  demo\non  same\non  taken')" ] || fail "wrong list: $(yard_command list)"
 printf 'mine\n' >"$work/home/.pi/agent/skills/same.txt"
 unlink "$work/home/.pi/agent/skills/same" && mkdir "$work/home/.pi/agent/skills/same"
-yard_command disable same | grep -q '^disabled same;' || fail 'disable gave no confirmation'
+[[ "$(yard_command disable same)" = 'disabled same;'* ]] || fail 'disable gave no confirmation'
 [ "$(yard_command disable same)" = 'same is already disabled' ] || fail 'repeated disable'
 gone_everywhere same
 [ -d "$work/home/.pi/agent/skills/same" ] || fail 'disable removed a foreign directory'
@@ -318,7 +318,7 @@ gone_everywhere same
 # A source that is no longer configured keeps its clone but is out of reach; so are unknown and shipped names.
 run apply "$good" "$old"
 rmdir "$work/home/.pi/agent/skills/same"
-yard_command enable same | grep -q '^enabled same;' || fail 'enable gave no confirmation'
+[[ "$(yard_command enable same)" = 'enabled same;'* ]] || fail 'enable gave no confirmation'
 [ "$(yard_command enable same)" = 'same is already enabled' ] || fail 'repeated enable'
 for harness in "${harnesses[@]}"; do
   [ "$(readlink "$work/home/$harness/same")" = "$store/owner/old/skills/same" ] || fail "$harness: wrong source after enable"
