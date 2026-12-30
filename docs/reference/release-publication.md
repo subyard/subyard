@@ -443,7 +443,7 @@ Agents preparing a release apply the [dev-flow](https://github.com/Dmitry-Borodi
   its CI checks pass; the release is complete only after it merges. The agent deletes the
   candidate's release branch after the post-release pin PR below merges.
 
-- After publication, open a PR to the default branch pinning the new release's verified installer
+- After publication, open a PR to the default branch pinning the new release's verified installer (`subyard-install.sh`)
   and archive SHA-256 values as a `direct` row in
   `dev/e2e/published-upgrade-baselines.tsv`. Add its all-agent published-upgrade check to
   `dev/e2e/release-vm-checks.json`, so the next release accepts a direct upgrade from the previous
