@@ -99,6 +99,24 @@ func TestPendingProfileProvisionIsOnlyNamedWithoutTerminalAndConsent(t *testing.
 	}
 }
 
+func TestPendingProfileProvisionIsOnlyNamedInsideTheInstaller(t *testing.T) {
+	for name, consent := range map[string]bool{"consent": true, "terminal": false} {
+		t.Run(name, func(t *testing.T) {
+			execution, log := pendingProfileFixture(t)
+			cli, output := pendingProfileCLI(log, true, "0")
+			cli.baseEnv["PENDING_YARDS"], cli.baseEnv[installerRunInput] = "second", "1"
+			cli.offerPendingProfileProvision(context.Background(), execution, consent)
+			if _, err := os.Stat(log); !os.IsNotExist(err) {
+				t.Fatalf("the installer ran a provision: %v\n%s", err, output)
+			}
+			if !strings.Contains(output.String(), "Provision it with: yard provision synthetic\n") ||
+				!strings.Contains(output.String(), "Provision it with: yard -Y second provision synthetic\n") {
+				t.Fatalf("missing provision continuation:\n%s", output)
+			}
+		})
+	}
+}
+
 func TestPendingProfileProvisionRunsWithGivenConsent(t *testing.T) {
 	for name, terminal := range map[string]bool{"terminal": true, "no terminal": false} {
 		t.Run(name, func(t *testing.T) {

@@ -19,6 +19,10 @@ import (
 // profileProbeTimeout bounds one yard's read-only profile observation.
 const profileProbeTimeout = 2 * time.Minute
 
+// installerRunInput marks a command that the installer runs. Its own later steps
+// come after the release, so pending profiles are only named there.
+const installerRunInput = "SUBYARD_INSTALLER_RUN"
+
 // pendingProfile is a selected profile whose owning provision check reports
 // changes for the installed release.
 type pendingProfile struct {
@@ -31,7 +35,7 @@ type pendingProfile struct {
 // local yard through its read-only owning checks. Each pending profile goes
 // through the ordinary scoped provision plan with its own guards and
 // verification: assumeYes passes the consent on, a terminal asks for it, and
-// any other run only names the command. It never changes the outcome of the
+// any other run, and every run of the installer, only names the command. It never changes the outcome of the
 // completed release operation.
 func (cli *CLI) offerPendingProfileProvision(ctx context.Context, execution *releaseExecution, assumeYes bool) {
 	launcher := execution.launcher
@@ -50,6 +54,7 @@ func (cli *CLI) offerPendingProfileProvision(ctx context.Context, execution *rel
 	environment := cli.freshMigrationEnvironment(cli.baseEnv, runtimeRoot)
 	delete(environment, "YARD_ENGINE_PATH")
 	delete(environment, "ASSUME_YES")
+	delete(environment, installerRunInput)
 	pending := []pendingProfile{}
 	for _, yard := range yards {
 		var output bytes.Buffer
@@ -77,13 +82,14 @@ func (cli *CLI) offerPendingProfileProvision(ctx context.Context, execution *rel
 	}
 	output := cli.options.Stdout
 	interactive := cli.promptInputTerminal != nil && cli.promptInputTerminal()
+	namedOnly := cli.baseEnv[installerRunInput] == "1" || !assumeYes && !interactive
 	for _, item := range pending {
 		manual := strings.Join(append([]string{cli.options.Program}, yardArguments(item.yard, "provision", item.profile)...), " ")
 		arguments := []string{"-Y", item.yard, "provision", item.profile}
 		// The check cannot tell a first provision from files that this release changed.
 		state := fmt.Sprintf("Profile %s in yard %s does not match the active release", item.profile, item.yard)
 		switch {
-		case ctx.Err() != nil || !assumeYes && !interactive:
+		case namedOnly || ctx.Err() != nil:
 			fmt.Fprintf(output, "\n%s.\n  Provision it with: %s\n", state, manual)
 			continue
 		case assumeYes:

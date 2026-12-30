@@ -3,7 +3,8 @@
 ## Unreleased
 
 - `yard update --yes` and `yard migrate --yes` now also provision the selected profiles that do not match the new
-  release, for example Android, instead of only naming the command. A failed provision does not fail the update. This
+  release, for example Android, instead of only naming the command. A failed provision does not fail the update.
+  A stopped yard, or one whose check cannot be read, is skipped; the installer only names the command. This
   starts with the next update that this version runs, or at once with `yard migrate --yes`.
 
 ## 0.45.0

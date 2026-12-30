@@ -838,10 +838,12 @@ and does not affect release readiness. An interactive run offers it through the 
 that provision, so such a run starts it at once, one profile after another, with the provision's own
 output and waits. A run without a terminal and without consent only names the command. A declined,
 failed or interrupted provision leaves the release result unchanged and names the command to repeat;
-the next activation or migrate observes the profile again. `yard profile list` shows the same pending
-provision. The follow-up belongs to the runtime that runs the command: an update started by an older
-runtime follows that runtime's rule, so run `yard migrate` once after it. Init-embedded migration does
-neither: init keeps its own plan and names its own provision continuation. Over RPC an update runs only
+the next activation or migrate observes the profile again. A stopped yard, or one whose check cannot be
+read, is skipped. `yard profile list` shows the same pending provision. The installer's own update and
+migrate only name the command, and on an update path only the last release provisions. The follow-up
+belongs to the runtime that runs the command: an update started by an older runtime follows that
+runtime's rule, so run `yard migrate` once after it. Init-embedded migration does neither: init keeps
+its own plan and names its own provision continuation. Over RPC an update runs only
 its own plan; clients read pending profiles from the profile list and plan each provision separately.
 
 Registered local yards run missing compatibility migrations before ordinary init admission.
