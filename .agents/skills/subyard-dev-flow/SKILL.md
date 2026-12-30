@@ -25,9 +25,9 @@ Read by task; links are relative to this skill.
 ## Project parameters
 
 - **Tasks and instructions:** the optional private overlay `private/`, a separate gitignored
-  repository; rules in `private/AGENTS.md`. Keep the main checkout's `private/` current and never
-  commit it; the operator syncs it with the shared
-  [private-sync](https://github.com/Dmitry-Borodin/dev-flow/blob/master/skills/private-sync/SKILL.md) skill.
+  repository; rules in `private/AGENTS.md`. Keep the main checkout's `private/` current;
+  commit and sync it as the shared
+  [private-sync](https://github.com/Dmitry-Borodin/dev-flow/blob/master/skills/private-sync/SKILL.md) skill says.
   Without an overlay or other instructions, ask the operator.
 - **Commits:** the coordinator commits and pushes the accepted candidate without asking.
 - **Checks:** [Choose checks by risk](#choose-checks-by-risk). **PR format:** [Pull requests](#pull-requests).

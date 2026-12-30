@@ -38,8 +38,8 @@ Do not rely on umask for exact file modes. Preserve permission validation; use
 ## Private overlay
 An operator may keep private rules, task plans and notes in `private/`, a separate repository
 ignored here. If `private/AGENTS.md` exists, read and follow it in addition to this file.
-The operator runs the shared [private-sync](https://github.com/Dmitry-Borodin/dev-flow/blob/master/skills/private-sync/SKILL.md)
-skill manually to sync `private/`; agents must never invoke it on their own.
+Change and sync `private/` as the shared [private-sync](https://github.com/Dmitry-Borodin/dev-flow/blob/master/skills/private-sync/SKILL.md)
+skill says.
 If the overlay is missing and no other instructions say where task plans and notes live,
 ask the operator.
 
