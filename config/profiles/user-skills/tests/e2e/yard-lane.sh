@@ -200,6 +200,20 @@ yard "$first" init --yes
   || die 'repeat init did not update the clone'
 [ "$(ready "$first")" = true ] || die 'the profile is not ready after the update'
 
+printf 'user-skills_e2e_stage=switch\n'
+switch=/home/dev/.local/share/subyard-user-skills/subyard.local/user-skills/guest.sh
+as_dev "$first" test -f /home/dev/.agents/skills/subyard-user-skills/SKILL.md || die 'agents are not offered the command'
+as_dev "$first" bash "$switch" disable lane-skill
+[ "$(ready "$first")" = true ] || die 'a disabled skill changed readiness'
+yard "$first" init --yes
+for harness in .agents/skills .claude/skills .config/opencode/skills .pi/agent/skills .hermes/skills; do
+  ! as_dev "$first" test -L "/home/dev/$harness/lane-skill" || die "init restored disabled $harness/lane-skill"
+done
+as_dev "$first" bash "$switch" enable lane-skill
+[ "$(as_dev "$first" readlink /home/dev/.agents/skills/lane-skill)" = "$clone/skills/lane-skill" ] \
+  || die 'enable did not restore the link'
+[ "$(ready "$first")" = true ] || die 'the profile is not ready after enable'
+
 printf 'user-skills_e2e_stage=disable\n'
 yard "$first" profile disable user-skills --yes
 for harness in .agents/skills .claude/skills .config/opencode/skills .pi/agent/skills .hermes/skills; do
@@ -208,4 +222,4 @@ done
 ! as_dev "$first" test -L /home/dev/.claude/agents/lane-agent.md || die 'disable kept the agent link'
 as_dev "$first" test -f "$clone/agents/lane-agent.md" || die 'disable removed the agent source'
 as_dev "$first" test -f "$clone/skills/lane-skill/SKILL.md" || die 'disable removed the clone'
-printf 'ok: user-skills selection, unavailable source warning, retry, links, update on repeat init and disable\n'
+printf 'ok: user-skills selection, unavailable source warning, retry, links, update on repeat init, skill switch and disable\n'

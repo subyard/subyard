@@ -29,7 +29,7 @@ if [ "$selected" = 1 ]; then
   IFS=$' \t\n' read -r -d '' -a sources <<<"${USER_SKILL_SOURCES:-}" || :
 fi
 output="$(incus exec "$YARD_INSTANCE_NAME" --project "$INCUS_PROJECT" -- \
-  runuser -u "$DEV_USER" -- bash -s -- "$mode" "${sources[@]}" <"$profile/guest.sh")" \
+  runuser -u "$DEV_USER" -- bash -c "$(<"$profile/guest.sh")" guest.sh "$mode" "${sources[@]}" <"$profile/SKILL.md")" \
   || { printf 'user-skills: clone or link operation failed\n' >&2; exit 2; }
 # A transport failure never reads as drift (exit 1).
 [ -z "$output" ] || [ "$mode" = apply ] || [ "$mode" = refresh ] || exit 1

@@ -1,16 +1,26 @@
 #!/usr/bin/env bash
 # As the yard developer: clone, update, link and unlink user skills and agents. Rules: docs/user-skills.md.
-# Usage: guest.sh check|verify|apply|refresh [URL...]; check and verify print "work" for drift.
-# Refresh updates existing clones, then links as apply does; it never clones.
+# Usage: bash -c "$(<guest.sh)" guest.sh check|verify|apply|refresh [URL...] <SKILL.md; check and verify
+# print "work" for drift. Refresh updates existing clones, then links as apply does; it never clones.
+# Apply and refresh install this script for the agents of the yard: guest.sh list | disable NAME | enable NAME.
 set -euo pipefail
-mode="$1"
-shift
+refuse() { printf 'user-skills: %s\n' "$1" >&2; exit 1; }
+mode="${1:-}"
+switch=0
+case "$mode:$#" in
+  list:1|disable:2|enable:2) switch=1; wanted="${2:-}"; set -- ;;
+  check:*|verify:*|apply:*|refresh:*) shift; skill_text="$(cat)" ;;
+  *) refuse 'usage: guest.sh list | disable NAME | enable NAME' ;;
+esac
 cd "$HOME"
 store="$HOME/.local/share/subyard-user-skills"
 harnesses=(.agents/skills .claude/skills .config/opencode/skills .pi/agent/skills .hermes/skills .claude/agents)
 segment='[A-Za-z0-9][A-Za-z0-9._-]*'
+own=subyard.local/user-skills # the installed command and its skill, laid out like a clone
+sources="$store/$own/sources" # configured names, for the command
+choice="$HOME/.config/subyard-user-skills/disabled"
 work=0
-seen=()
+seen=("$own")
 names=() # configured, not skipped
 link_text() { # <link>: the exact text; command substitution would strip trailing newlines
   local text
@@ -39,8 +49,52 @@ unlink_ours() { # <link> <text> <relative>: remove the link only if it is still 
 skipped() {
   case "$mode" in check) work=1 ;; apply) printf 'user-skills: warning: %s\n' "$1" >&2 ;; esac
 }
-writes=0
-case "$mode" in apply|refresh) writes=1 ;; esac
+writes=1
+case "$mode" in check|verify) writes=0 ;; esac
+disabled=()
+disabled() { # <skill>
+  local other
+  for other in "${disabled[@]}"; do [ "$other" != "$1" ] || return 0; done
+  return 1
+}
+put() { # <path> <text>: replace a differing file atomically
+  local temporary
+  if printf '%s\n' "$2" | cmp -s - "$1"; then return; fi
+  if [ "$writes" = 0 ]; then work=1; return; fi
+  mkdir -p "${1%/*}"
+  temporary="$(mktemp "${1%/*}/.tmp-XXXXXX")"
+  printf '%s\n' "$2" >"$temporary"
+  mv -fT -- "$temporary" "$1"
+}
+available() { # the skills that can be switched
+  local name manifest entry
+  for name in "${names[@]}"; do
+    for manifest in "$store/$name/skills"/*/SKILL.md; do
+      entry="${manifest%/SKILL.md}"
+      entry="${entry##*/}"
+      case "$entry" in subyard-*|*$'\n'*) continue ;; esac
+      [ ! -f "$manifest" ] || printf '%s\n' "$entry"
+    done
+  done | LC_ALL=C sort -u
+}
+switch_skill() { # record the choice for $wanted
+  local file temporary skill state=enable
+  if disabled "$wanted"; then state=disable; fi
+  if [ "$mode" = "$state" ]; then
+    printf '%s is already %sd\n' "$wanted" "$mode"
+    return
+  fi
+  mkdir -p "${choice%/*}"
+  file="$(readlink -f -- "$choice")" # keep a symlinked file a symlink
+  temporary="$(mktemp "${file%/*}/.tmp-XXXXXX")"
+  for skill in "${disabled[@]}"; do
+    [ "$skill" = "$wanted" ] || printf '%s\n' "$skill"
+  done >"$temporary"
+  if [ "$mode" = disable ]; then printf '%s\n' "$wanted" >>"$temporary"; fi
+  mv -fT -- "$temporary" "$file"
+  mapfile -t disabled <"$file"
+  printf '%sd %s; new agent sessions see the change\n' "$mode" "$wanted"
+}
 update_clone() { # <clone> <name>: fetch, then fast-forward a clean clone on its default branch; else warn
   local git=(env GIT_CEILING_DIRECTORIES="${1%/*}" GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0
     GIT_ALLOW_PROTOCOL=https:ssh:file:subyard-github git -C "$1")
@@ -119,6 +173,43 @@ for url in "$@"; do
   fi
   names+=("$name")
 done
+# One run at a time from here on: every mode reads the choice and its links under one lock.
+if [ "$writes" = 1 ] && [ "$#" -gt 0 ]; then mkdir -p "$store"; fi
+if [ -d "$store" ]; then
+  exec {lock}<"$store"
+  flock -w 60 "$lock" || refuse 'another run is still linking; retry'
+fi
+if [ -f "$choice" ] && [ -r "$choice" ]; then
+  mapfile -t disabled <"$choice"
+elif [ -e "$choice" ] || [ -L "$choice" ]; then
+  [ "$switch" = 0 ] || refuse "cannot read $choice; repair or remove it"
+  [ "$writes" = 0 ] || printf 'user-skills: warning: cannot read %s; every skill is on\n' "$choice" >&2
+fi
+if [ "$switch" = 1 ]; then
+  [ -f "$sources" ] || refuse 'no skill sources are configured in this yard'
+  while IFS= read -r name; do
+    if [[ "$name" =~ ^$segment/$segment$ ]]; then names+=("$name"); fi
+  done <"$sources"
+  skills="$(available)"
+  if [ "$mode" = list ]; then
+    while IFS= read -r skill; do
+      [ -n "$skill" ] || continue
+      if disabled "$skill"; then printf 'off %s\n' "$skill"; else printf 'on  %s\n' "$skill"; fi
+    done <<<"$skills"
+    exit 0
+  fi
+  [[ -n "$wanted" && "$wanted" != *$'\n'* && $'\n'"$skills"$'\n' = *$'\n'"$wanted"$'\n'* ]] \
+    || refuse "no skill named '$wanted' can be switched; see: guest.sh list"
+  switch_skill
+  names+=("$own")
+elif [ "$#" -gt 0 ]; then
+  put "$store/$own/guest.sh" "$BASH_EXECUTION_STRING"
+  put "$store/$own/skills/subyard-user-skills/SKILL.md" "$skill_text"
+  put "$sources" "$(printf '%s\n' "${seen[@]:1}")"
+  names+=("$own")
+elif [ -e "$sources" ]; then
+  if [ "$writes" = 1 ]; then rm -f -- "$sources"; else work=1; fi
+fi
 # Reconcile each harness: remove stale links before filling free paths.
 # Skip symlinked directories, including ancestors of the harness below HOME.
 for harness in "${harnesses[@]}"; do
@@ -145,6 +236,7 @@ for harness in "${harnesses[@]}"; do
     [ "$target" = "$store/$name/$kind/$entry" ] && [[ "$name" =~ ^$segment/$segment$ ]] || continue
     keep=0
     for other in "${names[@]}"; do [ "$other" != "$name" ] || keep=1; done
+    if [ "$kind" = skills ] && [ "$name" != "$own" ] && disabled "$entry"; then keep=0; fi
     if [ "$keep" = 1 ]; then
       if [ "$kind" = skills ] && [ -e "$target$marker" ]; then continue; fi
       if [ "$kind" = agents ] && [ -f "$target" ]; then continue; fi
@@ -157,7 +249,9 @@ for harness in "${harnesses[@]}"; do
       [ -f "$manifest" ] || continue
       target="${manifest%"$marker"}"
       entry="${target##*/}"
-      if [ "$kind" = skills ] && [[ "$entry" = subyard-* ]]; then continue; fi # shipped skill names
+      if [ "$kind" = skills ] && [ "$name" != "$own" ]; then
+        if [[ "$entry" = subyard-* ]] || disabled "$entry"; then continue; fi # shipped names, switched off
+      fi
       link="$directory/$entry"
       if [ -e "$link" ] || [ -L "$link" ]; then continue; fi # never replace an existing entry
       if [ "$writes" = 1 ]; then
