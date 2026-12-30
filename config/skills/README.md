@@ -15,6 +15,8 @@ Each provider has a protected mode-0600 ownership receipt in
 Writes to managed content repair drift; unexpected files, foreign links and symlinked
 parents cause a diagnostic before the provider's artifacts change. User skills remain
 outside these receipts; the [user-skills](../../docs/user-skills.md) profile skips `subyard-` names.
+That profile installs its own skill `subyard-user-skills` without this helper: after a rollback, a release
+whose profile has no skill source would refuse the provider's receipt.
 
 Profile provisioning invokes `/usr/local/libexec/subyard/agent-skills apply` only
 **after** successfully provisioning the capability. Use provider `profile-<profile>`

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- With the `user-skills` profile, agents in the yard can switch a single skill off and on. In an existing yard this
+  starts after `yard init`; after a rollback every skill is linked again. See
+  [user skills](user-skills.md#switch-one-skill-off-or-on).
 - `yard orca up` installs Orca 1.4.328 and restarts a running Orca once.
 
 ## 0.45.0

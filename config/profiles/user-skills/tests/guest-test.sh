@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # guest.sh against local sources and unreachable ones, as the current user.
 set -euo pipefail
-guest="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/guest.sh"
+profile="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+guest="$profile/guest.sh"
 work="$(mktemp -d "${TMPDIR:-/tmp}/subyard-user-skills-test.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 fail() { printf 'user-skills guest test: %s\n' "$*" >&2; exit 1; }
-run() { HOME="$work/home" bash "$guest" "$@"; }
+run() { HOME="$work/home" bash -c "$(<"$guest")" guest.sh "$@" <"$profile/SKILL.md"; } # as owner.sh does
 harnesses=(.agents/skills .claude/skills .config/opencode/skills .pi/agent/skills .hermes/skills)
 repo() { # <owner/repo> <skill...>
   local dir="$work/$1"
@@ -61,6 +62,7 @@ links_are "$clone/skills/demo"
 [ -z "$(run check "$good")" ] || fail 'agent links did not converge'
 for harness in "${harnesses[@]}"; do [ ! -e "$work/home/$harness/subyard-x" ] || fail 'linked a shipped name'; done
 [ "$(cat "$work/home/.claude/skills/taken")" = mine ] || fail 'replaced an existing entry'
+run apply "$good" "$bad" 2>/dev/null
 [ -z "$(run verify "$good" "$bad")" ] || fail 'verify rejected an unreachable source'
 [ "$(run check "$good" "$bad")" = work ] || fail 'check stopped retrying'
 [ -z "$(find "$store" -name '.tmp-*')" ] || fail 'left a temporary clone'
@@ -73,6 +75,7 @@ done
 ! grep -q canary "$work/stderr" || fail 'a warning shows URL text'
 [ -z "$(find "$work/home" -name '*canary*')" ] || fail 'a path contains URL text'
 [ "$(run check "$good" "https://example.invalid/single")" = work ] || fail 'check accepted an invalid source'
+run apply "$good" "https://example.invalid/single" 2>/dev/null
 [ -z "$(run verify "$good" "https://example.invalid/single")" ] || fail 'verify rejected an invalid source'
 printf 'local\n' >"$clone/skills/demo/SKILL.md"
 run apply "$good"
@@ -144,7 +147,7 @@ esac
 exit "\$status"
 SCRIPT
 chmod +x "$work/race-bin/readlink"
-race() { HOME="$work/home" PATH="$work/race-bin:$PATH" RACE="$1" bash "$guest" apply 2>"$work/stderr"; }
+race() { HOME="$work/home" PATH="$work/race-bin:$PATH" RACE="$1" bash -c "$(<"$guest")" guest.sh apply 2>"$work/stderr" <"$profile/SKILL.md"; }
 others_unlinked() { for harness in "${harnesses[@]:1}"; do [ ! -L "$work/home/$harness/demo" ] || fail "kept $harness/demo"; done; }
 run apply "$good"
 race back
@@ -274,4 +277,105 @@ PATH="$work/fast-bin:$work/bin:$PATH" GIT_CONFIG_GLOBAL="$work/gitconfig" FAKE_G
 [ "$SECONDS" -lt 30 ] || fail "a hanging source took $SECONDS seconds"
 grep -qxF 'user-skills: warning: did not update owner/brokered: could not fetch it; fix Git access, then retry yard init' "$work/stderr" \
   || fail "hanging source: missing warning: $(cat "$work/stderr")"
+# The command in the yard switches one skill name, for every source and harness, and init keeps the choice.
+work2="$work/switch" && mkdir -p "$work2"
+own="$store/subyard.local/user-skills" choice="$work/home/.config/subyard-user-skills/disabled"
+yard_command() { HOME="$work/home" bash "$own/guest.sh" "$@" 2>"$work/stderr"; } # as an agent does
+refused() { # <expected message> <arguments...>
+  local expected="$1"
+  shift
+  ! yard_command "$@" >/dev/null || fail "accepted: $*"
+  grep -qF "$expected" "$work/stderr" || fail "$*: wrong message: $(cat "$work/stderr")"
+}
+gone_everywhere() { for harness in "${harnesses[@]}"; do [ ! -L "$work/home/$harness/$1" ] || fail "$harness still links $1"; done; }
+run apply
+sources=("$good" "$old" "$new")
+run apply "${sources[@]}"
+[ -z "$(run check "${sources[@]}")" ] || fail 'the installed command reports drift'
+for harness in "${harnesses[@]}"; do
+  cmp -s "$profile/SKILL.md" "$work/home/$harness/subyard-user-skills/SKILL.md" || fail "$harness does not offer the command"
+done
+printf 'stale\n' >"$own/guest.sh"
+[ "$(run check "${sources[@]}")" = work ] || fail 'check accepted an outdated command'
+run refresh "${sources[@]}"
+cmp -s "$guest" "$own/guest.sh" || fail 'refresh did not update the command'
+[ "$(yard_command list)" = "$(printf 'on  demo\non  same\non  taken')" ] || fail "wrong list: $(yard_command list)"
+printf 'mine\n' >"$work/home/.pi/agent/skills/same.txt"
+unlink "$work/home/.pi/agent/skills/same" && mkdir "$work/home/.pi/agent/skills/same"
+yard_command disable same | grep -q '^disabled same;' || fail 'disable gave no confirmation'
+[ "$(yard_command disable same)" = 'same is already disabled' ] || fail 'repeated disable'
+gone_everywhere same
+[ -d "$work/home/.pi/agent/skills/same" ] || fail 'disable removed a foreign directory'
+[ "$(yard_command list)" = "$(printf 'on  demo\noff same\non  taken')" ] || fail 'list misses the choice'
+links_are "$clone/skills/demo"
+[ -L "$agent_harness/demo.md" ] || fail 'disable changed an agent'
+for mode in check verify; do [ -z "$(run "$mode" "${sources[@]}")" ] || fail "$mode: a disabled skill is drift"; done
+for mode in apply refresh; do run "$mode" "${sources[@]}"; gone_everywhere same; done
+ln -s "$store/owner/new/skills/same" "$same"
+[ "$(run check "${sources[@]}")" = work ] || fail 'a leftover link to a disabled skill is not drift'
+run apply "${sources[@]}"
+gone_everywhere same
+# A source that is no longer configured keeps its clone but is out of reach; so are unknown and shipped names.
+run apply "$good" "$old"
+rmdir "$work/home/.pi/agent/skills/same"
+yard_command enable same | grep -q '^enabled same;' || fail 'enable gave no confirmation'
+[ "$(yard_command enable same)" = 'same is already enabled' ] || fail 'repeated enable'
+for harness in "${harnesses[@]}"; do
+  [ "$(readlink "$work/home/$harness/same")" = "$store/owner/old/skills/same" ] || fail "$harness: wrong source after enable"
+done
+[ -z "$(run check "$good" "$old")" ] || fail 'enable left drift'
+for name in second subyard-user-skills subyard-x nothing '' $'demo\nsame'; do refused 'can be switched; see' disable "$name"; done
+[ ! -s "$choice" ] || fail 'a refused name was recorded'
+refused usage:
+refused usage: disable
+# A source that cannot be fetched keeps its skills switchable.
+mv -T "$work/owner/old" "$work/old-away"
+run refresh "$good" "$old" 2>/dev/null
+yard_command disable same >/dev/null
+gone_everywhere same
+mv -T "$work/old-away" "$work/owner/old"
+# The file keeps lines it does not understand and stays a symlink; without a final newline it is still a list.
+mv -T "$choice" "$work2/disabled"
+ln -s "$work2/disabled" "$choice"
+printf '# note\n\n../x *\n\377\nsame' >"$work2/disabled"
+yard_command disable demo >/dev/null
+links_are ''
+yard_command enable same >/dev/null
+printf '# note\n\n../x *\n\377\ndemo\n' | cmp -s - "$work2/disabled" && [ -L "$choice" ] || fail 'the choice file lost content'
+# An unreadable file: init warns and links everything; the command refuses and leaves it alone.
+unlink "$choice" && mkdir "$choice"
+run apply "$good" "$old" 2>"$work/stderr"
+grep -q "warning: cannot read $choice; every skill is on" "$work/stderr" || fail 'unreadable choice: missing warning'
+links_are "$clone/skills/demo"
+[ -z "$(run check "$good" "$old")" ] || fail 'an unreadable choice is drift'
+for arguments in list 'disable demo' 'enable demo'; do
+  # shellcheck disable=SC2086
+  refused "cannot read $choice" $arguments
+done
+rmdir "$choice"
+# An occupied path or a symlinked harness is no lasting drift for the command's own skill.
+unlink "$skills/subyard-user-skills" && mkdir "$skills/subyard-user-skills"
+mv -T "$work/home/.hermes" "$work2/hermes" && ln -s "$work2/hermes" "$work/home/.hermes"
+run apply "$good" "$old"
+[ -z "$(run check "$good" "$old")" ] && [ ! -L "$skills/subyard-user-skills" ] || fail 'the command does not converge'
+rmdir "$skills/subyard-user-skills"
+unlink "$work/home/.hermes" && mv -T "$work2/hermes" "$work/home/.hermes"
+# The command waits while another run links.
+exec {held}<"$store"
+flock "$held"
+yard_command disable demo >/dev/null {held}<&- &
+waiting=$!
+sleep 1
+[ ! -e "$choice" ] && kill -0 "$waiting" || fail 'the command did not wait for the lock'
+exec {held}<&-
+wait "$waiting" || fail 'the command failed after waiting'
+[ "$(cat "$choice")" = demo ] || fail 'the choice was not recorded after waiting'
+# Without the profile the command and its links are out of use; the choice stays for the next selection.
+[ "$(run check)" = work ] || fail 'deselection is not drift'
+run apply
+[ -z "$(run check)" ] || fail 'deselection does not converge'
+gone_everywhere subyard-user-skills
+refused 'no skill sources are configured' enable demo
+run apply "$good"
+links_are ''
 printf 'ok: user-skills guest hook\n'

@@ -21,6 +21,21 @@ with a warning if a clone needs a manual update or its source is unreachable. Su
 clones and recreates a missing or empty clone on the next apply while its source is configured
 and reachable.
 
+## Switch one skill off or on
+
+Agents in the yard find the command through the skill `subyard-user-skills`; ask one, or run it in
+the yard as its developer:
+
+```sh
+command="$HOME/.local/share/subyard-user-skills/subyard.local/user-skills/guest.sh"
+bash "$command" list
+bash "$command" disable NAME
+bash "$command" enable NAME
+```
+
+It takes effect at once, without the host, root or network; new agent sessions see the change. The
+choice survives `yard init` and updates. An existing yard gets the command with its next `yard init`.
+
 ## Rules
 
 `guest.sh` runs as the yard developer in a running yard; a stopped yard is a no-op that
@@ -59,6 +74,16 @@ on the network or on new upstream commits. The profile declares `init_refresh`, 
   only where that path is free. Each `agents/*.md` file is linked under `~/.claude/agents`
   with its original filename and the same occupied-path rule. The dev-flow source supplies
   `developer` and `reviewer` as user-level Claude Code agents.
+- **Switched-off skills.** `~/.config/subyard-user-skills/disabled` in the yard holds one skill name
+  per line. A skill with that name is linked from no source; its other skills and its agents stay.
+  Without the file every skill is on. Lines that name no skill have no effect and are kept. If the file
+  cannot be read, apply and refresh warn and link every skill, and the command refuses to run. The
+  command knows only the skills of configured sources; `subyard-*` names cannot be switched. Neither a
+  disabled skill nor an unreadable file is drift; a link of ours to a disabled skill is.
+- **Command.** Apply and refresh install `guest.sh`, its skill and the names of the configured sources
+  (no URLs) in the store as `subyard.local/user-skills`, so no source can use that name. A missing or
+  outdated copy is drift. Its skill is linked by the rules here; with no sources configured, that link
+  and the list of names are removed.
 - **Harness directories.** Linking and cleanup skip any harness with a symlink at the
   directory itself or at a parent below the user's home. Links created there by older
   releases stay until removed by hand. A harness directory that cannot be created fails apply.
@@ -75,9 +100,12 @@ on the network or on new upstream commits. The profile declares `init_refresh`, 
   Apply restores a missing link when its source entry survives. It moves a stale link aside
   and checks it again before removing it; anything else found there is moved back, or kept beside the path with a
   warning when it cannot be moved back, such as when the path was re-created.
+- After rollback to a release without the command, every skill is linked again and the command's link
+  is removed; the choice stays in its file and applies after the next upgrade and `yard init`.
 - After rollback to a release without agent linking, existing agent links keep working, and the
   next upgrade restores cleanup of stale links.
-- Other concurrent edits by the same user during a run are not guarded.
+- Apply, refresh and the command take one lock while they read the choice and change links.
+  Other concurrent edits by the same user during a run are not guarded.
 
 Out of scope:
 
@@ -85,4 +113,4 @@ Out of scope:
 - a hand-made link with our exact spelling, which is treated as ours;
 - merging, rebasing, switching or resetting a clone that cannot fast-forward, or deciding
   whether a source is trusted;
-- a `.tmp-*` directory left in the store after the clone is killed with SIGKILL.
+- a `.tmp-*` directory or file left in the store or beside the choice file after a run is killed with SIGKILL.
