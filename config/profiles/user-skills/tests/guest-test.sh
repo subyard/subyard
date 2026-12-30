@@ -342,6 +342,10 @@ yard_command disable demo >/dev/null
 links_are ''
 yard_command enable same >/dev/null
 printf '# note\n\n../x *\n\377\ndemo\n' | cmp -s - "$work2/disabled" && [ -L "$choice" ] || fail 'the choice file lost content'
+printf 'demo\0\n' >"$work2/disabled" # bash reads this line as demo
+yard_command enable demo >/dev/null
+links_are "$clone/skills/demo"
+[ -z "$(run check "$good" "$old")" ] || fail 'a NUL byte kept an enabled skill off'
 # An unreadable file: init warns and links everything; the command refuses and leaves it alone.
 unlink "$choice" && mkdir "$choice"
 run apply "$good" "$old" 2>"$work/stderr"
@@ -360,14 +364,20 @@ run apply "$good" "$old"
 [ -z "$(run check "$good" "$old")" ] && [ ! -L "$skills/subyard-user-skills" ] || fail 'the command does not converge'
 rmdir "$skills/subyard-user-skills"
 unlink "$work/home/.hermes" && mv -T "$work2/hermes" "$work/home/.hermes"
-# The command waits while another run links.
+# The command and readiness wait while another run links; a check that cannot get the lock fails.
 exec {held}<"$store"
 flock "$held"
 yard_command disable demo >/dev/null {held}<&- &
 waiting=$!
+run check "$good" "$old" >"$work2/check" {held}<&- &
+checking=$!
 sleep 1
 [ ! -e "$choice" ] && kill -0 "$waiting" || fail 'the command did not wait for the lock'
+kill -0 "$checking" || fail 'check did not wait for the lock'
+mkdir -p "$work2/bin" && printf '#!/bin/sh\nexit 1\n' >"$work2/bin/flock" && chmod +x "$work2/bin/flock"
+! PATH="$work2/bin:$PATH" run check "$good" "$old" 2>/dev/null || fail 'a check without the lock passed'
 exec {held}<&-
+wait "$checking" && [ ! -s "$work2/check" ] || fail 'check failed or reported drift after waiting'
 wait "$waiting" || fail 'the command failed after waiting'
 [ "$(cat "$choice")" = demo ] || fail 'the choice was not recorded after waiting'
 # Without the profile the command and its links are out of use; the choice stays for the next selection.

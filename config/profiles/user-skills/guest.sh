@@ -78,7 +78,7 @@ available() { # the skills that can be switched
   done | LC_ALL=C sort -u
 }
 switch_skill() { # record the choice for $wanted
-  local file temporary status=0 state=enable
+  local file temporary skill state=enable
   if disabled "$wanted"; then state=disable; fi
   if [ "$mode" = "$state" ]; then
     printf '%s is already %sd\n' "$wanted" "$mode"
@@ -87,8 +87,9 @@ switch_skill() { # record the choice for $wanted
   mkdir -p "${choice%/*}"
   file="$(readlink -f -- "$choice")" # keep a symlinked file a symlink
   temporary="$(mktemp "${file%/*}/.tmp-XXXXXX")"
-  if [ -e "$file" ]; then LC_ALL=C grep -avxF -e "$wanted" -- "$file" >"$temporary" || status=$?; fi
-  if [ "$status" -gt 1 ]; then rm -f -- "$temporary"; refuse "cannot read $choice"; fi
+  for skill in "${disabled[@]}"; do
+    [ "$skill" = "$wanted" ] || printf '%s\n' "$skill"
+  done >"$temporary"
   if [ "$mode" = disable ]; then printf '%s\n' "$wanted" >>"$temporary"; fi
   mv -fT -- "$temporary" "$file"
   mapfile -t disabled <"$file"
@@ -172,13 +173,11 @@ for url in "$@"; do
   fi
   names+=("$name")
 done
-# One writer at a time from here on: init and the command read the choice and link under one lock.
-if [ "$writes" = 1 ]; then
-  [ "$#" = 0 ] || mkdir -p "$store"
-  if [ -d "$store" ]; then
-    exec {lock}<"$store"
-    flock -w 60 "$lock" || refuse 'another run is still linking; retry'
-  fi
+# One run at a time from here on: every mode reads the choice and its links under one lock.
+if [ "$writes" = 1 ] && [ "$#" -gt 0 ]; then mkdir -p "$store"; fi
+if [ -d "$store" ]; then
+  exec {lock}<"$store"
+  flock -w 60 "$lock" || refuse 'another run is still linking; retry'
 fi
 if [ -f "$choice" ] && [ -r "$choice" ]; then
   mapfile -t disabled <"$choice"

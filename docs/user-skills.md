@@ -100,11 +100,12 @@ on the network or on new upstream commits. The profile declares `init_refresh`, 
   Apply restores a missing link when its source entry survives. It moves a stale link aside
   and checks it again before removing it; anything else found there is moved back, or kept beside the path with a
   warning when it cannot be moved back, such as when the path was re-created.
-- After rollback to a release without the command, every skill is linked again and the command's link
-  is removed; the choice stays in its file and applies after the next upgrade and `yard init`.
+- After rollback to a release without the command, the next `yard init` links every skill again and
+  removes the command's link; the choice stays in its file and applies after the next upgrade and `yard init`.
 - After rollback to a release without agent linking, existing agent links keep working, and the
   next upgrade restores cleanup of stale links.
-- Apply, refresh and the command take one lock while they read the choice and change links.
+- Every mode and the command take one lock while they read the choice and read or change links; a run
+  that cannot get it within 60 seconds fails.
   Other concurrent edits by the same user during a run are not guarded.
 
 Out of scope:
@@ -113,4 +114,5 @@ Out of scope:
 - a hand-made link with our exact spelling, which is treated as ours;
 - merging, rebasing, switching or resetting a clone that cannot fast-forward, or deciding
   whether a source is trusted;
-- a `.tmp-*` directory or file left in the store or beside the choice file after a run is killed with SIGKILL.
+- a `.tmp-*` directory or file left in the store or beside the choice file after a run is killed with SIGKILL;
+- a file or directory put by hand where the command keeps its own: apply fails until it is removed.
