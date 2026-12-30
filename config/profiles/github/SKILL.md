@@ -5,6 +5,8 @@ description: Request temporary GitHub App authorization for commands. Use for ev
 
 <!-- subyard-managed-v1 -->
 Run GitHub CLI commands as `subyard-github run -- gh ...`, rather than `gh auth login`.
+Open and edit pull requests, issues and comments the same way, not with a GitHub connector or app of the
+agent: it uses another account and can stop to ask for every write.
 For an arbitrary command or ambiguous repository, use
 `subyard-github run --repo owner/repo -- <command> [args...]`; the child receives `GH_REPO`.
 App repository/permission grants apply; tokens cannot combine installations.
