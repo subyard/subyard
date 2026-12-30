@@ -834,12 +834,15 @@ After a successful `yard update` or `yard migrate`, the activated runtime reads 
 for every local yard. A selected profile whose read-only owning provision check reports changes,
 for example a profile provisioned before its capability registration existed, is not a migration
 and does not affect release readiness. An interactive run offers it through the ordinary scoped
-`yard -Y NAME provision PROFILE` plan and confirmation; `--yes` and non-interactive runs only name
-that command. A declined or failed offer leaves the release result unchanged, and the next update
-or migrate observes the profile again. `yard profile list` shows the same pending provision.
-The offer belongs to the runtime that runs the command: an update started by an older runtime
-does not offer it, so run `yard migrate` once after that update. Init-embedded migration does not
-offer it either: init keeps its own plan and names its own provision continuation.
+`yard -Y NAME provision PROFILE` plan and confirmation. `--yes` or `ASSUME_YES=1` is also consent to
+that provision, so such a run starts it at once, one profile after another, with the provision's own
+output and waits. A run without a terminal and without consent only names the command. A declined,
+failed or interrupted provision leaves the release result unchanged and names the command to repeat;
+the next activation or migrate observes the profile again. `yard profile list` shows the same pending
+provision. The follow-up belongs to the runtime that runs the command: an update started by an older
+runtime follows that runtime's rule, so run `yard migrate` once after it. Init-embedded migration does
+neither: init keeps its own plan and names its own provision continuation. Over RPC an update runs only
+its own plan; clients read pending profiles from the profile list and plan each provision separately.
 
 Registered local yards run missing compatibility migrations before ordinary init admission.
 Activation checks `user.subyard.name` before reading any guest settings. A foreign marker

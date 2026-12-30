@@ -3,7 +3,7 @@ exit: 0
 --- stdout
 Usage: yard migrate [--check [--json]] [--yes]
 Inspect or complete migrations and runtime readiness for the installed current release.
-After success, offer provisioning for selected profiles that need it.
+After success, offer provisioning for selected profiles that need it; --yes starts it.
 --- stderr
 --- effects
 --- audit

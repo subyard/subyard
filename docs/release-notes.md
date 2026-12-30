@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- `yard update --yes` and `yard migrate --yes` now also provision the selected profiles that do not match the new
+  release, for example Android, instead of only naming the command. A failed provision does not fail the update. This
+  starts with the next update that this version runs, or at once with `yard migrate --yes`.
+
 ## 0.45.0
 
 - The GitHub remote helper supports Git 2.43's object-format negotiation, SHA-256 repositories,
