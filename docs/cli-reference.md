@@ -347,7 +347,8 @@ Usage: yard host add <owner-endpoint> | list | rename <new-host-id> [--source-ho
 check, install or roll back the release runtime.
 
 ```text
-Usage: yard update [--check [--json]] [--version VERSION] [--offline] [--rollback] [--force]
+Usage: yard update [--check [--json]] [--version VERSION] [--offline] [--rollback] [--force] [--yes]
+--yes approves the plan and provisions the selected profiles that do not match the new release.
 ```
 
 ## migrate
@@ -357,7 +358,7 @@ inspect or finish migrations for the installed release.
 ```text
 Usage: yard migrate [--check [--json]] [--yes]
 Inspect or complete migrations and runtime readiness for the installed current release.
-After success, offer provisioning for selected profiles that need it.
+After success, offer provisioning for selected profiles that need it; --yes starts it.
 ```
 
 ## version

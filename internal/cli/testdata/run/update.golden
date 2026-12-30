@@ -1,7 +1,8 @@
 === update --help
 exit: 0
 --- stdout
-Usage: yard update [--check [--json]] [--version VERSION] [--offline] [--rollback] [--force]
+Usage: yard update [--check [--json]] [--version VERSION] [--offline] [--rollback] [--force] [--yes]
+--yes approves the plan and provisions the selected profiles that do not match the new release.
 --- stderr
 --- effects
 --- audit

@@ -1007,6 +1007,9 @@ installation() {
 # the candidate's transition reports its own refusal. A failed query names no
 # step: the candidate's transition then reports every refusal it can determine.
 history_owner=''
+# The commands below only name a pending profile provision: it can wait for a long
+# time, and the installer still has steps to finish.
+export SUBYARD_INSTALLER_RUN=1
 if [ "$run_transition" = 1 ] && [ -z "$SOURCE_INGRESS_ROOT" ]; then
   history_owner="$(installation history-owner "${published_release#releases/}" </dev/null)" || {
     printf 'bootstrap-runtime: the candidate could not classify the installed migration history; continuing with its release transition\n' >&2

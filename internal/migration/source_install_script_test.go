@@ -82,6 +82,7 @@ func TestBootstrapRediscoversInterruptedSourceIngressFromRecovery(t *testing.T) 
 # Stable launcher for a release-installed native Go control-plane engine.
 set -eu
 case "$1" in update|migrate) ;; *) exit 99 ;; esac
+[ "${SUBYARD_INSTALLER_RUN-}" = 1 ] || exit 98
 printf '%s\n' "${SUBYARD_SOURCE_INGRESS_V1_ROOT-unset}" > "$TEST_INGRESS_LOG"
 printf '%s\n' "${SUBYARD_SOURCE_INGRESS_V1_CLASS-unset}" > "$TEST_CLASS_LOG"
 exit "$TEST_TRANSITION_EXIT"

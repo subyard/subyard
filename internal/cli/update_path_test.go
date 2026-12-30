@@ -116,8 +116,13 @@ func TestUpdatePathContinuationRunsTheHopLauncher(t *testing.T) {
 	}
 }
 
-// The hop release's launcher records the continuation it is asked to run.
+// The hop release's launcher records the continuation it is asked to run. It
+// has a pending profile, which only the last release of the path provisions.
 const walkHopLauncher = `#!/bin/sh
+case " $* " in
+*" profile list "*) printf '{"schemaVersion":1,"profiles":[{"name":"synthetic","selected":true,"eligible":true,"provisionable":true,"convergence":"changes-required"}]}\n'; exit ;;
+*" provision "*) printf '%s\n' "$*" >>"$WALK_LOG.provision"; exit ;;
+esac
 case " $* " in *" update "*) ;; *) exit 0 ;; esac
 printf '%s\n%s\n' "$*" "$SUBYARD_UPDATE_PATH" >"$WALK_LOG"
 exit "${WALK_EXIT:-0}"
@@ -203,6 +208,9 @@ func TestUpdateCommandWalksThroughTheHop(t *testing.T) {
 			}
 			if repaired := strings.Contains(output, "Current release repair"); repaired != (test.scenario != "single") {
 				t.Fatalf("activation repair ran=%t:\n%s", repaired, output)
+			}
+			if provisioned, err := os.ReadFile(log + ".provision"); err == nil || strings.Contains(output, "Profile synthetic") {
+				t.Fatalf("the hop handled a pending profile: %q\n%s", provisioned, output)
 			}
 			recorded, err := os.ReadFile(log)
 			if !test.continued {

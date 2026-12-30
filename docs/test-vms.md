@@ -505,6 +505,7 @@ This lane uses one standard disposable VM, requiring 14 GiB free disk and 2 GiB 
 RAM before setup. It installs the packaged candidate and provisions the Android capability, then checks
 repeat static refresh, missing discovery-link repair through a fresh host-wide
 `yard migrate` assessment followed by ordinary initialization,
+the pending provision that `yard migrate` runs with `--yes`, names without consent and offers on a terminal,
 and provider disable while preserving
 the pool process and an unrelated user skill. It installs native Codex, Claude Code and
 OpenCode clients after skill delivery and queries their loaders from a separate disposable
