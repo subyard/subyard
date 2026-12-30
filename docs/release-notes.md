@@ -1,5 +1,9 @@
 # Release notes
 
+## Unreleased
+
+- `yard orca up` installs Orca 1.4.328 and restarts a running Orca once.
+
 ## 0.45.0
 
 - The GitHub remote helper supports Git 2.43's object-format negotiation, SHA-256 repositories,

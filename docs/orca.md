@@ -360,7 +360,7 @@ without Subyard's commit approval, persistence or instructions. Enabling Orca ne
 selects Claude automatically. Subyard leaves `disabledTuiAgents` untouched. Orca's upstream `disabledTuiAgents` setting can contain
 `"claude"` to remove it from TUI launch choices; Subyard does not change that
 preference. It does not prevent manually running Claude in a terminal. The setting
-is defined by the [pinned Orca release](https://github.com/stablyai/orca/blob/d0ea8932dcc60124d16507afa9c7b3b31a541d27/src/shared/settings/global-settings-types.ts).
+is defined by the [pinned Orca release](https://github.com/stablyai/orca/blob/4f816346f01766765b7f5898dac160e3fed0160a/src/shared/settings/global-settings-types.ts).
 
 Orca's Fetch, Pull and Push actions use the yard developer's ordinary Git configuration.
 The service keeps Orca's app profile at `/srv/agents/orca/config/orca` while Git reads
@@ -620,7 +620,7 @@ terminals, saved agent/chat state and linked worktrees until their contents have
 Do not edit Orca's database or manufacture IDs in Subyard's sidecar.
 
 For an explicitly selected local repo-backed setup with no remaining sessions, the pinned
-[native project CLI](https://github.com/stablyai/orca/blob/d0ea8932dcc60124d16507afa9c7b3b31a541d27/src/cli/specs/project.ts)
+[native project CLI](https://github.com/stablyai/orca/blob/4f816346f01766765b7f5898dac160e3fed0160a/src/cli/specs/project.ts)
 supports this manual repair. Run it as the yard's development user against the managed server
 profile, replacing `PROJECT_ID` and `SETUP_ID` with the inspected native identities:
 
@@ -679,10 +679,17 @@ terminal of the development user, including those of another Orca instance that 
 started. It preserves the installed package, projects, saved session data and
 paired-client state. User lingering stays enabled after `down`.
 
-The profile pins [Orca 1.4.323](https://github.com/stablyai/orca/releases/tag/v1.4.323). After a Subyard
-update, `yard orca up` installs it and restarts a running Orca once. Terminals and chats that run
-under Orca's daemon, as in Orca 1.4.291, continue; chats that an older Orca runs inside its service
-end and can be reopened. New terminals start on the new release's terminal host.
+The profile pins [Orca 1.4.328](https://github.com/stablyai/orca/releases/tag/v1.4.328). After a Subyard
+update, `yard orca up` installs it without adding Orca's APT repository and restarts a running
+Orca once. Terminals and chats on a separate daemon can continue. Native chats running inside
+an older service, as in Orca 1.4.244, stop and can be reopened. When the daemon protocol
+changes, new terminals start on the new release's terminal host.
+
+On Linux amd64, a paired client with host administration access can now update the
+[running server](https://github.com/stablyai/orca/blob/4f816346f01766765b7f5898dac160e3fed0160a/src/cli/runtime/launch.ts#L220-L228)
+separately. To keep the server on the pinned version, use Subyard for updates. A client
+update can leave a newer server active across restarts even though the installed Debian
+package still matches the pin.
 
 The [1.4.291 release notes](https://github.com/stablyai/orca/releases/tag/v1.4.291)
 say headless chats keep running through `orca serve` restarts on Linux. The [1.4.245 release notes](https://github.com/stablyai/orca/releases/tag/v1.4.245)

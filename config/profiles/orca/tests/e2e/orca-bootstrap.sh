@@ -1188,7 +1188,7 @@ install_stock_orca_client() {
     cp "$artifact" "$cache"
   fi
   sudo -n apt-get update -qq
-  sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+  sudo -n env DEBIAN_FRONTEND=noninteractive ORCA_ADD_REPOSITORY=0 apt-get install -y -qq \
     "$artifact" file jq nftables zlib1g-dev \
     libasound2t64 libgbm1 libgtk-3-0t64 libnss3 >/dev/null
   test -x /usr/bin/orca-ide || die 'stock Orca client is unavailable'
@@ -1217,7 +1217,7 @@ prepare_cached_orca_guest() {
   e2e_install_guest_file "$PROJECT" "$INSTANCE" "$cache" "$guest_artifact" --mode 0644
   printf '%s  %s\n' "$digest" "$guest_artifact" | guest_root sha256sum -c --status \
     || die 'copied Orca package failed guest checksum verification'
-  guest_root timeout 900 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+  guest_root timeout 900 env DEBIAN_FRONTEND=noninteractive ORCA_ADD_REPOSITORY=0 apt-get install -y -qq \
     "$guest_artifact" >/dev/null || die 'cached Orca package could not be installed in the fixture'
   guest_root rm -f -- "$guest_artifact"
   [ "$(guest_root dpkg-query -W -f='${Version}' orca-ide)" = "$ORCA_VERSION" ] \

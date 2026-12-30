@@ -382,7 +382,9 @@ install_release() {
   local guest_artifact="/tmp/subyard-orca-$ORCA_VERSION.deb"
   svc_install_file "$ORCA_ARTIFACT" "$guest_artifact" 0644 >/dev/null
   subyard_guest_work_prefix
-  yexec "${SUBYARD_GUEST_WORK[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$guest_artifact" >/dev/null
+  # Keep ordinary apt upgrades from replacing the verified release through Orca's own repository.
+  yexec "${SUBYARD_GUEST_WORK[@]}" env DEBIAN_FRONTEND=noninteractive ORCA_ADD_REPOSITORY=0 \
+    apt-get install -y -qq "$guest_artifact" >/dev/null
   yexec rm -f -- "$guest_artifact"
   release_ready || die "verified Orca release did not install correctly"
   ORCA_RUNTIME_CHANGED=1
