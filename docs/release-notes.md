@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.46.0
 
 - With the `user-skills` profile, agents in the yard can switch a single skill off and on. In an existing yard this
   starts after `yard init`; after a rollback the next `yard init` links every skill again. See
