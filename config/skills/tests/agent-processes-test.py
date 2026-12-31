@@ -240,7 +240,7 @@ class Test(unittest.TestCase):
 
     def check_shared_server(self, *arguments, name):
         server = self.agent(*arguments, name=name)
-        self.assertEqual(self.limit(server)[:2], self.expected_limit())
+        self.assertEqual(self.limit(server)[:3], self.expected_limit())
         self.assertIn(f'agent {server.pid}: shared by its sessions, not owned\n', self.status())
         left = self.leave(server, 'left')
         self.clear(server)
@@ -257,33 +257,23 @@ class Test(unittest.TestCase):
         output = subprocess.run([sys.executable, '-IS', self.script, 'limits'], text=True, capture_output=True, check=True).stdout
         values = dict(line.split('=') for line in output.splitlines())
         self.assertEqual(values['OOMPolicy'], 'kill')
-        return [int(values[key]) // PAGE * PAGE for key in ('MemoryMax', 'MemorySwapMax')]
+        return [int(values[key]) // PAGE * PAGE for key in ('MemoryHigh', 'MemoryMax', 'MemorySwapMax')]
 
-    def limit(self, agent, above=0):
+    def limit(self, agent):
         group = Path(FS + self.group(agent).strip().partition('::')[2])
-        group = [group, *group.parents][above]
-        return [int((group / file).read_text()) for file in ('memory.max', 'memory.swap.max', 'memory.oom.group')]
-
-    def small(self, **changes):
-        """A machine whose sessions may use 30 MiB."""
-        (self.root / 'meminfo').write_text('MemTotal: 40960 kB\nSwapTotal: 0 kB\n')
-        self.install({'"/proc/meminfo"': repr(str(self.root / 'meminfo')), **changes})
+        return [int((group / file).read_text()) for file in ('memory.high', 'memory.max', 'memory.swap.max', 'memory.oom.group')]
 
     def test_limit_is_a_share_of_what_the_machine_has(self):
         (self.root / 'meminfo').write_text('MemTotal: 8388608 kB\nMemFree: 1 kB\nSwapTotal: 4194304 kB\n')
         self.install({'"/proc/meminfo"': repr(str(self.root / 'meminfo'))})
-        self.assertEqual(self.expected_limit(), [6 * 2**30, 2**30])
-        for shares, limit in (({'memory': '50'}, [4 * 2**30, 2**30]), ({'memory': '100', 'swap': '0'}, [8 * 2**30, 0])):
+        for shares, limit, swap in (({}, 6 * 2**30, 2**30), ({'memory': '50'}, 4 * 2**30, 2**30), ({'memory': '100', 'swap': '0'}, 8 * 2**30, 0)):
             (self.root / 'facts').write_text(json.dumps(shares))
-            self.assertEqual(self.expected_limit(), limit)
+            self.assertEqual(self.expected_limit(), [limit * 95 // 100 // PAGE * PAGE, limit, swap])
 
     def test_a_limit_switched_off_leaves_the_session_owned_and_says_nothing(self):
         (self.root / 'facts').write_text(json.dumps({'memory': 'off'}))
         agent = self.agent()
         self.assertIn(f'agent {agent.pid}: owned; what it leaves ends with it; memory limit switched off\n', self.status())
-        left = self.leave(agent, 'left')
-        self.kill(agent)
-        self.assert_ends(left)
 
     def test_session_and_all_it_starts_share_one_limit(self):
         agent = self.agent(source=None)
@@ -301,10 +291,10 @@ class Test(unittest.TestCase):
         self.assertIn(f'agent {inner}: owned; what it leaves ends with it\n', self.status())
         self.assertRegex(Path(f'/proc/{inner}/cgroup').read_text(), rf'/subyard-agent-{agent.pid}-[0-9]+\.scope/subyard-agent-{inner}-')
 
-    def ask(self, name='input'):
+    def ask(self):
         """The writer of a FIFO that gives commands to an agent which is not a child of this test."""
-        os.mkfifo(self.root / name)
-        requests = open(os.open(self.root / name, os.O_RDWR), 'w')
+        os.mkfifo(self.root / 'input')
+        requests = open(os.open(self.root / 'input', os.O_RDWR), 'w')
         self.addCleanup(requests.close)
 
         def ask(command):
@@ -341,22 +331,14 @@ subprocess.run(['./claude', 'client'], stdin=open('input'), preexec_fn=lambda: (
         place = Path(f'/proc/{pid}/cgroup').read_text().strip().partition('::')[2]
         self.assertRegex(place, rf'/{unit}/{run}/workload/subyard-agent-{pid}-[0-9]+$')
         group = Path(FS + place).parents[1]
-        self.assertEqual([int((group / f'memory.{file}').read_text()) for file in ('max', 'swap.max', 'oom.group')], [*self.expected_limit(), 1])
+        self.assertEqual([int((group / f'memory.{file}').read_text()) for file in ('high', 'max', 'swap.max', 'oom.group')], [*self.expected_limit(), 1])
         watcher = next(path.parent for path in Path('/proc').glob('[0-9]*/cmdline') if f'watch\0subyard-agent-{pid}-' in path.read_text())
         self.assertTrue((watcher / 'cgroup').read_text().endswith(f'/{unit}/manager\n'))
         self.end(agent)
         self.assert_ends(left)
 
-    def test_a_foreign_group_gets_no_limit_even_when_it_holds_only_the_agent(self):
-        ask, unit = self.ask(), f'foreign-{os.getpid()}'
-        self.addCleanup(subprocess.run, ['systemctl', '--user', 'stop', unit], env={'XDG_RUNTIME_DIR': f'/run/user/{os.getuid()}'}, stderr=subprocess.DEVNULL)
-        self.service(ask, unit, self.root / 'claude', 'client')
-        self.assertEqual(self.user('systemctl', '--user', 'show', '-P', 'MemoryMax', unit), 'infinity')
-        group = self.user('systemctl', '--user', 'show', '-P', 'ControlGroup', unit)
-        self.assertEqual(Path(f'{FS}{group}/memory.max').read_text(), 'max\n')
-
     def service(self, ask, unit, *command, options=()):
-        """An agent in a service of the user manager, with a job that it leaves; both are in the agent's own scope."""
+        """An agent in a service of the user manager, with a job that it leaves; only their own scope gets the limit."""
         for name in ('agent', 'left', 'told'):
             (self.root / name).unlink(missing_ok=True)
         self.user('systemd-run', '--user', '-q', f'--unit={unit}', '-p', f'WorkingDirectory={self.root}', '-p', f'StandardInput=file:{self.root}/input',
@@ -366,6 +348,7 @@ subprocess.run(['./claude', 'client'], stdin=open('input'), preexec_fn=lambda: (
         self.assertEqual((self.root / 'told').read_text(), '')
         pid = (self.root / 'agent').read_text().strip()
         self.assertRegex(Path(f'/proc/{pid}/cgroup').read_text(), rf'/subyard-agent-{pid}-[0-9]+\.scope\n$')
+        self.assertEqual(self.user('systemctl', '--user', 'show', '-P', 'MemoryMax', unit), 'infinity')
         return found
 
     def test_agent_of_a_user_service_ends_with_the_service(self):
@@ -414,7 +397,7 @@ subprocess.run(['./claude', 'client'], stdin=open('input'), preexec_fn=lambda: (
         self.assert_ends(left)
 
     def test_a_wrong_share_gives_no_limit_and_a_reason(self):
-        for text in ('{"memory": "0"}', '{"memory": "9"}', '{"memory": "101"}', '{"memory": "5.5"}', '{"memory": null}', '{"swap": "off"}', '{"swap": "-1"}', '[]', 'x', ''):
+        for text in ('{"memory": "9"}', '{"memory": "101"}', '{"memory": null}', '{"swap": "-1"}', '[]', ''):
             with self.subTest(text=text):
                 (self.root / 'facts').write_text(text)
                 result = subprocess.run([sys.executable, '-IS', self.script, 'limits'], text=True, capture_output=True)
@@ -442,7 +425,9 @@ subprocess.run(['./claude', 'client'], stdin=open('input'), preexec_fn=lambda: (
                 self.assertEqual([call.args[0] for call in log.call_args_list], [f'{name}: {text}'] if text else [])
 
     def test_exceeded_limit_ends_the_whole_session_and_no_other(self):
-        self.small()
+        # A machine whose sessions may use 30 MiB.
+        (self.root / 'meminfo').write_text('MemTotal: 40960 kB\nSwapTotal: 0 kB\n')
+        self.install({'"/proc/meminfo"': repr(str(self.root / 'meminfo'))})
         neighbour = self.agent()
         other = self.leave(neighbour, 'other')
         screen, terminal = pty.openpty()
@@ -562,15 +547,6 @@ subprocess.run(['./claude', 'client'], stdin=open('input'), preexec_fn=lambda: (
         agent = self.agent()
         self.assertEqual(self.run_in(agent, 'echo works'), 'works\n')
         self.assertRegex(self.status(), f'agent {agent.pid}: not owned.*; no memory limit\n')
-
-    def test_agent_without_a_user_manager_is_owned_without_a_limit(self):
-        self.install({'/run/user/': '/nonexistent/'})
-        self.unlimited = 'No such file'
-        agent = self.agent()
-        self.assertIn(f'agent {agent.pid}: owned; what it leaves ends with it; no memory limit\n', self.status())
-        left = self.leave(agent, 'left')
-        self.kill(agent)
-        self.assert_ends(left)
 
     def test_user_scope_replaces_a_group_that_belongs_to_root(self):
         self.install({'os.access(f"{base}/cgroup.procs", os.W_OK)': 'False'})

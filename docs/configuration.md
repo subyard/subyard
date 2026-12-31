@@ -1040,12 +1040,10 @@ that cgroup: `SIGTERM`, then `SIGKILL` after two seconds.
   guarantee holds with `codex --no-daemon`, `codex exec` and Orca.
 
 The cgroup is a scope of the developer's systemd user manager. Provisioning turns on lingering for the
-developer so that this manager also runs without a login. Stopping a user service whose script started
-an agent therefore does not end that agent. An agent that already has a cgroup to itself, such as a run
-measured by telemetry, gets an inner one instead, so that the counters keep seeing it. If the cgroup
-cannot be created when the agent starts, the agent works as before and what it leaves keeps running;
-`/clear` does not try again. The report shows such an agent as not owned; the reason is in
-`journalctl -t subyard-agent-processes`.
+developer so that this manager also runs without a login. A run measured by telemetry gets an inner
+cgroup instead, so that the counters keep seeing the agent. If the cgroup cannot be created when the
+agent starts, the agent works as before and what it leaves keeps running; `/clear` does not try again.
+The report shows such an agent as not owned; the reason is in `journalctl -t subyard-agent-processes`.
 
 The report lists running agents and processes that no running agent has in its process tree any more,
 including ones that a running session detached. It ends nothing by itself:
@@ -1077,10 +1075,11 @@ yard -Y <yard> init
 ```
 
 `yard init` applies a change without a restart; it holds for sessions that start afterwards, and until
-then the change is listed as a pending init-owned setting. The limit
-counts the page cache too, but the kernel drops cached files before it ends a session. It cannot drop
-files in a tmpfs such as `/dev/shm`, nor data that still has to be written to disk: a session close to
-its limit that writes large files may be ended.
+then the change is listed as a pending init-owned setting.
+
+The limit counts the page cache too, but the kernel drops cached files before it ends a session. It
+cannot drop files in a tmpfs such as `/dev/shm`. A session close to its limit, from 95 % on, becomes slow
+before it is ended.
 
 - **When a session is ended,** its terminal shows
   `Subyard: this session and all it had started ended by its memory limit of 6.0 GiB; peak memory ...`.

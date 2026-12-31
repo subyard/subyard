@@ -2039,7 +2039,7 @@ main()
         runtime, bus, *arguments = (self.root / 'launch').read_text().splitlines()
         self.assertEqual((runtime, bus), (f'/run/user/{os.getuid()}', f'unix:path=/run/user/{os.getuid()}/bus'))
         total = int(re.search(r'MemTotal: +(\d+)', Path('/proc/meminfo').read_text())[1]) * 1024
-        self.assertLessEqual({f'--property=MemoryMax={total // 2}', '--property=MemorySwapMax=0', '--property=OOMPolicy=kill'},
+        self.assertLessEqual({f'--property=MemoryHigh={total // 2 * 95 // 100}', f'--property=MemoryMax={total // 2}', '--property=MemorySwapMax=0', '--property=OOMPolicy=kill'},
                              set(arguments[:arguments.index('--')]))
 
     def test_stop_cleans_descendant_after_bridge_crash(self):

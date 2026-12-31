@@ -5,7 +5,8 @@ hook          SessionStart: give the agent and its tree their own cgroup with a 
 status        list agents, the processes they left and recent sessions that ran out of memory; ends nothing
 limits        print the memory limit of a session as systemd properties
 
-A session that exceeds the limit is ended as a whole by the kernel. The watcher waits for the agent to end, however it ends, and then ends the rest of its cgroup.
+The kernel ends a session above the limit as a whole. The watcher waits for the agent to end, however it ends,
+and then ends the rest of its cgroup.
 Running agents with their trees and shared daemons are never ended. If the cgroup cannot be made
 at the agent's start, the agent runs as it would without this file.
 """
@@ -31,6 +32,8 @@ RUN = re.compile("(.*/run-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/workload"
 # finished yard init wrote the settings SESSION_MEMORY_PERCENT and SESSION_SWAP_PERCENT to the file.
 SHARES = {"memory": (75, 10), "swap": (25, 0)}
 LIMITS = "/etc/subyard/session-limits.json"
+# Percent of the limit from where a session is slowed down, so that the kernel has time to write page cache back.
+HIGH = 95
 # Above every service, so that the kernel and earlyoom choose sessions first when the whole host runs out of memory.
 OOM_SCORE_ADJ = 500
 # Lines of a program or script name and exact arguments, shipped in the skill of the profile that owns the daemon.
@@ -85,7 +88,8 @@ def limits():
              (line.partition(":") for line in read("/proc/meminfo").splitlines()) if value}
     if not total["MemTotal"]:
         raise ValueError("the size of the memory is unknown")
-    return {"MemoryMax": total["MemTotal"] * percent["memory"] // 100, "MemorySwapMax": total["SwapTotal"] * percent["swap"] // 100}
+    limit = total["MemTotal"] * percent["memory"] // 100
+    return {"MemoryHigh": limit * HIGH // 100, "MemoryMax": limit, "MemorySwapMax": total["SwapTotal"] * percent["swap"] // 100}
 
 
 def identity(pid):
@@ -197,15 +201,6 @@ def step_out(pid):
     write(f"{FS}{cgroup(int(stat(pid)[1]))}/cgroup.procs", os.getpid())
 
 
-def restrict(run, pid, values):
-    """Limit the group of a measured run, which goes on counting the agent."""
-    step_out(pid)
-    if f"{cgroup('self')}/".startswith(f"{run}/"):
-        raise OSError("the watcher cannot leave the group of the measured run")
-    for file, value in (("oom.group", 1), ("swap.max", values["MemorySwapMax"]), ("max", values["MemoryMax"])):
-        write(f"{FS}{run}/memory.{file}", value)
-
-
 def members(group):
     """Processes of the group, without inner groups whose own agent still runs."""
     pids = set()
@@ -313,7 +308,11 @@ def enter(name):
         if any(part.startswith(SESSION) for part in origin.split("/")):
             problem = "the session that started it has none"
         elif values and (run := RUN.fullmatch(origin)):
-            restrict(run[1], pid, values)
+            step_out(pid)
+            if f"{cgroup('self')}/".startswith(f"{run[1]}/"):
+                raise OSError("the watcher cannot leave the group of the measured run")
+            for file, value in (("oom.group", 1), ("swap.max", values["MemorySwapMax"]), ("high", values["MemoryHigh"]), ("max", values["MemoryMax"])):
+                write(f"{FS}{run[1]}/memory.{file}", value)
         elif values or not writable:
             group = scope(name, values, owner(origin))
     except Exception as error:  # the agent still gets its group, without a limit
@@ -368,13 +367,11 @@ def terminal(pid):
 
 def outcome(agent, group):
     """Wait for the agent's end. The kernel's counters are read at once: the group soon goes with its last process."""
-    waiting, seen, events = select.poll(), {"memory.max": read(f"{group}/memory.max")}, None
+    waiting, seen, events, ended = select.poll(), {"memory.max": read(f"{group}/memory.max")}, None, False
     waiting.register(agent, select.POLLIN)
-    if group:
-        with contextlib.suppress(OSError):
-            events = os.open(f"{group}/memory.events", os.O_RDONLY)
-            waiting.register(events, select.POLLPRI)
-    ended = False
+    with contextlib.suppress(OSError):
+        events = os.open(f"{group}/memory.events", os.O_RDONLY)
+        waiting.register(events, select.POLLPRI)
     while True:
         if events is not None:
             try:
@@ -419,10 +416,10 @@ def watch(name):
     used = f"peak memory {size(seen['memory.peak'])}, peak swap {size(seen['memory.swap.peak'])}" if seen.get("memory.peak") else ""
     if text := "; ".join(filter(None, (end, used))):
         log(f"{name}: {text}")
-    if end and screen is not None:
-        with contextlib.suppress(OSError):  # the terminal is gone or stopped
-            os.write(screen, f"\r\nSubyard: this session and all it had started {text}.\r\n".encode())
     if screen is not None:
+        if end:
+            with contextlib.suppress(OSError):  # the terminal is gone or stopped
+                os.write(screen, f"\r\nSubyard: this session and all it had started {text}.\r\n".encode())
         os.close(screen)
     if server:  # what its sessions left stays, and so does a daemon that replaced it
         return
