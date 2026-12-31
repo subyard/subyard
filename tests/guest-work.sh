@@ -13,8 +13,11 @@ cat >"$TMP/bin/systemd-run" <<'SH'
 #!/usr/bin/env bash
 [ ! -s "$TEST_ROOT/no-bus" ] || { sed -i 1d "$TEST_ROOT/no-bus"; exit 1; }
 [ "${*: -1}" != true ] || exit 0
-while [ "$1" != -- ]; do shift; done
+expand=yes
+while [ "$1" != -- ]; do [ "$1" != --expand-environment=no ] || expand=no; shift; done
 shift
+# As systemd 259 does without the option.
+[ "$expand" = no ] || set -- "${@//\$\$/\$}"
 exec python3 -c '
 import os, sys
 os.setpgid(0, 0)
