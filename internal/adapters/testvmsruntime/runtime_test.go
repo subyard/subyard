@@ -1579,25 +1579,53 @@ func TestReaperFatalErrorIsDurable(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, cfg.leaseState(), []byte("{not-json\n"), 0o600)
+	started := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	now := started
 	runtime := &Runtime{
 		Config: cfg,
 		Runner: &fakeRunner{},
 		Stdout: io.Discard,
 		Stderr: io.Discard,
+		Now:    func() time.Time { return now },
 	}
-	err := runtime.runGC(context.Background())
-	if err == nil {
-		t.Fatal("corrupt lease state did not fail the reaper")
+	// Every failed pass is recorded, but its start at most once an hour.
+	for _, offset := range []time.Duration{0, time.Minute, time.Hour} {
+		now = started.Add(offset)
+		if err := runtime.runGC(context.Background()); err == nil {
+			t.Fatal("corrupt lease state did not fail the reaper")
+		}
 	}
-	batch, exportErr := runtime.eventRecorder().Export()
-	if exportErr != nil {
-		t.Fatal(exportErr)
+	batch, err := runtime.eventRecorder().Export()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(batch.Events) != 2 ||
-		batch.Events[0].Kind != "reaper.start" ||
-		batch.Events[1].Kind != "reaper.fatal" ||
-		batch.Events[1].Error == "" {
-		t.Fatalf("reaper failure timeline = %#v", batch.Events)
+	var kinds []string
+	for _, event := range batch.Events {
+		kinds = append(kinds, event.Kind)
+		if event.Kind == "reaper.fatal" && event.Error == "" {
+			t.Fatalf("reaper failure lost its cause: %#v", event)
+		}
+	}
+	if !slices.Equal(kinds, []string{"reaper.start", "reaper.fatal", "reaper.fatal", "reaper.start", "reaper.fatal"}) {
+		t.Fatalf("reaper timeline = %v", kinds)
+	}
+	// An unwritable limit is reported and does not skip the pass.
+	limit := filepath.Join(runtime.eventRecorder().spoolRoot(), "limits", "reaper.start")
+	if err := os.Remove(limit); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(limit, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now = started.Add(3 * time.Hour)
+	if err := runtime.runGC(context.Background()); err == nil || !strings.Contains(err.Error(), "persist reaper start") {
+		t.Fatalf("unwritable limit = %v", err)
+	}
+	if batch, err = runtime.eventRecorder().Export(); err != nil {
+		t.Fatal(err)
+	}
+	if last := batch.Events[len(batch.Events)-1]; len(batch.Events) != 7 || last.Kind != "reaper.fatal" {
+		t.Fatalf("pass after an unwritable limit recorded %d events, last %s", len(batch.Events), last.Kind)
 	}
 }
 

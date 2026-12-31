@@ -6,6 +6,9 @@
   that is ended alone, with the reason in its terminal, instead of taking the yard down. Change the shares with
   `SESSION_MEMORY_PERCENT` and `SESSION_SWAP_PERCENT`. Sessions of a shared Codex daemon have one limit together; Docker
   containers and other coding tools are not covered. See [memory limit](configuration.md#memory-limit-of-an-agent-session).
+- `subyard-test-vms-host-sink.service` no longer fails every minute when a yard without test VMs runs an older worker.
+- An idle test-VM broker no longer makes this service read its whole event archive every minute. This starts when the
+  update, or `yard init` of the test yard, installs the new broker.
 
 ## 0.46.0
 

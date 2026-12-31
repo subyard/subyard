@@ -104,7 +104,7 @@ func (sink *HostSink) Sync(ctx context.Context) error {
 			continue
 		}
 		if granted {
-			if err := PushGrants(ctx, sink.Runner, sink.Incus, instance.Project, instance.Name, grants.Payload); err != nil {
+			if err := instance.deliverGrants(ctx, sink.Runner, sink.Incus, grants.Payload); err != nil {
 				result = errors.Join(result, err)
 			}
 		}
@@ -158,10 +158,21 @@ func schemaInMigrationWindow(observed, current int) bool {
 }
 
 func (instance outerBrokerInstance) testVMSpoolSchema() string {
-	if value := instance.ExpandedConfig["user.subyard.test_vms_spool_schema"]; value != "" {
+	return instance.setting("user.subyard.test_vms_spool_schema")
+}
+
+// testVMsDisabled reports a yard that yard init reconciled with test VMs
+// disabled. The published revision has started with the mode since the first
+// release with a spool, so this holds whichever worker the yard runs.
+func (instance outerBrokerInstance) testVMsDisabled() bool {
+	return strings.HasPrefix(instance.setting("user.subyard.test_vms_revision"), "0:")
+}
+
+func (instance outerBrokerInstance) setting(key string) string {
+	if value := instance.ExpandedConfig[key]; value != "" {
 		return value
 	}
-	return instance.Config["user.subyard.test_vms_spool_schema"]
+	return instance.Config[key]
 }
 
 func (sink *HostSink) fetch(
