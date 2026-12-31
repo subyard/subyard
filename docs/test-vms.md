@@ -1773,6 +1773,7 @@ visibility and never blocks a rebuild. Unresolved incidents are retained. Resolv
 retained for 30 days, with a 512 MiB cap across resolved artifacts. Structured events are retained
 for 90 days with a 128 MiB cap; events belonging to an incident that is still retained are protected
 from event rotation, so its complete generation timeline remains available with the artifact.
+The one-minute reaper records its start at most once an hour and every failed pass.
 
 ## Isolation boundary
 

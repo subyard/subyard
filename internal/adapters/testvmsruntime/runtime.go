@@ -372,7 +372,9 @@ func (runtime *Runtime) runGC(ctx context.Context) error {
 			fmt.Fprintln(runtime.Stderr, "test-vms: native worker handoff cleanup unavailable")
 		}
 	}()
-	if _, err := runtime.eventRecorder().Record(BrokerEvent{Kind: "reaper.start"}); err != nil {
+	// The timer runs this every minute, mostly with nothing to do, and any new
+	// event makes the host sink read its whole archive.
+	if _, err := runtime.eventRecorder().recordLimited("reaper.start", time.Hour, BrokerEvent{Kind: "reaper.start"}); err != nil {
 		return fmt.Errorf("persist reaper start: %w", err)
 	}
 	err := runtime.gc(ctx)
