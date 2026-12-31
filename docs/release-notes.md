@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- `subyard-test-vms-host-sink.service` no longer fails every minute when a yard without test VMs runs an older worker.
+- An idle test-VM broker no longer makes this service read its whole event archive every minute. This starts when the
+  update, or `yard init` of the test yard, installs the new broker.
+
 ## 0.46.0
 
 - With the `user-skills` profile, agents in the yard can switch a single skill off and on. In an existing yard this

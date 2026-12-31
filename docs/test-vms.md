@@ -104,7 +104,8 @@ lose access. A host-side client with its own state directory points
 removes the route mount at the yard's next init, which restarts a running VM yard and says so in
 its plan; held leases end at their normal expiry. The
 profile hook, the broker reconciler and the host sink (every minute) deliver the list to running
-brokers. A client refused by the broker prints the owner-side fix.
+brokers. Yards with disabled test VMs get the list too; when the worker of such a yard refuses it
+because they are disabled, that is not an error. A client refused by the broker prints the owner-side fix.
 
 For use from any yard without a checkout, see the
 [`subyard-test-vms` skill](../config/profiles/test-vms-client/skills/subyard-test-vms/SKILL.md).
@@ -1772,6 +1773,7 @@ visibility and never blocks a rebuild. Unresolved incidents are retained. Resolv
 retained for 30 days, with a 512 MiB cap across resolved artifacts. Structured events are retained
 for 90 days with a 128 MiB cap; events belonging to an incident that is still retained are protected
 from event rotation, so its complete generation timeline remains available with the artifact.
+The one-minute reaper records its start at most once an hour and every failed pass.
 
 ## Isolation boundary
 
