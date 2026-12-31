@@ -301,7 +301,6 @@ func TestReadOnlyProjectListHonorsFreshCacheAndLiveForce(t *testing.T) {
 						"-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
 						"-o", "ControlMaster=no", "-o", "ControlPath=none",
 						"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3",
-						"-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
 						"dev@remote.example", "--", "bash", "-lc",
 						shellquote.Word("exec 'yard' 'rpc' '--stdio'"),
 					}},
