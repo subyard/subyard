@@ -200,7 +200,7 @@ func TestOwnerServiceRemoteStatusUsesTransportWithoutWorkspaceAdmission(t *testi
 			cliFixture.Exec().On(testkit.Match{Tool: "ssh", Args: []string{"-G", "owner.example"}},
 				testkit.Reply{Stdout: "hostname owner.example\nport 22\nuserknownhostsfile " + knownHosts + "\n"})
 			strict := []string{"-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "ControlMaster=no", "-o", "ControlPath=none"}
-			rpcArgs := []string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "owner.example", "--", "bash", "-lc", shellquote.Word("exec 'yard' 'rpc' '--stdio'")}
+			rpcArgs := []string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes", "owner.example", "--", "bash", "-lc", shellquote.Word("exec 'yard' 'rpc' '--stdio'")}
 			cliFixture.Exec().On(testkit.Match{Tool: "ssh", Prefix: strict, Contains: rpcArgs},
 				testkit.Reply{Script: "exec python3 " + shellquote.Word(ownerPath) + " \"$@\""})
 			forwardArgs := []string{"-t", "owner.example", "--", "bash", "-lc", shellquote.Word("SUBYARD_OPERATION_ID='owner-status-fixture' 'yard' '-Y' 'default' 'test-vms' '--yes' 'status' '--json' '--expect-owner' 'fixture-owner'")}

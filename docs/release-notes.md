@@ -13,6 +13,12 @@
 - `subyard-test-vms-host-sink.service` no longer fails every minute when a yard without test VMs runs an older worker.
 - An idle test-VM broker no longer makes this service read its whole event archive every minute. This starts when the
   update, or `yard init` of the test yard, installs the new broker.
+- New project containers no longer get the history of all agent sessions of the yard. An existing container keeps
+  access until `yard up --rebuild PROJECT`. An agent you run inside such a container now keeps its history there: it is
+  lost with the container and missing in `yard usage`.
+- The connection that runs Subyard's operations on another host no longer forwards your SSH agent, X11 or ports, even
+  if your SSH configuration asks for it. `yard config sync` and `yard config set --git` for such a host use that host's
+  own [Git access](configuration.md#versioned-private-configuration).
 
 ## 0.46.0
 

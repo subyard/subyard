@@ -195,6 +195,7 @@ func TestSSHYardUsesLoginShellForUserInstalledCLI(t *testing.T) {
 	}
 	want := []string{
 		"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3",
+		"-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
 		"dev@owner.example", "--", "bash", "-lc",
 		"'exec '\\''yard'\\'' '\\''-Y'\\'' '\\''test-yard'\\'' '\\''rpc'\\'' '\\''--stdio'\\'''",
 	}

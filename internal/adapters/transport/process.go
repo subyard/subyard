@@ -123,7 +123,8 @@ func sshProcess(
 	}
 	remote = append(remote, "rpc", "--stdio")
 	command := "exec " + shellquote.Command(remote)
-	arguments := []string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=" + strconv.Itoa(seconds)}
+	arguments := []string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=" + strconv.Itoa(seconds),
+		"-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes"}
 	for _, option := range options {
 		arguments = append(arguments, "-o", option)
 	}

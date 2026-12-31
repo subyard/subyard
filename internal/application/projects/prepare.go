@@ -379,7 +379,6 @@ func (service Service) PrepareExisting(
 			if err != nil {
 				return nil, err
 			}
-			execution.HostLinks = strings.Split(selectedLoaded.Environment["HOST_LINKS"], "\n")
 		}
 	}
 	return execution, nil

@@ -27,7 +27,6 @@ type Execution struct {
 	Commit                Commit
 	Profile               application.ProjectEnvironmentProfile
 	SecretPath            string
-	HostLinks             []string
 	PreparedArchive       *PreparedArchive
 	sourceDigest          string
 	SourceSize            int64
@@ -144,13 +143,12 @@ func (execution *Execution) Binding() string {
 		Environment                                               map[string]string
 		Secret                                                    string
 		SecretIdentity                                            any
-		HostLinks                                                 []string
 		Removal                                                   *application.ProjectRemovalObservation
 		HookPaths                                                 []string
 		ApprovedEnvironment, ExportSource, ExportObserved, Inputs string
 		ExportDestination                                         string
 	}{execution.Record.HostPath, execution.sourceDigest, execution.SourceSize, execution.CloneRevision, execution.CloneUnborn, execution.RequestedName, execution.ExplicitName,
-		execution.Record, execution.recordBefore, execution.Profile, execution.Environment, execution.SecretPath, execution.secretIdentity, execution.HostLinks, execution.approvedRemoval, execution.approvedHookPaths,
+		execution.Record, execution.recordBefore, execution.Profile, execution.Environment, execution.SecretPath, execution.secretIdentity, execution.approvedRemoval, execution.approvedHookPaths,
 		execution.ApprovedEnvironment, execution.ExportSourceTree, execution.ExportObservedTree, execution.inputBinding(), execution.exportDestinationBinding()})
 }
 
