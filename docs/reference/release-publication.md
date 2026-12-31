@@ -445,18 +445,37 @@ once, in this order:
    deploy keys, so no other one may have write access.
 3. **Settings > Environments > release**: add the content of `release-tag` as the secret
    `RELEASE_TAG_KEY`, then delete both files.
-4. **Settings > Rules > Rulesets > New tag ruleset**: status **Active**, target `v*`, **Restrict creations**,
-   **Restrict updates** and **Restrict deletions**, and **Deploy keys** as the only bypass. A release branch
-   from before this process cannot publish from then on.
+4. List what the rules cannot protect, and settle each entry: `v*` tags without a published release, then
+   releases that are not immutable. Both commands only read:
+
+   ```sh
+   comm -23 <(gh api --paginate repos/Subyard/Subyard/git/matching-refs/tags/v --jq '.[].ref | sub("refs/tags/"; "")' | sort) \
+     <(gh api --paginate repos/Subyard/Subyard/releases --jq '.[] | select(.draft | not) | .tag_name' | sort)
+   gh api --paginate repos/Subyard/Subyard/releases --jq '.[] | select(.immutable | not) | .tag_name'
+   ```
+5. **Settings > Rules > Rulesets > New tag ruleset**: status **Active**, target `v*`, only **Restrict
+   creations**, and **Deploy keys** as the only bypass. The existing `v*` ruleset, which forbids updates and
+   deletions without any bypass, stays as it is. A release branch from before this process cannot publish
+   from then on.
+
+GitHub does not document all of this, so first try it in a throwaway repository with both rulesets, the
+deploy key and immutable releases enabled:
+
+- a job pushes an annotated `v*` tag with the deploy key: works;
+- the agents' App and `GITHUB_TOKEN` create a `v*` tag, through the API and by publishing a draft with a new
+  tag name: all refused;
+- the deploy key moves or deletes the tag: refused;
+- `GITHUB_TOKEN` publishes a release on the existing tag: works.
 
 To rotate the key, or at once when it may be stolen, delete the old deploy key and repeat steps 1 to 3;
 the rule stays. If GitHub changes its host key, publication refuses until `GITHUB_HOST_KEY` has the
 [published one](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints).
-To delete the tag of a release that was given up, the owner disables the rule for that moment.
+To delete the tag of a release that was given up, the owner briefly disables the
+existing ruleset against updates and deletions, not the one for creations.
 
-The rule limits tags, not releases: while a `v*` tag has no published release, anyone with write access
-to contents can publish one for it. Normally that is the time between `sign` and the end of `publish`;
-delete the tag of a release that is given up.
+The rules limit tags, not releases: anyone with write access to contents can publish a release for a `v*`
+tag that has none, and change the files of a release that is not immutable. For a new tag that is the time
+between `sign` and the end of `publish`; delete the tag of a release that is given up.
 
 ### Build provenance
 

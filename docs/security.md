@@ -72,8 +72,8 @@ leaves the current version active.
 
 A [GitHub rule](reference/release-publication.md#release-tag), once the owner has switched it on, lets only
 that job create release tags, which also helps installations that do not check the signature. It is
-weaker: it depends on GitHub's settings, and while a new tag has no published release yet, someone with
-write access can publish a false one for it.
+weaker: it depends on GitHub's settings, and someone with write access can still publish false files for
+any release tag without a published release, new or old, and in an old release that is not immutable.
 
 The signature does not protect:
 
