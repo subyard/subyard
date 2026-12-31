@@ -4202,6 +4202,8 @@ smoke_rollback_fixture_contract() {
     write_fixture_value() { printf '%s\n' "$2" > "$1"; chmod 0600 "$1"; }
     sudo() { [ "$1" = -n ] || die 'unexpected sudo arguments'; shift; "$@"; }
     ip() { printf 'retained-route\n'; }
+    # Needs the real engine and an HTTPS server; the VM lane runs it.
+    verify_unsigned_release_refusal() { :; }
     incus() {
       case "$*" in
         "project get $PROJECT user.subyard.installation") cat "$STATE_ROOT/installation" ;;
