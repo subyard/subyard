@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- From this version on, `yard update` installs a release from GitHub only when it carries the signature of Subyard's
+  release process. Otherwise it refuses and your current version stays active; do not install such a release by hand.
+  The update to this version is not checked yet. `yard update --version` up to 0.46.0 still works, with a warning that
+  the release is unsigned. See [origin of updates](security.md#origin-of-updates).
 - Each new Claude Code or Codex session may use at most 75 % of the yard's memory and 25 % of its swap. A session above
   that is ended alone, with the reason in its terminal, instead of taking the yard down. Change the shares with
   `SESSION_MEMORY_PERCENT` and `SESSION_SWAP_PERCENT`. Sessions of a shared Codex daemon have one limit together; Docker

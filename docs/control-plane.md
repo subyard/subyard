@@ -2169,6 +2169,10 @@ install; an unpublished build needs its own assets) and `--version <latest>` to 
 Only an explicit `--version VERSION` or `YARD_RELEASE_VERSION` selects an older release, under the
 ordinary candidate inspection. An equal version keeps the ordinary same-release inspection.
 
+Before a file of an `https://` release enters the cache, update verifies the
+[release signature](reference/release-publication.md#release-signature) and takes the file hashes from
+it. A release without a valid one is refused and changes nothing; a download failure is reported as such.
+
 ### Yard-scoped release gate
 Mutating commands consult the release gate (`internal/cli/admission.go`,
 `internal/cli/yard_scoped_gate.go`; `releasegate.Observe` attributes the causes). It is host-wide
