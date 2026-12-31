@@ -18,7 +18,8 @@ func TestProjectEnvironmentUpStagesProtectedInputAndNativeManifest(t *testing.T)
 			return ports.InstanceExecResult{Stdout: []byte("1007\n")}, nil
 		}
 		command := request.Command
-		if len(command) >= 2 && command[0] == "docker" && command[1] == "inspect" {
+		if len(command) >= 2 && command[0] == "docker" && command[1] == "inspect" ||
+			slices.Equal(command, []string{"test", "-d", "/mnt/host/agent-sessions"}) {
 			return ports.InstanceExecResult{}, errors.New("not found")
 		}
 		return ports.InstanceExecResult{}, nil
@@ -313,7 +314,7 @@ func TestProjectEnvironmentInfoAndDownUseDataPlane(t *testing.T) {
 	}
 }
 
-func TestProjectEnvironmentExistingBoxStartsByImmutableID(t *testing.T) {
+func TestProjectEnvironmentExistingBoxUsesImmutableIDForStartAndSessionLinks(t *testing.T) {
 	data := &projectDataStub{run: func(request ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
 		if slices.Equal(request.Command, []string{"id", "-g", "1000"}) {
 			return ports.InstanceExecResult{Stdout: []byte("1007\n")}, nil
@@ -332,21 +333,36 @@ func TestProjectEnvironmentExistingBoxStartsByImmutableID(t *testing.T) {
 	}}
 	runner := ProjectEnvironmentRunner{
 		Data: data, Yard: domain.Context{DevUID: 1000}, Project: cloneRecord(),
-		Profile: ProjectEnvironmentProfile{BaseImage: "ubuntu:24.04"},
+		Profile:   ProjectEnvironmentProfile{BaseImage: "ubuntu:24.04"},
+		HostLinks: []string{".codex:/mnt/host/agent-sessions/codex:dir"},
 	}
 	if _, _, err := runner.Run(context.Background(), domain.AdapterRequest{
 		Schema: 1, OperationID: "operation-env-existing", Adapter: "project-env", Action: "up",
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(data.requests, func(request ports.InstanceExecRequest) bool {
-		return slices.Equal(request.Command, []string{"docker", "start", "sha256:owned"})
-	}) {
-		t.Fatalf("immutable start command missing: %#v", data.requests)
+	foundStart, foundLink := false, false
+	for _, request := range data.requests {
+		command := request.Command
+		if slices.Equal(command, []string{"docker", "start", "sha256:owned"}) {
+			foundStart = true
+		}
+		if len(command) >= 6 && command[0] == "docker" && command[1] == "exec" {
+			if command[4] != "sha256:owned" {
+				t.Fatalf("session link used reusable container name: %#v", command)
+			}
+			if !slices.Equal(command[len(command)-2:], []string{"1000", "1007"}) {
+				t.Fatalf("session link has incorrect identity: %#v", command)
+			}
+			foundLink = true
+		}
+	}
+	if !foundStart || !foundLink {
+		t.Fatalf("immutable start/link commands missing: %#v", data.requests)
 	}
 }
 
-func TestProjectEnvironmentNewBoxGetsNoAgentSessions(t *testing.T) {
+func TestProjectEnvironmentNewBoxUsesReturnedIDForSessionLinks(t *testing.T) {
 	data := &projectDataStub{run: func(request ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
 		if slices.Equal(request.Command, []string{"id", "-g", "1000"}) {
 			return ports.InstanceExecResult{Stdout: []byte("1000\n")}, nil
@@ -362,24 +378,24 @@ func TestProjectEnvironmentNewBoxGetsNoAgentSessions(t *testing.T) {
 	}}
 	runner := ProjectEnvironmentRunner{
 		Data: data, Yard: domain.Context{DevUID: 1000}, Project: cloneRecord(),
-		Profile: ProjectEnvironmentProfile{BaseImage: "ubuntu:24.04"},
+		Profile:   ProjectEnvironmentProfile{BaseImage: "ubuntu:24.04"},
+		HostLinks: []string{".codex:/mnt/host/agent-sessions/codex:dir"},
 	}
 	if _, _, err := runner.Run(context.Background(), domain.AdapterRequest{
 		Schema: 1, OperationID: "operation-env-new", Adapter: "project-env", Action: "up",
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	started := false
 	for _, request := range data.requests {
-		command := strings.Join(request.Command, " ")
-		started = started || strings.HasPrefix(command, "docker run ")
-		if strings.Contains(command, "agent-sessions") {
-			t.Fatalf("project environment reaches the yard's session history: %#v", request.Command)
+		command := request.Command
+		if len(command) >= 6 && command[0] == "docker" && command[1] == "exec" {
+			if command[4] != "sha256:new-container" {
+				t.Fatalf("new box session link used reusable container name: %#v", command)
+			}
+			return
 		}
 	}
-	if !started {
-		t.Fatalf("project environment was not created: %#v", data.requests)
-	}
+	t.Fatalf("new box session link was not created: %#v", data.requests)
 }
 
 func TestProjectEnvironmentDownRejectsUnownedBox(t *testing.T) {
@@ -412,6 +428,9 @@ func TestProjectEnvironmentRebuildRecreatesOwnedBox(t *testing.T) {
 			return ports.InstanceExecResult{Stdout: []byte("1000\n")}, nil
 		}
 		command := request.Command
+		if slices.Equal(command, []string{"test", "-d", "/mnt/host/agent-sessions"}) {
+			return ports.InstanceExecResult{ExitCode: 1}, errors.New("missing")
+		}
 		if len(command) >= 3 && command[0] == "docker" && command[1] == "inspect" && command[2] == "-f" {
 			return ports.InstanceExecResult{Stdout: []byte("sha256:owned\t1\tdemo-12345678\tsample-profile\n")}, nil
 		}
@@ -454,6 +473,9 @@ func TestProjectEnvironmentRebuildRejectsUnownedBox(t *testing.T) {
 			return ports.InstanceExecResult{Stdout: []byte("1000\n")}, nil
 		}
 		command := request.Command
+		if slices.Equal(command, []string{"test", "-d", "/mnt/host/agent-sessions"}) {
+			return ports.InstanceExecResult{ExitCode: 1}, errors.New("missing")
+		}
 		if len(command) >= 3 && command[0] == "docker" && command[1] == "inspect" && command[2] == "-f" {
 			return ports.InstanceExecResult{Stdout: []byte("sha256:foreign\t\t\t\n")}, nil
 		}

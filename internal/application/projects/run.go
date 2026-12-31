@@ -95,7 +95,7 @@ func (service Service) RunEnvironment(ctx context.Context, orchestrator *applica
 	}
 	orchestrator.Runner = application.ProjectEnvironmentRunner{
 		Data: service.Data(), Yard: loaded.Context, Project: project.Record,
-		Profile: project.Profile,
+		Profile: project.Profile, HostLinks: project.HostLinks,
 		Rebuild: project.Environment["SUBYARD_PROJECT_REBUILD"] == "1", HasSecret: project.SecretPath != "",
 		PreparedObservation: project.ApprovedEnvironment,
 	}

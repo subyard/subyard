@@ -33,6 +33,7 @@ type ProjectEnvironmentRunner struct {
 	Yard                domain.Context
 	Project             domain.ProjectRecord
 	Profile             ProjectEnvironmentProfile
+	HostLinks           []string
 	Rebuild             bool
 	HasSecret           bool
 	PreparedObservation string
@@ -141,6 +142,7 @@ func (runner ProjectEnvironmentRunner) up(
 		return "", errors.New("project environment requires a non-root numeric developer primary GID")
 	}
 	runner.developerGID = uint32(gid)
+	shareSessions := runner.probe(ctx, []string{"test", "-d", "/mnt/host/agent-sessions"})
 	if runner.probe(ctx, []string{"docker", "inspect", box}) {
 		containerID, err := runner.validateBoxOwnership(ctx, box)
 		if err != nil {
@@ -157,6 +159,9 @@ func (runner ProjectEnvironmentRunner) up(
 				Command: []string{"docker", "start", containerID},
 			}); err != nil {
 				return "", err
+			}
+			if shareSessions {
+				runner.linkSessions(ctx, containerID)
 			}
 			return fmt.Sprintf("box %q already exists — started (profile %s)\n", runner.Project.Name, runner.Project.Target), nil
 		}
@@ -215,6 +220,9 @@ func (runner ProjectEnvironmentRunner) up(
 	for _, mount := range runner.Profile.Mounts {
 		arguments = append(arguments, "-v", mount)
 	}
+	if shareSessions {
+		arguments = append(arguments, "-v", "/mnt/host/agent-sessions:/mnt/host/agent-sessions:rw")
+	}
 	arguments = append(arguments, "-v", manifestPath+":/run/subyard/profile.json:ro")
 	if runner.HasSecret {
 		arguments = append(arguments, "-v", secretPath+":/run/subyard/profile.env:ro")
@@ -243,8 +251,16 @@ func (runner ProjectEnvironmentRunner) up(
 		}
 	}
 	arguments = append(arguments, image, "sleep", "infinity")
-	if err := runner.execute(ctx, "start project environment", ports.InstanceExecRequest{Command: arguments}); err != nil {
+	result, err := runner.executeResult(ctx, "start project environment", ports.InstanceExecRequest{Command: arguments})
+	if err != nil {
 		return warnings.String(), err
+	}
+	if shareSessions {
+		containerID := strings.TrimSpace(string(result.Stdout))
+		if containerID == "" || strings.ContainsAny(containerID, " \t\r\n") {
+			return warnings.String(), errors.New("start project environment returned an invalid container ID")
+		}
+		runner.linkSessions(ctx, containerID)
 	}
 	fmt.Fprintf(&warnings, "box %q up (profile %s, image %s)\n", runner.Project.Name, runner.Project.Target, image)
 	return warnings.String(), nil
@@ -419,17 +435,51 @@ func (runner ProjectEnvironmentRunner) writeFile(ctx context.Context, path, mode
 	return nil
 }
 
+func (runner ProjectEnvironmentRunner) linkSessions(ctx context.Context, box string) {
+	for _, record := range runner.HostLinks {
+		name, rest, ok := strings.Cut(strings.TrimSpace(record), ":")
+		if !ok {
+			continue
+		}
+		target, kind, _ := strings.Cut(rest, ":")
+		if kind == "file" || name == "" || target == "" {
+			continue
+		}
+		target = filepath.Clean(target)
+		if filepath.IsAbs(name) || filepath.Clean(name) == ".." || strings.HasPrefix(filepath.Clean(name), ".."+string(filepath.Separator)) ||
+			(target != "/mnt/host/agent-sessions" && !strings.HasPrefix(target, "/mnt/host/agent-sessions/")) {
+			continue
+		}
+		_, _ = runner.Data.Execute(ctx, runner.Yard, ports.InstanceExecRequest{Command: []string{
+			"docker", "exec", "-u", "0", box, "sh", "-c",
+			`home="$(getent passwd "$3" | cut -d: -f6)"; home="${home:-/home/dev}"; link="$home/$1"; ` +
+				`[ -d "$(dirname "$2")" ] || exit 0; install -d -o "$3" -g "$4" "$2" "$(dirname "$link")"; ` +
+				`if [ -L "$link" ] || [ ! -e "$link" ]; then ln -sfn "$2" "$link"; chown -h "$3:$4" "$link"; fi`,
+			"_", name, target, fmt.Sprint(runner.Yard.DevUID), fmt.Sprint(runner.developerGID),
+		}})
+	}
+}
+
 func (runner ProjectEnvironmentRunner) probe(ctx context.Context, command []string) bool {
 	result, err := runner.Data.Execute(ctx, runner.Yard, ports.InstanceExecRequest{Command: command})
 	return err == nil && result.ExitCode == 0
 }
 
 func (runner ProjectEnvironmentRunner) execute(ctx context.Context, step string, request ports.InstanceExecRequest) error {
+	_, err := runner.executeResult(ctx, step, request)
+	return err
+}
+
+func (runner ProjectEnvironmentRunner) executeResult(
+	ctx context.Context,
+	step string,
+	request ports.InstanceExecRequest,
+) (ports.InstanceExecResult, error) {
 	result, err := runner.Data.Execute(ctx, runner.Yard, request)
 	if err == nil {
-		return nil
+		return result, nil
 	}
-	return executionError(step, result, err)
+	return result, executionError(step, result, err)
 }
 
 func (runner ProjectEnvironmentRunner) observePreparedEnvironment(ctx context.Context) (string, error) {

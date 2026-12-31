@@ -140,10 +140,8 @@ Choose the execution boundary to match the workload:
 
 L2 containers use the yard Docker bridge. There is no general L2-to-L1 egress firewall contract;
 the host NetworkManager guard and inter-yard network policy protect different boundaries.
-New project containers do not get the yard's store of agent session history. A container created by
-Subyard 0.46.0 or older keeps its writable mount of that store until `yard up --rebuild PROJECT`.
-Inside the yard, agents share the session history; it must not contain credential files.
-Neither that store nor a cache is a secret store. These restrictions do not strengthen
+Session history is deliberately shared where configured and must not contain credential files.
+Neither a shared session store nor a cache is a secret store. These restrictions do not strengthen
 the same-user L1 credential boundary described above.
 
 Selected static staging and QA secrets belong in the [host-side encrypted credential ledger](keys.md).
