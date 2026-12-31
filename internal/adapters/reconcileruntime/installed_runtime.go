@@ -87,7 +87,8 @@ func (runtime Runtime) installedReleaseProjection(ctx context.Context, id string
 		return Runtime{}, errors.New("invalid installed guest configuration projection")
 	}
 	allowed := map[string]bool{"ENVIRONMENT_PROFILES": true, "ALLOWS_CODING_TOOLS": true, "DEV_USER": true,
-		"WEB_PREVIEW_HOST_PORT": true, "CCUSAGE_VERSION": true, "CCUSAGE_SHA256_AMD64": true, "CCUSAGE_SHA256_ARM64": true}
+		"WEB_PREVIEW_HOST_PORT": true, "CCUSAGE_VERSION": true, "CCUSAGE_SHA256_AMD64": true, "CCUSAGE_SHA256_ARM64": true,
+		"SESSION_MEMORY_PERCENT": true, "SESSION_SWAP_PERCENT": true}
 	environment := runtimeEnvironment(runtime.Environment)
 	for name, value := range settings {
 		if !allowed[name] {
@@ -167,7 +168,9 @@ def protected_json(path, mode):
     if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != mode or info.st_uid != 0 or info.st_gid != 0 or info.st_nlink != 1 or info.st_size > 16384:
         raise ValueError('unsafe installed configuration receipt')
     return json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
-settings = {'ENVIRONMENT_PROFILES': ' '.join(applied['selected_profiles'])}
+limits = applied_limits()
+settings = {'ENVIRONMENT_PROFILES': ' '.join(applied['selected_profiles']),
+            'SESSION_MEMORY_PERCENT': limits.get('memory', ''), 'SESSION_SWAP_PERCENT': limits.get('swap', '')}
 endpoint = protected_json(Path('/etc/subyard/preview.json'), 0o644)
 if endpoint.get('version') != 1 or type(endpoint.get('port')) is not int or not 1 <= endpoint['port'] <= 65535:
     raise ValueError('invalid installed preview endpoint')

@@ -238,7 +238,8 @@ func (cli *CLI) pendingEffectiveSettings(desired, installed config.Loaded, setti
 func pendingInitValues(loaded config.Loaded) map[string]string {
 	values := map[string]string{"ALLOWS_CODING_TOOLS": strconv.FormatBool(loaded.Integrations.AllowsCodingTools), "ENVIRONMENT_PROFILES": strings.Join(loaded.EnvironmentProfiles.Effective, " ")}
 	for name, value := range loaded.Environment {
-		owned := loaded.Catalog.IntegrationInitSetting(name) || name == "INTEGRATION_HOST_LINKS" || name == "ENVIRONMENT_PROFILES" || name == "WEB_PREVIEW_HOST_PORT"
+		owned := loaded.Catalog.IntegrationInitSetting(name) || name == "INTEGRATION_HOST_LINKS" || name == "ENVIRONMENT_PROFILES" || name == "WEB_PREVIEW_HOST_PORT" ||
+			value != "" && (name == "SESSION_MEMORY_PERCENT" || name == "SESSION_SWAP_PERCENT")
 		// DEV_SUDO also owns the grant, so every mode, including the implicit
 		// default prompt, is compared and shown.
 		if owned && name != "CODING_TOOL_INTEGRATIONS" && (name == "DEV_SUDO" || !config.ImplicitAppliedSetting(name, value)) {

@@ -12,6 +12,8 @@ import tempfile
 ROOT = Path('/')
 TRUSTED_OWNER = (0, 0)
 FACTS = ROOT / 'etc/subyard/guest-runtime.json'
+# The applied shares of an agent session for agent-processes.py. A file of its own: older releases refuse unknown facts.
+LIMITS = ROOT / 'etc/subyard/session-limits.json'
 # The owner's value-free snapshot of failures and service actions for this yard (host-errors).
 HOST_ERRORS = ROOT / 'etc/subyard/host-errors.json'
 MACHINE = ROOT / 'etc/machine-id'
@@ -27,7 +29,7 @@ def identity(machine=MACHINE):
 
 
 def snapshot(value):
-    if not isinstance(value, dict) or set(value) - {'session_limits'} != {'version', 'yard', 'selected_profiles'}:
+    if not isinstance(value, dict) or set(value) != {'version', 'yard', 'selected_profiles'}:
         raise ValueError('invalid runtime snapshot')
     if not isinstance(value['version'], str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}', value['version']):
         raise ValueError('runtime version unavailable')
@@ -38,11 +40,29 @@ def snapshot(value):
     profiles = value['selected_profiles']
     if not isinstance(profiles, list) or any(not isinstance(x, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', x) for x in profiles) or len(set(profiles)) != len(profiles):
         raise ValueError('invalid selected profiles')
-    limits = value.get('session_limits', {'swap': '0'})
-    if (not isinstance(limits, dict) or not limits or set(limits) - {'memory', 'swap'} or
-            any(not isinstance(x, str) or not re.fullmatch('off|[0-9]{1,3}', x) for x in limits.values())):
-        raise ValueError('invalid session limits')
     return value
+
+
+def session_limits(value):
+    if not isinstance(value, dict) or set(value) - {'memory', 'swap'}:
+        raise ValueError('invalid session limits')
+    for name, share in value.items():
+        if (not isinstance(share, str) or not re.fullmatch('[0-9]{1,3}', share) or
+                not (10 if name == 'memory' else 0) <= int(share) <= 100) and (name, share) != ('memory', 'off'):
+            raise ValueError('invalid session limits')
+    return value
+
+
+def applied_limits():
+    try:
+        return session_limits(load(LIMITS, 4096))
+    except FileNotFoundError:
+        return {}
+
+
+def request(value):
+    limits = session_limits(value.pop('session_limits', {}) if isinstance(value, dict) else {})
+    return snapshot(value), limits
 
 
 def safe(path):
@@ -253,12 +273,15 @@ def main():
             return 1
         return 0
     if sys.argv[1:] == ['check']:
-        target = snapshot(json.load(sys.stdin))
+        target, limits = request(json.load(sys.stdin))
         value = read()
         if value['status'] != 'current':
             return 10
         if value['target'] == target:
-            return 0
+            try:
+                return 0 if applied_limits() == limits else PROFILES_PENDING
+            except (OSError, ValueError):
+                return PROFILES_PENDING
         if (value['target']['version'] == target['version'] and
                 same_yard(value['target']['yard'], target['yard'])):
             return PROFILES_PENDING
@@ -275,7 +298,10 @@ def main():
         put_host_errors(json.load(sys.stdin, object_pairs_hook=unique_fields))
         return 0
     if len(sys.argv) == 2 and sys.argv[1] in ('begin', 'commit') and os.geteuid() == 0:
-        apply(sys.argv[1], json.load(sys.stdin))
+        target, limits = request(json.load(sys.stdin))
+        apply(sys.argv[1], target)
+        if sys.argv[1] == 'commit':
+            write(limits, LIMITS)
         return 0
     raise ValueError('unsupported yard facts command')
 

@@ -56,11 +56,12 @@ func TestRecordAppliedProfileChangesOnlyThatProfile(t *testing.T) {
 			testkit.WriteFile(t, filepath.Join(root, "etc/machine-id"), []byte(strings.Repeat("a", 32)), 0o644)
 			// The desired selection carries unapplied intent that a profile operation must not record.
 			runtime := Runtime{RepositoryRoot: root, Executor: appliedIdentityExecutor{root}, Yard: domain.Context{YardName: "default", IncusProject: "subyard", YardInstanceName: "yard", DevUser: "dev", DevUID: 1001},
-				Environment: []string{"YARD_VERSION=1.2.3", "ENVIRONMENT_PROFILES=a b c"}}
+				Environment: []string{"YARD_VERSION=1.2.3", "ENVIRONMENT_PROFILES=a b c", "SESSION_MEMORY_PERCENT=50"}}
 			var target map[string]any
 			if err := json.Unmarshal(runtime.guestRuntimeFacts(), &target); err != nil {
 				t.Fatal(err)
 			}
+			delete(target, "session_limits") // the guest keeps the shares elsewhere
 			target["selected_profiles"] = scenario.applied
 			if scenario.applied == nil {
 				target["selected_profiles"] = []string{}

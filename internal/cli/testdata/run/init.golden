@@ -109,7 +109,7 @@ exit: 1
 yard: prepare init: invalid integration ownership observation
 --- effects
 incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
-incus exec subyard/yard ["python3" "-B" "-c" "#!/usr/bin/env python3 ... [sha256:58d72a9bdd60]" "host-errors-put"]
+incus exec subyard/yard ["python3" "-B" "-c" "#!/usr/bin/env python3 ... [sha256:5709b53804c3]" "host-errors-put"]
 file $DATA/logs created dir
 file $DATA/logs/setup created dir
 file $DATA/logs/setup/attempt-RANDOM.json created file
@@ -122,7 +122,7 @@ exit: 1
 --- stderr
 yard: prepare init: inspect agent configuration: get storage pool: The server is missing the required "storage" API extension
 --- effects
-incus exec subyard/yard ["python3" "-B" "-c" "#!/usr/bin/env python3 ... [sha256:58d72a9bdd60]" "host-errors-put"]
+incus exec subyard/yard ["python3" "-B" "-c" "#!/usr/bin/env python3 ... [sha256:5709b53804c3]" "host-errors-put"]
 file $DATA/logs created dir
 file $DATA/logs/setup created dir
 file $DATA/logs/setup/attempt-RANDOM.json created file

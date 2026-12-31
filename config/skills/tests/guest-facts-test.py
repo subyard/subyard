@@ -30,6 +30,7 @@ class Facts(unittest.TestCase):
         # substitute only ownership and the root-only ancestor admission.
         self.addCleanup(patch.stopall)
         patch.object(facts, 'safe', return_value=(0, 0)).start()
+        patch.object(facts, 'LIMITS', self.root/'session-limits.json').start()
         patch.object(facts.os, 'fchown').start()
         self.real_lstat = Path.lstat
         def root_stat(path):
@@ -74,15 +75,33 @@ class Facts(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'selected profiles'):
                 facts.snapshot(dict(self.target, selected_profiles=[name]))
 
-    def test_changed_session_limits_await_init(self):
+    def run_main(self, verb, target):
+        with patch.object(facts, 'FACTS', self.path), patch.object(facts, 'identity', return_value='a'*32), \
+             patch.object(facts.os, 'geteuid', return_value=0), patch.object(facts.sys, 'argv', ['facts.py', verb]), \
+             patch.object(facts.sys, 'stdin', io.StringIO(json.dumps(target))), \
+             patch.object(facts.read, '__defaults__', (self.path, self.machine)), \
+             patch.object(facts.apply, '__defaults__', (self.path, self.machine)), \
+             patch.object(facts.write, '__defaults__', (self.path, None)):
+            return facts.main()
+
+    def test_session_limits_change_only_with_a_finished_init(self):
+        limits = self.root/'session-limits.json'
         limited = dict(self.target, session_limits={'memory': 'off', 'swap': '0'})
-        self.apply('begin'); self.apply('commit')
-        self.assertEqual(self.check(limited), facts.PROFILES_PENDING)
-        self.apply('begin', limited); self.apply('commit', limited)
-        self.assertEqual((self.check(limited), self.check(self.target)), (0, facts.PROFILES_PENDING))
-        for value in ({}, {'cpu': '1'}, {'memory': 60}, {'swap': '-1'}):
+        for verb in ('begin', 'commit'):
+            self.assertEqual(self.run_main(verb, self.target), 0)
+        self.assertEqual((self.run_main('check', self.target), self.run_main('check', limited)), (0, facts.PROFILES_PENDING))
+        self.run_main('begin', limited)
+        self.assertEqual(json.loads(limits.read_text()), {}, 'an unfinished init changed the limits')
+        self.run_main('commit', limited)
+        self.assertEqual(json.loads(limits.read_text()), limited['session_limits'])
+        self.assertEqual((self.run_main('check', limited), self.run_main('check', self.target)), (0, facts.PROFILES_PENDING))
+        # Release 0.46.0 and older refuse facts with any other field.
+        self.assertEqual(set(self.read()['last_success']), {'version', 'yard', 'selected_profiles'})
+        limits.write_text('{"memory": "0"}')
+        self.assertEqual(self.run_main('check', limited), facts.PROFILES_PENDING)
+        for value in ([], {'cpu': '1'}, {'memory': 60}, {'memory': '0'}, {'memory': '9'}, {'memory': '101'}, {'swap': 'off'}, {'swap': '-1'}):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'session limits'):
-                facts.snapshot(dict(self.target, session_limits=value))
+                self.run_main('begin', dict(self.target, session_limits=value))
 
     def test_failed_refresh_retains_success_and_retry_does_not_promote_target(self):
         self.apply('begin'); self.apply('commit')
