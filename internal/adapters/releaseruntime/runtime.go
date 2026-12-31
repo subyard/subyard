@@ -3,6 +3,7 @@ package releaseruntime
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -135,13 +136,16 @@ type Runtime struct {
 	pinnedCandidateRoot    *os.File
 	pinnedCandidateRelease releasetransition.ReleaseID
 	relocatedCandidates    map[string]string
+	releaseKeys            []ed25519.PublicKey
 }
 
 func New(config Config) *Runtime {
 	if config.HTTPClient == nil {
 		config.HTTPClient = http.DefaultClient
 	}
-	return &Runtime{config: config}
+	// An unreadable list accepts no signature.
+	keys, _ := parseReleaseKeys(releaseKeysPEM)
+	return &Runtime{config: config, releaseKeys: keys}
 }
 
 func (runtime *Runtime) Close() error {
@@ -1991,6 +1995,14 @@ func (runtime *Runtime) publishCandidate(
 		return publishedCandidate{}, "", fmt.Errorf("unsupported platform %s/%s", osName, arch)
 	}
 	name := fmt.Sprintf("subyard-%s-%s-%s.tar.gz", options.version, osName, arch)
+	if runtime.signatureRequired(options) {
+		runtime.progress(options, "Verifying the signature of release %s...", options.version)
+		files, err := runtime.signedReleaseFiles(ctx, options, name)
+		if err != nil {
+			return publishedCandidate{}, "", err
+		}
+		options.signedFiles = files
+	}
 	directory := filepath.Join(options.cache, options.version)
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return publishedCandidate{}, "", err
@@ -2002,9 +2014,10 @@ func (runtime *Runtime) publishCandidate(
 			runtime.progress(options, "Downloading %s...", name+suffix)
 		}
 		if err := runtime.fetch(ctx, options, name+suffix, paths[index]); err != nil {
-			return publishedCandidate{}, "", fmt.Errorf(
-				"release download failed; current runtime was not changed: %w", err,
-			)
+			if errors.Is(err, errUnsignedFile) {
+				return publishedCandidate{}, "", unsignedReleaseError(options.version, name+suffix+" differs from the signed one")
+			}
+			return publishedCandidate{}, "", releaseDownloadError(err)
 		}
 	}
 	runtime.progress(options, "Verifying and unpacking release %s...", options.version)
@@ -2076,6 +2089,9 @@ type options struct {
 	channel, version, root, cache, repository, baseURL, tag string
 	offline, check, rollback, force, versionExplicit, json  bool
 	rootExplicit, quiet                                     bool
+	// signedFiles holds the SHA-256 of the release's files from its verified
+	// signature; nil when the source needs none.
+	signedFiles map[string]string
 	// updatePath is the walk whose first hop this preparation selects.
 	updatePath []string
 	// rerun plans this same command again.
@@ -2366,35 +2382,12 @@ func (runtime *Runtime) fetch(ctx context.Context, options options, name, destin
 	}
 	defer pending.Abort()
 	temporary := pending.File()
-	var reader io.ReadCloser
-	if strings.HasPrefix(options.baseURL, "file://") {
-		reader, err = os.Open(filepath.Join(strings.TrimPrefix(options.baseURL, "file://"), name))
-	} else {
-		url := options.baseURL
-		if url == "" {
-			url = fmt.Sprintf("https://github.com/%s/releases/download/%s", options.repository, options.tag)
-		}
-		if !strings.HasPrefix(url, "https://") {
-			return errors.New("release base URL must use https:// or file://")
-		}
-		request, requestErr := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(url, "/")+"/"+name, nil)
-		if requestErr != nil {
-			return requestErr
-		}
-		response, requestErr := runtime.config.HTTPClient.Do(request)
-		if requestErr != nil {
-			return requestErr
-		}
-		if response.StatusCode != http.StatusOK {
-			response.Body.Close()
-			return fmt.Errorf("download returned %s", response.Status)
-		}
-		reader = response.Body
-	}
+	reader, err := runtime.openReleaseFile(ctx, options, name)
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(temporary, reader)
+	digest := sha256.New()
+	_, copyErr := io.Copy(io.MultiWriter(temporary, digest), reader)
 	closeReaderErr := reader.Close()
 	var syncFileErr error
 	if copyErr == nil && closeReaderErr == nil {
@@ -2413,7 +2406,37 @@ func (runtime *Runtime) fetch(ctx context.Context, options options, name, destin
 	if closeFileErr != nil {
 		return closeFileErr
 	}
+	if options.signedFiles != nil && options.signedFiles[name] != hex.EncodeToString(digest.Sum(nil)) {
+		return errUnsignedFile
+	}
 	return pending.Commit()
+}
+
+// openReleaseFile opens one file of the selected release at its source.
+func (runtime *Runtime) openReleaseFile(ctx context.Context, options options, name string) (io.ReadCloser, error) {
+	if strings.HasPrefix(options.baseURL, "file://") {
+		return os.Open(filepath.Join(strings.TrimPrefix(options.baseURL, "file://"), name))
+	}
+	url := options.baseURL
+	if url == "" {
+		url = fmt.Sprintf("https://github.com/%s/releases/download/%s", options.repository, options.tag)
+	}
+	if !strings.HasPrefix(url, "https://") {
+		return nil, errors.New("release base URL must use https:// or file://")
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(url, "/")+"/"+name, nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := runtime.config.HTTPClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode != http.StatusOK {
+		response.Body.Close()
+		return nil, downloadStatusError{code: response.StatusCode, status: response.Status}
+	}
+	return response.Body, nil
 }
 
 func (runtime *Runtime) latestTag(ctx context.Context, repository string) (string, error) {

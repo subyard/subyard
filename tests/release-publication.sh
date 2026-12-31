@@ -31,6 +31,29 @@ spec = importlib.util.spec_from_file_location("publication", ROOT / "dev/release
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
+
+def generate_key():
+    """A throwaway release key pair: the private PEM and its public PEM block."""
+    private = subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519"], check=True, text=True, stdout=subprocess.PIPE).stdout
+    public = subprocess.run(["openssl", "pkey", "-pubout"], input=private, check=True, text=True, stdout=subprocess.PIPE).stdout
+    return private, public
+
+
+WORKING_KEY, SPARE_KEY = generate_key(), generate_key()
+REAL_PUBLISH_REMOTE = m.publish_remote
+
+
+def signed_publish_remote(github, prepared, document, root):
+    """Publish after a sign job that signed the stated identity."""
+    with tempfile.TemporaryDirectory(prefix="subyard-publication-signed-", dir="/tmp") as signed:
+        m.signing.sign_release(Path(signed), json.loads((prepared / "identity.json").read_text()),
+                               m.release_keys(WORKING_KEY[1])[0], WORKING_KEY[0])
+        return REAL_PUBLISH_REMOTE(github, prepared, document, root, Path(signed))
+
+
+m.publish_remote = signed_publish_remote
+REAL_KEY_REFUSALS = m.release_key_refusals
+
 # A fixture lane controller: one clean lease recorded with the collector's lane ID, as the real client prints it.
 LANE_CONTROLLER = r"""#!/bin/bash
 slot="$(printf 'slot-%03d' "${@: -1}")"
@@ -76,6 +99,8 @@ def fixture(directory, lanes=(), external_required=None, inventory_entries=0, op
         shutil.copy2(ROOT / name, target)
     (root / ".gitignore").write_text("/.build/\n/private/\n/.subyard-acceptance/\n")
     (root / "untracked-public.txt").write_text("frozen input\n")
+    (root / m.RELEASE_KEYS).parent.mkdir(parents=True)
+    (root / m.RELEASE_KEYS).write_text("Fixture list\n" + WORKING_KEY[1] + SPARE_KEY[1])
     if inventory_entries:
         inventory = root / "config/inventory"
         inventory.mkdir(parents=True)
@@ -188,7 +213,7 @@ HOSTED_REQUEST = "0123abcd-0000-4000-8000-0123456789ab"
 
 
 def accept_in_ci(directory, prepared, identity, *, github=None, hosted_request=HOSTED_REQUEST, level="ordinary", level_reason=None,
-                 deferred=(), reason=None, authorization=None, scope=("v1.2.2", []), collected=None, hosted=(), baseline=()):
+                 deferred=(), reason=None, authorization=None, scope=("v1.2.2", []), collected=None, hosted=(), baseline=(), keys=()):
     """Run the workflow acceptance entrypoint with the candidate's preparation already downloaded."""
     def fetch(github, candidate, destination):
         shutil.copytree(prepared, destination)
@@ -197,6 +222,7 @@ def accept_in_ci(directory, prepared, identity, *, github=None, hosted_request=H
          patch.object(m, "fetch", side_effect=fetch), patch.object(m, "checkout_head", return_value=identity["commit"]), \
          patch.object(m, "release_scope", return_value=scope), patch.object(m.a, "hosted_checks", return_value=list(hosted)), \
          patch.object(m, "published_upgrade_baseline_refusals", return_value=list(baseline)), \
+         patch.object(m, "release_key_refusals", return_value=list(keys)), \
          patch.object(m, "collect_ci", side_effect=collected or (lambda github, directory, identity, failed=None: set())), \
          patch.object(m.a, "execution_environment", return_value=FIXTURE_ENVIRONMENT):
         return m.accept_ci(github or FakeGitHub(identity), directory, identity["candidate_id"], hosted_request, level,
@@ -246,7 +272,8 @@ class FakeGitHub:
         self.fail = None
         self.successful_run = True
         self.complete_jobs = True
-        self.workflow_revision = "b" * 40
+        self.workflow_revision = identity["commit"]
+        self.candidate_archive = None  # The preparation whose artifact this GitHub serves.
         self.workflow_blob = "e952002eada45e0d6f245fbc61f5403c7325ae5d"
         self.host_free_verify = True
         self.failed_job = None
@@ -262,7 +289,8 @@ class FakeGitHub:
         self.calls.append((path, method))
         if path == "actions/workflows/release.yml":
             return {"id": 9}
-        if path == "contents/.github/workflows/release.yml?ref=" + self.workflow_revision:
+        # The preparation policy; workflow ref selection reads the same URL with missing=True from files.
+        if path == "contents/.github/workflows/release.yml?ref=" + self.workflow_revision and not missing:
             return {"type": "file", "path": ".github/workflows/release.yml", "sha": self.workflow_blob}
         if path == "":
             return {"default_branch": self.default_branch}
@@ -329,6 +357,8 @@ class FakeGitHub:
             return [copy.deepcopy(self.release)] if self.release else []
         if path == "releases/7/assets":
             return copy.deepcopy(self.assets)
+        if path == "actions/runs/123/artifacts" and self.candidate_archive:
+            return [{"id": 42, "name": "release-candidate-1", "expired": False}]
         raise AssertionError(path)
 
     def upload(self, release_id, path):
@@ -338,6 +368,13 @@ class FakeGitHub:
         self.maybe_fail("upload")
 
     def download(self, path, destination):
+        if path == "actions/artifacts/42/zip":
+            with zipfile.ZipFile(destination, "w") as zipped:
+                for name in ("identity.json", "source.tar.gz", "assets"):
+                    for item in [self.candidate_archive / name, *(self.candidate_archive / name).glob("*")]:
+                        if item.is_file():
+                            zipped.write(item, item.relative_to(self.candidate_archive))
+            return
         destination.write_bytes(self.data[int(path.split("/")[-1])])
 
     def maybe_fail(self, point):
@@ -527,7 +564,7 @@ class Contracts(unittest.TestCase):
         self.github.workflow_revision = "master"
         with self.assertRaisesRegex(ValueError, "workflow revision"):
             m.verify_run(self.github, "r123-a1")
-        self.github.workflow_revision = "b" * 40
+        self.github.workflow_revision = self.identity["commit"]
         api = self.github.api
         for changes in ({"type": "dir"}, {"path": ".github/workflows/foreign.yml"}):
             def altered(path, method="GET", payload=None, missing=False):
@@ -961,9 +998,9 @@ class Contracts(unittest.TestCase):
         pin = "published release v1.2.2 is missing from direct baselines"
         with redirect_stdout(io.StringIO()), self.assertRaises(ValueError) as caught:
             accept_in_ci(self.directory / "everything", prepared, identity, deferred=["profile:sample", "bad name"],
-                         reason="line\nbreak", authorization="operator:fixture", baseline=[pin], collected=failed_sample,
+                         reason="line\nbreak", authorization="operator:fixture", baseline=[pin], keys=["fixture key refusal"], collected=failed_sample,
                          scope=("v1.2.2", ["internal/migration/a.go"]))
-        for expected in ("--deferral-reason must be one nonblank line", "--defer names one exact check ID", pin,
+        for expected in ("--deferral-reason must be one nonblank line", "--defer names one exact check ID", pin, "fixture key refusal",
                          "full release required", "profile:sample: a hosted job of this check failed; it cannot be deferred",
                          "p0-release-smoke is pending"):
             self.assertIn(expected, str(caught.exception))
@@ -1043,7 +1080,7 @@ class Contracts(unittest.TestCase):
 
     def test_success_same_bytes_full_inventory_immutable_and_repeat(self):
         self.assertTrue(self.publish()["immutable"])
-        self.assertEqual(len(self.github.assets), len(self.identity["release_files"]))
+        self.assertEqual(len(self.github.assets), len(self.identity["release_files"]) + 2)
         before = copy.deepcopy(self.github.assets)
         self.assertTrue(self.publish()["immutable"])
         self.assertEqual(self.github.assets, before)
@@ -1434,7 +1471,97 @@ class Contracts(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "lost response"):
                     self.publish()
                 self.assertTrue(self.publish()["immutable"])
-                self.assertEqual(len(self.github.assets), len(self.identity["release_files"]))
+                self.assertEqual(len(self.github.assets), len(self.identity["release_files"]) + 2)
+
+    def test_release_carries_a_description_signed_by_the_working_key(self):
+        self.publish()
+        published = {item["name"]: self.github.data[item["id"]] for item in self.github.assets}
+        description = published["subyard-1.2.3.release.json"]
+        self.assertEqual(json.loads(description), {
+            "kind": "subyard-release-v1", "repository": m.REPOSITORY, "version": "1.2.3", "commit": "a" * 40,
+            "candidate": "r123-a1", "files": self.identity["release_files"]})
+        # The operator's own confirmation finds and verifies both files with the candidate's key.
+        self.assertEqual(m.published_signature(self.github, 7, self.prepared, self.identity),
+                         {name: hashlib.sha256(published[name]).hexdigest()
+                          for name in ("subyard-1.2.3.release.json", "subyard-1.2.3.release.json.sig")})
+        signature, = [item["id"] for item in self.github.assets if item["name"].endswith(".sig")]
+        self.github.data[signature] = bytes(64)
+        with self.assertRaisesRegex(ValueError, "signature is not valid"):
+            m.published_signature(self.github, 7, self.prepared, self.identity)
+        self.assertEqual([path for path in self.prepared.rglob("*")
+                          if path.is_file() and b"PRIVATE KEY" in path.read_bytes()], [])
+
+    def sign(self, key=WORKING_KEY[0], commit=None):
+        """Run the sign job's script on the served candidate."""
+        self.github.candidate_archive = self.prepared
+        output = self.directory / "signed"
+        shutil.rmtree(output, ignore_errors=True)
+        with patch.dict(os.environ, RELEASE_SIGNING_KEY=key, GITHUB_SHA=commit or self.identity["commit"]), \
+             patch.object(m.signing, "GitHub", return_value=self.github), patch.object(m.signing, "ROOT", self.root), \
+             patch.object(sys, "argv", ["release-signing", "--candidate", "r123-a1", "--output", str(output)]), \
+             redirect_stdout(io.StringIO()):
+            self.assertEqual(m.signing.main(), 0)
+            self.assertNotIn("RELEASE_SIGNING_KEY", os.environ)
+        return output
+
+    def test_sign_job_output_publishes_and_covers_only_its_candidate(self):
+        signed = self.sign()
+        self.assertEqual({path.name for path in signed.iterdir()},
+                         {"subyard-1.2.3.release.json", "subyard-1.2.3.release.json.sig"})
+        self.assertTrue(REAL_PUBLISH_REMOTE(self.github, self.prepared, self.document, self.frozen, signed)["immutable"])
+        self.github = FakeGitHub(self.identity)
+        for damage in (lambda path: path.write_bytes(bytes(64)), lambda path: path.unlink()):
+            damage(signed / "subyard-1.2.3.release.json.sig")
+            with self.assertRaisesRegex(ValueError, "does not cover this candidate; nothing was changed on GitHub"):
+                REAL_PUBLISH_REMOTE(self.github, self.prepared, self.document, self.frozen, signed)
+        self.assertEqual({method for _, method in self.github.calls}, {"GET"})
+
+    def test_missing_or_wrong_signing_key_refuses(self):
+        for key in ("", generate_key()[0], SPARE_KEY[0], "not a key"):
+            with self.subTest(key=key[:9]), self.assertRaisesRegex(ValueError, "RELEASE_SIGNING_KEY .*nothing was changed on GitHub"):
+                self.sign(key)
+
+    def test_candidate_built_from_another_commit_is_never_fetched_signed_or_published(self):
+        with self.assertRaisesRegex(ValueError, "not built from the commit of this publication run"):
+            self.sign(commit="c" * 40)
+        self.github.workflow_revision = "b" * 40
+        refusal = "preparation run built commit " + "b" * 40 + ", not " + "a" * 40
+        with self.assertRaisesRegex(ValueError, refusal):
+            self.sign()
+        with self.assertRaisesRegex(ValueError, refusal):
+            m.fetch(self.github, "r123-a1", self.directory / "fetched")
+        with self.assertRaisesRegex(ValueError, refusal):
+            self.publish()
+        self.assertEqual({method for _, method in self.github.calls}, {"GET"})
+
+    def test_sign_job_refuses_changed_files(self):
+        next(path for path in (self.prepared / "assets").iterdir() if path.name.endswith(".tar.gz")).write_text("foreign")
+        with self.assertRaisesRegex(ValueError, "inventory or hashes mismatch"):
+            self.sign()
+
+    def test_previous_release_must_know_the_working_key(self):
+        repository = self.directory / "keys-repository"
+        (repository / m.RELEASE_KEYS).parent.mkdir(parents=True)
+        def git(*arguments):
+            subprocess.check_call(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                   "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *arguments], cwd=repository)
+        def release(tag, *keys):
+            (repository / m.RELEASE_KEYS).write_text("Fixture list\n" + "".join(keys))
+            git("add", "-A")
+            git("commit", "-q", "-m", "fixture")
+            git("tag", tag)
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "fixture")
+        git("tag", "v1.0.0")
+        new = generate_key()[1]
+        release("v1.1.0", WORKING_KEY[1], SPARE_KEY[1])
+        release("v1.2.0", SPARE_KEY[1], new)
+        release("v1.3.0", new, SPARE_KEY[1])
+        with patch.object(m, "ROOT", repository):
+            for commit, baseline in (("v1.1.0", "v1.0.0"), ("v1.2.0", "v1.1.0"), ("v1.3.0", "v1.2.0"), ("v1.1.0", None)):
+                self.assertEqual(REAL_KEY_REFUSALS(commit, baseline), [])
+            self.assertIn("v1.1.0 does not know the working key", REAL_KEY_REFUSALS("v1.3.0", "v1.1.0")[0])
+            self.assertIn("cannot read", REAL_KEY_REFUSALS("v1.0.0", None)[0])
 
     def test_failed_preparation_and_missing_or_extra_evidence_never_create_ref(self):
         self.github.successful_run = False
@@ -1587,7 +1714,7 @@ class Contracts(unittest.TestCase):
         self.assertNotIn("push", events)
         # Acceptance runs in its own job from CI results; publication consumes only its artifact.
         self.assertNotIn("attestation", events["workflow_dispatch"]["inputs"])
-        accept, publication = (publish["jobs"][job] for job in ("accept", "publish"))
+        accept, sign, publication = (publish["jobs"][job] for job in ("accept", "sign", "publish"))
         self.assertIn("dev/release-publication.py accept-ci", runs(accept["steps"]))
         acceptance_checkout, = [step for step in accept["steps"] if action(step) == "actions/checkout"]
         fetch_depth = acceptance_checkout["with"]["fetch-depth"]
@@ -1595,10 +1722,23 @@ class Contracts(unittest.TestCase):
         self.assertEqual(fetch_depth, 0)
         self.assertNotIn("environment", accept)
         self.assertNotEqual(accept.get("permissions", publish["permissions"]).get("contents"), "write")
-        self.assertIn(publication["needs"], ("accept", ["accept"]))
-        self.assertEqual(publication["environment"], "release")
+        self.assertIn(sign["needs"], ("accept", ["accept"]))
+        self.assertEqual(set(publication["needs"]), {"accept", "sign"})
+        # One approval covers the run: only the job with the key is in the environment.
+        self.assertEqual([name for name, job in publish["jobs"].items() if "environment" in job], ["sign"])
+        self.assertEqual(sign["environment"], "release")
+        self.assertEqual(sign["permissions"], {"actions": "read", "contents": "read"})
+        self.assertEqual([action(step) for step in sign["steps"]], ["actions/checkout", "", "actions/upload-artifact"])
+        self.assertNotIn("ref", sign["steps"][0]["with"])
+        self.assertEqual(sign["steps"][1]["run"],
+                         'python3 -I -B dev/release-signing.py --candidate "$CANDIDATE" --output "$RUNNER_TEMP/signed"')
+        self.assertEqual(sign["steps"][1]["env"]["RELEASE_SIGNING_KEY"], "${{ secrets.RELEASE_SIGNING_KEY }}")
+        self.assertEqual(sum("secrets." in value for value in scalar_strings(publish)), 1)
+        # The approval facts come from GitHub, before any repository code of the job.
+        self.assertIn("$GITHUB_SHA", accept["steps"][0]["run"])
         upload, = [step for step in accept["steps"] if action(step) == "actions/upload-artifact"]
-        download, = [step for step in publication["steps"] if action(step) == "actions/download-artifact"]
+        download, signature = [step for step in publication["steps"] if action(step) == "actions/download-artifact"]
+        self.assertEqual(signature["with"]["name"], sign["steps"][2]["with"]["name"])
         self.assertEqual(upload["with"]["name"], "release-acceptance-${{ github.run_attempt }}")
         self.assertEqual(download["with"]["name"], upload["with"]["name"])
         self.assertTrue(any(action(step) == "actions/checkout"
@@ -1606,6 +1746,7 @@ class Contracts(unittest.TestCase):
                             for step in publication["steps"]))
         publish_step = next(step for step in publication["steps"] if "dev/release-publication.py publish-ci" in step.get("run", ""))
         self.assertIn('--attestation "$RUNNER_TEMP/accepted/attestation.json"', publish_step["run"])
+        self.assertIn('--signed "$RUNNER_TEMP/signed"', publish_step["run"])
 
     def test_two_operator_candidates_same_version_cannot_adopt_or_overwrite(self):
         self.github.fail = "ref"

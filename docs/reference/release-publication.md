@@ -27,7 +27,7 @@ dev/release.sh publish --candidate rRUN_ID-aATTEMPT [--level full --level-reason
 | `prepare` | Dispatches `release.yml` on the pinned commit, downloads its artifact, then dispatches `release-vm.yml` for every hosted check. Prints `CANDIDATE ID DIRECTORY`. |
 | `accept` | Waits up to six hours for the hosted checks (`--ci-wait-seconds`, `0` for a snapshot, at most 86400), then counts their results and prints `ACCEPTANCE open=CHECK status=STATUS` for each check that blocks acceptance. Exits 0 when every required check passed. Runs no check. |
 | `retry-hosted` | Reruns the failed, cancelled and timed-out jobs of the hosted run once it finished. |
-| `publish` | Dispatches `release-publish.yml`, whose `accept` job decides acceptance from CI results and whose `publish` job tags and publishes. Waits for the run and verifies the published release. |
+| `publish` | Dispatches `release-publish.yml`, whose `accept` job decides acceptance from CI results, whose `sign` job signs after the owner's approval and whose `publish` job tags and publishes. Waits for the run and verifies the published release. |
 
 ### Preparation
 
@@ -243,8 +243,9 @@ publication. A deferral cannot waive CI or VM gates.
 The `accept` job of `release-publish.yml` runs on a clean runner from the candidate's own checkout
 (full history, so release tags decide the level), with `actions: read` and no write permission:
 
-1. downloads and verifies the successful preparation run/attempt and its artifact, and refuses unless
-   the checkout is the candidate commit;
+1. writes the commit and its comparison with `master` to the job summary, then downloads and verifies
+   the successful preparation run/attempt and its artifact, and refuses unless that run built the
+   candidate commit and the checkout is that commit;
 2. builds the acceptance output from the prepared assets and counts the CI-prepared checks;
 3. counts the hosted results of the dispatched `hosted_request` and its nested retry chain, without
    waiting;
@@ -257,8 +258,9 @@ The `accept` job of `release-publish.yml` runs on a clean runner from the candid
 6. uploads `release-acceptance-ATTEMPT` with `attestation.json`, `acceptance/receipt.json` and the
    job log for 90 days, and writes the result lines to the job summary.
 
-The `publish` job runs only after `accept` succeeded, in the `release` environment. It downloads that
-artifact and the preparation, checks out the candidate commit and runs its own `publish-ci`, which
+The `sign` job runs after `accept` succeeded, in the `release` environment: this is where the run
+waits for the owner. The `publish` job runs after it, without the environment or its secret. It
+downloads the acceptance artifact, the [signature](#release-signature) and the preparation, checks out the candidate commit and runs its own `publish-ci`, which
 validates the attestation again, applies the same CI-only rule, rechecks the preparation policy and
 every hosted job on GitHub, and only then mutates anything. Repeating `publish` after a failed run
 reruns the whole workflow with the same inputs, so `accept` reads the hosted results again; a hosted
@@ -303,7 +305,8 @@ decisions can be chosen before the first `publish`.
 ## Publication and recovery
 
 Publication validates evidence before creating an annotated stable tag bound to the candidate ID,
-identity manifest hash and source commit. It creates an owned draft, uploads missing assets, verifies
+identity manifest hash and source commit, once the `sign` job [signed the release](#release-signature).
+It creates an owned draft, uploads missing assets, verifies
 the complete remote inventory and downloaded bytes, publishes, then verifies the immutable release,
 ref and assets again. Installer/updater discovery sees only the completed published release.
 
@@ -330,19 +333,24 @@ Immutable releases must already be enabled. A mutable published release or expir
 artifact blocks success; preserve state for investigation. Never roll back a published release,
 rebuild accepted bytes or substitute another preparation run.
 
-The publishing job runs in the `release` GitHub environment, whose deployment branches are
+The `sign` job runs in the `release` GitHub environment, whose deployment branches are
 `master` and `release/**`. [Workflow ref selection](#workflow-ref-selection) refuses other branches
 before dispatch, because the environment would fail such a run before its first step.
 
 ### Release approval
 
-When the `release` environment has the repository owner as required reviewer, `publish` waits after
+When the `release` environment has the repository owner as required reviewer, `sign` waits after
 `accept` for one approval per attempt. The command then prints
 `APPROVAL-REQUIRED RUN_URL compare=COMPARE_URL` and keeps waiting; the agent passes both links to the
-owner. The owner opens the comparison of the candidate commit with `master`: a release from `master`
-shows no commits, a hotfix only its reviewed fixes. Then the owner opens the run and selects
-**Review deployments**, `release` and **Approve and deploy**. A refusal ends the attempt as failed
-without publishing; settle its reason before repeating the command, which asks again.
+owner. The owner opens the run and takes the commit from the header that GitHub itself shows above the
+jobs, then compares it with `master`: `https://github.com/subyard/subyard/compare/master...COMMIT`.
+The links in the summary are a convenience only: a branch with a changed workflow can write anything
+there, and its job would get the key after the approval. A release from `master` shows no commits, a
+hotfix only its reviewed fixes. Refuse when a commit is unknown, above all one that changes `.github/`
+or `dev/`. Otherwise select **Review deployments**, `release` and **Approve and deploy**. A refusal
+ends the attempt as failed without publishing; settle its reason before repeating the command, which
+asks again. Repeat a failed publication with the command, not with GitHub's "Re-run failed jobs",
+which does not find the signature of the earlier attempt.
 
 Without an answer GitHub fails the job after 30 days and nothing is published. Meanwhile the waiting
 run holds the publication queue for every version. Repeating the command reruns the run and asks
@@ -352,6 +360,73 @@ A candidate whose workflows differ from the default branch may hit GitHub's `Wor
 restriction. `GITHUB_TOKEN` cannot grant it. Resolve the permission failure through separately
 authorized credentials/workflow policy while retaining the pinned SHA and unfinished state;
 never substitute current branch HEAD.
+
+### Release signature
+
+The `sign` job makes two files that the release carries besides the prepared ones:
+
+- `subyard-VERSION.release.json`: kind, repository, version, commit, candidate and the SHA-256 of
+  every release file;
+- `subyard-VERSION.release.json.sig`: its detached Ed25519 signature.
+
+`yard update` accepts a release from an `https://` source only with this signature, for exactly the
+requested version, and with matching files. The accepted public keys are in
+[`release-keys.pem`](../../internal/adapters/releaseruntime/release-keys.pem), built into the engine.
+The first one is the working key, and publication accepts no other signer; hosts accept every listed
+key. The private working key is the secret `RELEASE_SIGNING_KEY` of the `release` environment (the
+whole PEM file), so a job gets it only after the owner's approval. The spare private key stays
+offline, outside GitHub and every yard.
+
+Any code in the job that holds the key could take it. Therefore `sign` runs only
+`dev/release-signing.py` from the workflow's commit, with the standard library, `gh` and `openssl`, and
+only pinned GitHub actions beside it. The script takes nothing from the other jobs. It checks the
+preparation run and its workflow, refuses unless that run was built from the commit of the publication
+run, downloads the candidate and computes the file hashes itself, and verifies its signature with the
+working public key. `publish` checks the signature against the candidate it is about to publish before it
+changes anything on GitHub. A missing or wrong secret also refuses before that; correct it and repeat the
+command. Repeating gives the same two files.
+
+No signature is needed for `--rollback`, `--offline` and a `file://` `YARD_RELEASE_BASE_URL`, which
+use files already on the host. `--version` up to 0.46.0, the last release without a signature, prints
+a warning instead. The latest release and the steps of an update path always need one.
+
+To change keys, the owner creates the new pair on their own machine:
+
+```sh
+(umask 077; openssl genpkey -algorithm ed25519 -out release-key.pem)
+openssl pkey -in release-key.pem -pubout
+```
+
+| Case | Next release |
+| --- | --- |
+| Planned rotation, or working key lost | Put the spare key first, remove the old working key and add a new spare; the secret becomes the old spare key. |
+| Working key stolen | The same, at once. A host accepts the stolen key until it has this release. |
+| Both keys lost | Acceptance refuses a new working key, so the owner must first review a change of that check. No host can update: run the installer of the new release on each; it keeps the existing data. |
+
+Acceptance refuses a working key that the previous release does not list, because its hosts could not
+update. It checks only that release: a host from before the spare key was added refuses the release that
+uses it, and first needs `yard update --version` of the one that added it. A candidate prepared with
+the old list cannot be published with the new secret: prepare it again.
+The repository name is signed too. After a rename, older hosts refuse releases signed with the new name.
+
+The installer cannot prove its own origin, so a first installation is checked by hand. Read the key
+from the repository, not from the release:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/Subyard/Subyard/master/internal/adapters/releaseruntime/release-keys.pem
+for file in subyard-install.sh subyard-X.Y.Z.release.json subyard-X.Y.Z.release.json.sig; do
+  curl -fsSLO "https://github.com/Subyard/Subyard/releases/download/vX.Y.Z/$file"
+done
+openssl pkeyutl -verify -pubin -inkey release-keys.pem -rawin \
+  -in subyard-X.Y.Z.release.json -sigfile subyard-X.Y.Z.release.json.sig
+sha256sum subyard-install.sh
+grep -E '"(subyard-install.sh|version|repository)"' subyard-X.Y.Z.release.json
+```
+
+`openssl` must print `Signature Verified Successfully`, and the hash, version and repository must
+match. It reads the first key of the file; a release from before a key change needs the list of its
+own tag. This needs OpenSSL 3. The installer that passed then downloads the archive, whose hash is in
+the same description, but it compares the archive only with the checksum beside it.
 
 ### Build provenance
 
@@ -416,7 +491,9 @@ attestation commands above or their equivalent, and copies these files into a pr
 - `subyard-install-runtime-release.sh` and `subyard-install-runtime-release.sh.sha256`.
 
 The installer compares checksums but verifies no attestation, so the client also verifies
-`subyard-install.sh` itself before running it.
+`subyard-install.sh` itself before running it. `yard update` does not ask for the
+[release signature](#release-signature) of a `file://` directory either: the client verifies it, with
+its own copy of the public keys, for an installation and for an update.
 
 | Exit code | Meaning |
 | --- | --- |

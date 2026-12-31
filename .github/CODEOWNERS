@@ -19,6 +19,11 @@ CLAUDE.md @Dmitry-Borodin
 /scripts/install-runtime-release.sh @Dmitry-Borodin
 /dev/bootstrap-runtime.sh @Dmitry-Borodin
 
+# Release signature check and its public keys.
+/internal/adapters/releaseruntime/release_signature.go @Dmitry-Borodin
+/internal/adapters/releaseruntime/release-keys.pem @Dmitry-Borodin
+
 # Release tooling.
 /dev/release.sh @Dmitry-Borodin
 /dev/release-publication.py @Dmitry-Borodin
+/dev/release-signing.py @Dmitry-Borodin

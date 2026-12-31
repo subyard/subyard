@@ -14,6 +14,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.parse
@@ -24,53 +25,23 @@ ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("release_acceptance", ROOT / "dev/release-acceptance.py")
 a = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(a)
-REPOSITORY = os.environ.get("GITHUB_REPOSITORY", "Subyard/Subyard")
+spec = importlib.util.spec_from_file_location("release_signing", ROOT / "dev/release-signing.py")
+signing = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(signing)
+REPOSITORY = signing.REPOSITORY
+RELEASE_KEYS = signing.RELEASE_KEYS
+PREPARATION_WORKFLOW_POLICIES = signing.PREPARATION_WORKFLOW_POLICIES
+BROKER_RUN_CONTEXT = signing.BROKER_RUN_CONTEXT
+GitHub, GitHubReadDeadline = signing.GitHub, signing.GitHubReadDeadline
+canonical, same_repository, candidate_parts = signing.canonical, signing.same_repository, signing.candidate_parts
+verify_run, release_keys = signing.verify_run, signing.release_keys
+write_release_description, verify_release_signature = signing.write_release_description, signing.verify_release_signature
 DISPATCH_INPUT_LIMIT = 65535
 ATTESTATION_BYTE_LIMIT = 4 << 20
 # v6 stores each distinct manifest source inventory once; bound the CPU spent re-hashing expanded manifests.
 ATTESTATION_EXPANDED_MANIFEST_BYTE_LIMIT = 128 << 20
-PREPARATION_JOBS = frozenset({"validate", "host-free-verify", "native-engine-arm64", "prepare"})
-PARALLEL_PREPARATION_JOBS = PREPARATION_JOBS | {
-    "host-free-go", "host-free-shell-1", "host-free-shell-2", "host-free-shell-3", "host-free-profiles"}
-# Git blob identities of reviewed release.yml policies. Retain historical entries
-# so the first publication checkout can recover earlier successful candidates.
-PREPARATION_WORKFLOW_POLICIES = {
-    "e952002eada45e0d6f245fbc61f5403c7325ae5d": PREPARATION_JOBS,
-    "4089769ddfcdfa54fdfeb1d11498acf6af1fd42f": PREPARATION_JOBS,
-    "e392fe64fbd8d45fe359526bde1a1688c56646da": PREPARATION_JOBS,
-    # Test release version moved above the 0.28.0 update anchor; engine self-check uses `yard version`.
-    "e903d9e71d3d2a92bd04fe401f1b0b50d21b8017": PREPARATION_JOBS,
-    # Dispatch at the candidate; checkout uses the workflow SHA with an exact commit guard.
-    "c91e74a532fb6624fd04107c3fe167f47ec36f55": PREPARATION_JOBS,
-    # host-free-verify job limit raised to 70 minutes; jobs and commands unchanged.
-    "9eb85775fcd01585c6f4a745d7b3b32c3d67700e": PREPARATION_JOBS,
-    # host-free-verify runs the shared parallel ShellCheck runner.
-    "c8c262c85a127ba8034478cbacc1720f15597b56": PREPARATION_JOBS,
-    # host-free-verify also uploads profile test logs.
-    "4796e78c8e1657f31f89a32a3f8e4f38dd6c0372": PREPARATION_JOBS,
-    # actions/setup-go pinned to v7.1.0; commands unchanged.
-    "4e5dd6d76dec4c405ebaaa8a6972925cabcdfce3": PREPARATION_JOBS,
-    # Test tools install through dev/ci/apt-install.sh; commands unchanged.
-    "dd4bdf5d464a4cbf830fd0aa136b757e178b3beb": PREPARATION_JOBS,
-    # prepare attests build provenance of the frozen assets; jobs and commands unchanged.
-    "e0a8d077cba8ddd5982cd3c17c6e1a848cc185c5": PREPARATION_JOBS,
-    # host-free-verify installs acl for the default-ACL transport identity test.
-    "71f7ec83f04f6a01b62419b2c95d54dcc1460a98": PREPARATION_JOBS,
-    # host-free-verify installs python3-websocket; preparation jobs and commands are unchanged.
-    "0ef67f88483eef59ffd15a1801e2be133aecb26f": PREPARATION_JOBS,
-    # host-free-verify also runs every profile preflight within 90 minutes; preparation jobs are unchanged.
-    "79380f0e9a349c5581363a98565fa65271cdbf19": PREPARATION_JOBS,
-    # host-free-verify succeeds only after the parallel parts that run its commands, and they build the
-    # test engine above the 0.36.0 update anchor.
-    "8e8776a7af6b893f36b92467c33b8cebfe087ac7": PARALLEL_PREPARATION_JOBS,
-}
-
 
 CI_COUNTED_POLICIES = a.CI_COUNTED_POLICIES
-
-
-def canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 def identity_hash(identity):
@@ -84,18 +55,6 @@ def utc_now():
 def clear_completion(state):
     for key in ("completed_at", "github_updated_at", "observed_at", "next_action_at"):
         state.pop(key, None)
-
-
-def same_repository(left, right):
-    return (all(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value)
-                for value in (left, right)) and left.lower() == right.lower())
-
-
-# The Subyard GitHub broker marks every `subyard-github run` child with this
-# context and exports GH_REPO only when it selected a repository. Its token is
-# scoped to that repository's App installation, which the checkout origin or
-# working directory can make differ from the release repository.
-BROKER_RUN_CONTEXT = "SUBYARD_GITHUB_RUN_CONTEXT_V1"
 
 
 def broker_repository_guard(repository, argv, environ=os.environ):
@@ -169,209 +128,73 @@ def write_json(path, value):
     a.sync_directory(path.parent)
 
 
-class GitHubReadDeadline(ValueError):
-    """The caller's read budget cannot accommodate another attempt."""
-
-
-class GitHub:
-    def __init__(self, repository=REPOSITORY):
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
-            raise ValueError("invalid repository")
-        self.repository = repository
-        self.prefix = "repos/" + repository + "/"
-
-    def _refresh_token(self, result, timeout=20):
-        stderr = result.stderr.decode(errors="replace") if isinstance(result.stderr, bytes) else result.stderr
-        if BROKER_RUN_CONTEXT not in os.environ or "(HTTP 401)" not in stderr or timeout <= 0:
-            return False
-        try:
-            refreshed = subprocess.run(["subyard-github", "run", "--repo", self.repository, "--", "printenv", "GH_TOKEN"],
-                                       text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-        if refreshed.returncode or not refreshed.stdout.strip():
-            return False
-        os.environ["GH_TOKEN"] = refreshed.stdout.strip()
-        return True
-
-    def api(self, path, method="GET", payload=None, missing=False, retry_until=None):
-        # An empty path reads the repository itself.
-        command = ["gh", "api", self.prefix + path if path else self.prefix.rstrip("/"), "--method", method]
-        if payload is not None:
-            command += ["--input", "-"]
-        retry = method == "GET" and retry_until is not None
-        deadline = min(retry_until, time.monotonic() + 120) if retry else None
-        refreshed, delay = False, 2
-        for attempt in range(6 if retry else 1):
-            for token_attempt in range(2):
-                options = {}
-                if retry:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        if token_attempt:
-                            break  # Preserve the 401 if its refreshed retry cannot start.
-                        raise GitHubReadDeadline("GitHub read retry deadline exhausted")
-                    options["timeout"] = min(20, remaining)
-                try:
-                    result = subprocess.run(command, input=canonical(payload) if payload is not None else None,
-                                            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
-                except subprocess.TimeoutExpired:
-                    result = subprocess.CompletedProcess(command, 1, stdout="", stderr="request timed out")
-                if not result.returncode or token_attempt or refreshed or not self._refresh_token(
-                        result, timeout=min(20, max(0, deadline - time.monotonic())) if retry else 20):
-                    break
-                refreshed = True
-            if not result.returncode:
-                break
-            status = re.search(r"HTTP ([0-9]{3})", result.stderr)
-            transient = (status[1] == "429" or status[1].startswith("5")) if status else bool(re.search(
-                r"(?i)error connecting to |dial tcp|connection (?:reset|refused)|(?:request|i/o) timed? ?out|"
-                r"unexpected EOF|TLS handshake timeout|no such host|temporary failure in name resolution|"
-                r"network is unreachable|net/http: request canceled|http2:|stream error", result.stderr))
-            remaining = deadline - time.monotonic() if retry else 0
-            if retry and transient and remaining <= 0:
-                raise GitHubReadDeadline("GitHub read retry deadline exhausted")
-            if not retry or not transient or attempt == 5:
-                break
-            if remaining <= delay:
-                raise GitHubReadDeadline("GitHub read retry deadline exhausted")
-            print(f"GitHub GET {path} failed (attempt {attempt + 1}/6); retrying in {delay}s", flush=True)
-            time.sleep(delay)
-            delay *= 2
-        if result.returncode:
-            if missing and "(HTTP 404)" in result.stderr:
-                return None
-            status = re.search(r"HTTP ([0-9]{3})", result.stderr)
-            diagnostic = " HTTP " + status[1] if status else ""
-            raise ValueError("GitHub API failed: " + method + " " + path + diagnostic +
-                             "; inspect workflow permissions (historical workflow changes may require Workflows:write), then retry; never change the pinned SHA")
-        return json.loads(result.stdout) if result.stdout.strip() else None
-
-    def pages(self, path, key=None, retry_until=None):
-        rows = []
-        for page in range(1, 1001):
-            value = self.api(path + ("&" if "?" in path else "?") + f"per_page=100&page={page}",
-                             **({"retry_until": retry_until} if retry_until is not None else {}))
-            items = value[key] if key else value
-            rows.extend(items)
-            if len(items) < 100:
-                return rows
-        raise ValueError("GitHub inventory exceeded pagination limit")
-
-    def download(self, path, destination):
-        accept = "application/json" if re.fullmatch(r"actions/artifacts/[0-9]+/zip", path) else "application/octet-stream"
-        for attempt in range(2):
-            with destination.open("wb") as stream:
-                result = subprocess.run(["gh", "api", self.prefix + path, "-H", "Accept: " + accept],
-                                        stdout=stream, stderr=subprocess.PIPE)
-            if not result.returncode or attempt or not self._refresh_token(result):
-                break
-        if result.returncode:
-            status = re.search(rb"HTTP ([0-9]{3})", result.stderr)
-            diagnostic = " HTTP " + status[1].decode() if status else ""
-            raise ValueError("GitHub download failed" + diagnostic + "; retry with retained candidate")
-
-    def upload(self, release_id, path):
-        # gh api supports streaming the exact file body to the uploads endpoint.
-        result = subprocess.run(["gh", "api", "https://uploads.github.com/" + self.prefix +
-                                 f"releases/{release_id}/assets?name={path.name}", "--method", "POST",
-                                 "-H", "Content-Type: application/octet-stream", "--input", str(path)],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if result.returncode:
-            raise ValueError("asset upload unfinished; retry reconciles remote assets")
-
-
-def candidate_parts(candidate):
-    match = re.fullmatch(r"r([1-9][0-9]*)-a([1-9][0-9]*)", candidate)
-    if not match:
-        raise ValueError("candidate must be rRUN_ID-aATTEMPT")
-    return tuple(map(int, match.groups()))
-
-
 def checked_identity(prepared):
-    for name in ("identity.json", "source.tar.gz"):
-        if not (prepared / name).is_file() or (prepared / name).is_symlink():
-            raise ValueError("preparation metadata must be regular files")
-    identity = json.loads((prepared / "identity.json").read_text())
-    expected = {"schema_version", "candidate_id", "repository", "version", "commit", "source_fingerprint",
-                "source_archive_sha256", "release_files"}
-    if (set(identity) != expected or type(identity["schema_version"]) is not int or identity["schema_version"] != 1
-        or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", identity["version"])
-        or not re.fullmatch(r"[0-9a-f]{40}", identity["commit"])
-        or any(not re.fullmatch(r"[0-9a-f]{64}", identity[key]) for key in
-               ("source_fingerprint", "source_archive_sha256"))):
-        raise ValueError("invalid preparation identity")
-    candidate_parts(identity["candidate_id"])
-    assets = prepared / "assets"
-    names = subprocess.check_output(["bash", str(ROOT / "dev/release-assets.sh"), "--release-dir", str(assets),
+    identity = signing.checked_identity(prepared)
+    names = subprocess.check_output(["bash", str(ROOT / "dev/release-assets.sh"), "--release-dir", str(prepared / "assets"),
                                      "--version", identity["version"]], text=True).splitlines()
-    expected_names = {Path(name).name for name in names}
-    if (set(identity["release_files"]) != expected_names
-        or {path.name for path in assets.iterdir()} != expected_names
-        or any(path.is_symlink() or not path.is_file() for path in assets.iterdir())
-        or {path.name: a.digest(path) for path in assets.iterdir()} != identity["release_files"]
-        or a.digest(prepared / "source.tar.gz") != identity["source_archive_sha256"]):
+    if set(identity["release_files"]) != {Path(name).name for name in names}:
         raise ValueError("prepared inventory or hashes mismatch")
-    for name in expected_names:
-        if name.endswith(".provenance.json"):
-            value = json.loads((assets / name).read_text())
-            artifact = name.removesuffix(".provenance.json")
-            if (value.get("sourceRevision") != identity["commit"] or value.get("version") != identity["version"]
-                or value.get("sha256") != identity["release_files"][artifact] or value.get("artifact") != artifact):
-                raise ValueError("prepared provenance mismatch")
-        if name.endswith(".sha256"):
-            artifact = name.removesuffix(".sha256")
-            if (assets / name).read_text().strip() != identity["release_files"][artifact] + "  " + artifact:
-                raise ValueError("prepared checksum mismatch")
     return identity
-
-
-def verify_run(github, candidate):
-    run_id, attempt = candidate_parts(candidate)
-    run = github.api(f"actions/runs/{run_id}/attempts/{attempt}")
-    workflow = github.api("actions/workflows/release.yml")
-    if (run["workflow_id"] != workflow["id"] or run["event"] != "workflow_dispatch"
-        or run["status"] != "completed" or run["conclusion"] != "success"
-        or run["run_attempt"] != attempt or not same_repository(run["repository"]["full_name"], github.repository)):
-        raise ValueError("preparation run/attempt did not pass")
-    revision = run.get("head_sha")
-    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise ValueError("preparation workflow revision is missing or invalid")
-    declaration = github.api("contents/.github/workflows/release.yml?ref=" + revision)
-    if (declaration.get("type") != "file" or declaration.get("path") != ".github/workflows/release.yml"
-        or not isinstance(declaration.get("sha"), str)):
-        raise ValueError("invalid preparation workflow file identity")
-    required = PREPARATION_WORKFLOW_POLICIES.get(declaration["sha"])
-    if required is None:
-        raise ValueError("unknown preparation workflow policy")
-    jobs = github.pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
-    if (len(jobs) != len(required) or {job["name"] for job in jobs} != required
-        or any(job["status"] != "completed" or job["conclusion"] != "success" for job in jobs)):
-        raise ValueError("preparation job inventory did not completely pass in this attempt")
-    return {**run, "preparation_policy": declaration["sha"]}
 
 
 def fetch(github, candidate, destination):
-    verify_run(github, candidate)
-    run_id, attempt = candidate_parts(candidate)
-    artifacts = [item for item in github.pages(f"actions/runs/{run_id}/artifacts", "artifacts")
-                 if item["name"] == f"release-candidate-{attempt}" and not item["expired"]]
-    if len(artifacts) != 1:
-        raise ValueError("exact preparation artifact unavailable")
-    destination.mkdir(parents=True, exist_ok=False)
-    destination.chmod(0o700)
-    archive = destination / "download.zip"
-    github.download(f"actions/artifacts/{artifacts[0]['id']}/zip", archive)
-    with zipfile.ZipFile(archive) as zipped:
-        for item in zipped.infolist():
-            if item.filename.startswith("/") or ".." in Path(item.filename).parts:
-                raise ValueError("unsafe candidate artifact")
-        zipped.extractall(destination)
-    archive.unlink()
-    identity = checked_identity(destination)
-    if identity["candidate_id"] != candidate or not same_repository(identity["repository"], github.repository):
-        raise ValueError("preparation artifact belongs to another candidate")
-    return identity
+    signing.fetch(github, candidate, destination)
+    return checked_identity(destination)
+
+
+def candidate_release_keys(prepared):
+    """The key list in the candidate's own source; None for a candidate from before signing."""
+    with tarfile.open(prepared / "source.tar.gz") as source:
+        for name in (RELEASE_KEYS, "./" + RELEASE_KEYS):
+            if name in source.getnames():
+                return release_keys(source.extractfile(name).read().decode())
+    return None
+
+
+def signed_release_files(prepared, identity, signed):
+    """Return the description and the sign job's signature once it covers exactly this candidate."""
+    keys = candidate_release_keys(prepared)
+    if keys is None:
+        raise ValueError("the candidate has no " + RELEASE_KEYS)
+    description = write_release_description(prepared, identity)
+    signature = signed / (description.name + ".sig")
+    if not signature.is_file() or signature.is_symlink() or not verify_release_signature(description, signature, keys[0]):
+        raise ValueError("the sign job's signature does not cover this candidate; nothing was changed on GitHub")
+    return description, signature
+
+
+def published_signature(github, release_id, prepared, identity):
+    """Verify the published signature and return the hashes of the two files it adds to the release."""
+    keys = candidate_release_keys(prepared)
+    if keys is None:
+        return {}
+    description = write_release_description(prepared, identity)
+    signature = Path(str(description) + ".sig")
+    assets = [item for item in github.pages(f"releases/{release_id}/assets") if item["name"] == signature.name]
+    if len(assets) != 1:
+        raise ValueError("the published release has no signature")
+    github.download(f"releases/assets/{assets[0]['id']}", signature)
+    if not verify_release_signature(description, signature, keys[0]):
+        raise ValueError("the published release signature is not valid")
+    return {path.name: a.digest(path) for path in (description, signature)}
+
+
+def release_key_refusals(commit, baseline):
+    """Refuse a working key that the previous release does not know: hosts on it could not update."""
+    def listed(revision):
+        shown = subprocess.run(["git", "show", f"{revision}:{RELEASE_KEYS}"], cwd=ROOT, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return release_keys(shown.stdout) if shown.returncode == 0 else None
+    try:
+        current, previous = listed(commit), listed(baseline) if baseline else None
+    except ValueError as error:
+        return [str(error)]
+    if current is None:
+        return [f"cannot read {RELEASE_KEYS} at the candidate commit"]
+    if previous is not None and current[0] not in previous:
+        return [f"release {baseline} does not know the working key, the first one in {RELEASE_KEYS}, so its hosts "
+                "could not update; put a key that it lists first"]
+    return []
 
 
 def export_candidate(output, version, commit, candidate, repository):
@@ -890,11 +713,12 @@ def report_unrun_checks(document, root):
               + " status=not-run execution=operator-deferred", flush=True)
 
 
-def publish_remote(github, prepared, document, root):
+def publish_remote(github, prepared, document, root, signed):
     identity = checked_identity(prepared)
     if not same_repository(identity["repository"], github.repository) or a.source_fingerprint(root) != identity["source_fingerprint"]:
         raise ValueError("publication source/repository mismatch")
     run = verify_run(github, identity["candidate_id"])
+    signing.require_prepared_commit(run, identity)
     validate_attestation(document, identity, root)
     refuse_ci(ci_only_refusals(document))
     counted = sorted(name for name, result in document["checks"].items() if result.get("execution") == "ci-preparation")
@@ -913,6 +737,10 @@ def publish_remote(github, prepared, document, root):
     deferred = [name for name, item in document["external_obligations"].items() if "deferral" in item]
     if deferred:
         print("PUBLICATION external_deferred=" + ",".join(deferred) + " execution=not-run", flush=True)
+    sources = {name: prepared / "assets" / name for name in identity["release_files"]}
+    expected = dict(identity["release_files"])
+    for path in signed_release_files(prepared, identity, signed):
+        sources[path.name], expected[path.name] = path, a.digest(path)
     marker = "Subyard candidate " + identity["candidate_id"] + " identity " + identity_hash(identity)
     tag = "v" + identity["version"]
     releases = [item for item in github.pages("releases") if item["tag_name"] == tag]
@@ -931,7 +759,6 @@ def publish_remote(github, prepared, document, root):
         "body": marker, "draft": True, "prerelease": False})
     if release.get("body", "").strip() != marker or release.get("prerelease"):
         raise ValueError("release is foreign or contradictory")
-    expected = identity["release_files"]
     assets = github.pages(f"releases/{release['id']}/assets")
     if len({item["name"] for item in assets}) != len(assets) or any(item["name"] not in expected for item in assets):
         raise ValueError("release has foreign or duplicate assets")
@@ -946,7 +773,7 @@ def publish_remote(github, prepared, document, root):
         if name not in present:
             if not release["draft"]:
                 raise ValueError("published release inventory incomplete")
-            github.upload(release["id"], prepared / "assets" / name)
+            github.upload(release["id"], sources[name])
     if release["draft"]:
         verify_release_assets(github, release["id"], expected)
         github.api(f"releases/{release['id']}", "PATCH", {"draft": False, "make_latest": "true"})
@@ -1559,6 +1386,7 @@ def accept_ci(github, directory, candidate, hosted_request, level, level_reason,
     except ValueError as error:
         refusals.append(str(error))
     refusals += published_upgrade_baseline_refusals(identity["version"], identity["commit"])
+    refusals += release_key_refusals(identity["commit"], release_scope(identity["version"], identity["commit"])[0])
     external = [name for name in deferred if not name.startswith("profile:")]
     profiles = [name for name in deferred if name.startswith("profile:")]
     refusals += [f"{name}: a hosted job of this check failed; it cannot be deferred" for name in profiles if name in failed_hosted]
@@ -1799,6 +1627,7 @@ def main():
     remote = sub.add_parser("publish-ci", help="internal serialized workflow publication entrypoint")
     remote.add_argument("--prepared", type=Path, required=True)
     remote.add_argument("--attestation", type=Path, required=True)
+    remote.add_argument("--signed", type=Path, required=True, help="output directory of the sign job")
     args = parser.parse_args()
     if args.action == "publish":
         refuse(publication_input_refusals(args))
@@ -1816,13 +1645,15 @@ def main():
         document = accept_ci(github, output, args.candidate, args.hosted_request, args.level, args.level_reason or None,
                              args.defer.split(), args.deferral_reason or None, args.deferral_authorization_reference or None)
         write_json(output / "attestation.json", document)
-        print(f"ACCEPTED {args.candidate} release_level={document.get('release_level', 'none')}", flush=True)
+        version = json.loads((output / "prepared/identity.json").read_text())["version"]
+        print(f"ACCEPTED {args.candidate} version={version} release_level={document.get('release_level', 'none')}", flush=True)
         return 0
     if args.action == "publish-ci":
         # Mutation entrypoint belongs only to the single native concurrency workflow.
         if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_WORKFLOW") != PUBLICATION_WORKFLOW:
             raise ValueError("publication must run in the serialized Release publication workflow")
-        actual = publish_remote(github, args.prepared.resolve(), read_attestation(args.attestation), ROOT)
+        actual = publish_remote(github, args.prepared.resolve(), read_attestation(args.attestation), ROOT,
+                                args.signed.resolve())
         print("PUBLISHED " + actual["html_url"])
         return 0
     state_dir = args.state_dir.resolve()
@@ -1922,7 +1753,8 @@ def main():
         if (release.get("draft") or release.get("immutable") is not True or release.get("body", "").strip() != marker):
             raise ValueError("actual immutable publication not confirmed")
         verify_owned_ref(github, "v" + identity["version"], marker, identity["commit"])
-        verify_release_assets(github, release["id"], identity["release_files"])
+        verify_release_assets(github, release["id"], {
+            **identity["release_files"], **published_signature(github, release["id"], directory / "prepared", identity)})
         state.update({"status": "published", "release_id": release["id"], "run_id": run["id"]})
         write_json(path, state)
         print("PUBLISHED " + release["html_url"])

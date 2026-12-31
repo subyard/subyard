@@ -12,7 +12,8 @@ and verifies a self-contained runtime, so the operator CLI does not need Go or a
 checkout at runtime.
 Releases prepared with the current release workflow carry GitHub build provenance attestations
 (0.33.0 and older have none); see [build provenance](reference/release-publication.md#build-provenance)
-to verify a download.
+to verify a download. `yard update` checks the signature of later releases itself; the first download can be
+[checked by hand](reference/release-publication.md#release-signature).
 
 ## Install a release
 

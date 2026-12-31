@@ -119,6 +119,38 @@ verify_retired_prefix_rollback() {
   ok 'retired-prefix release rolled back to its declared predecessor and forward again'
 }
 
+# A release over HTTPS without a signature is refused: the active release and the cache stay unchanged.
+verify_unsigned_release_refusal() {
+  local tls="$STATE_ROOT/unsigned-release" log="$STATE_ROOT/unsigned-release.log" server status=0 _
+  local cached="$OPERATOR_HOME/.subyard/releases/$RETIRED_VERSION"
+  install -d -m 0755 "$tls"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=localhost \
+    -addext 'subjectAltName=DNS:localhost' -keyout "$tls/key.pem" -out "$tls/certificate.pem" 2>/dev/null
+  chmod 0644 "$tls/certificate.pem"
+  python3 - "$RETIRED_RELEASE_ROOT" "$tls" > "$tls/server.log" 2>&1 <<'PY' &
+import functools, http.server, pathlib, ssl, sys
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(sys.argv[2] + "/certificate.pem", sys.argv[2] + "/key.pem")
+server.socket = context.wrap_socket(server.socket, server_side=True)
+pathlib.Path(sys.argv[2], "port").write_text(str(server.server_port))
+server.serve_forever()
+PY
+  server=$!
+  for _ in $(seq 50); do [ ! -s "$tls/port" ] || break; sleep 0.2; done
+  operator_env env SSL_CERT_FILE="$tls/certificate.pem" YARD_RELEASE_BASE_URL="https://localhost:$(cat "$tls/port")" \
+    "$OPERATOR_HOME/.local/bin/yard" update --version "$RETIRED_VERSION" --yes > "$log" 2>&1 || status=$?
+  kill "$server"
+  cat "$log"
+  [ "$status" != 0 ] || die 'release smoke installed an unsigned release'
+  grep -qF "yard update refused v$RETIRED_VERSION: it is not signed by Subyard's release process" "$log" \
+    || die 'release smoke unsigned release was not refused for its missing signature'
+  ! operator_env test -e "$cached" || die 'release smoke cached an unsigned release'
+  assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$OLD_RELEASE_TARGET"
+  ok 'an unsigned release over HTTPS was refused'
+}
+
 # Run one candidate update or rollback whose ready outcome finished release retention.
 retention_checked() {
   local log status=0
@@ -248,6 +280,7 @@ finish_smoke() {
     "$OPERATOR_HOME/.local/bin/yard" update --version "$CANDIDATE_VERSION" --yes
   assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$OLD_RELEASE_TARGET"
   verify_smoke_state "$CANDIDATE_VERSION"
+  verify_unsigned_release_refusal
   verify_retired_prefix_rollback
   verify_release_retention
   operator_yard remove "$SMOKE_PROJECT" --yes
@@ -268,7 +301,7 @@ verify_release_retention() {
   ok 'release retention finished after every update and rollback'
 }
 
-for command in sudo systemctl timeout cmp curl go incus ip jq rg sha256sum; do
+for command in sudo systemctl timeout cmp curl go incus ip jq openssl python3 rg sha256sum; do
   command -v "$command" >/dev/null 2>&1 || die "$command is required"
 done
 sudo -n true || die 'passwordless sudo is required on the disposable VM'

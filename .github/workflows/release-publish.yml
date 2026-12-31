@@ -55,6 +55,15 @@ jobs:
       contents: read
     timeout-minutes: 30
     steps:
+      # A convenience for the owner. A branch with a changed workflow can write anything here, so the
+      # approval relies on the commit in GitHub's run header.
+      - name: Show what the release approval covers
+        run: |
+          {
+            printf '### Release approval\n\n- Commit: %s\n' "$GITHUB_SHA"
+            printf -- '- Not yet in master: %s/%s/compare/master...%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+            printf -- '- Version: in the ACCEPTED line below\n'
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Release tags decide the release level.
@@ -104,14 +113,41 @@ jobs:
           retention-days: 90
           if-no-files-found: ignore
 
-  publish:
+  # The only job with the release key. It waits for the owner's approval and runs one script, which
+  # builds on nothing from the other jobs; keep other steps and repository code out of it.
+  sign:
     needs: accept
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read # Read the preparation run and its artifact.
+      contents: read
+    # Deployment branches of this environment limit publication to master and release/**.
+    environment: release
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the candidate and sign its files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        # -I keeps other files of dev/ from being imported as modules.
+        run: python3 -I -B dev/release-signing.py --candidate "$CANDIDATE" --output "$RUNNER_TEMP/signed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-signature-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed
+          retention-days: 90
+          if-no-files-found: error
+
+  publish:
+    needs: [accept, sign]
     runs-on: ubuntu-24.04
     permissions:
       actions: read # Fetch verified preparation and acceptance artifacts.
       contents: write # Publish the verified release and tag.
-    # Deployment branches of this environment limit publication to master and release/**.
-    environment: release
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,6 +159,10 @@ jobs:
         with:
           name: release-acceptance-${{ github.run_attempt }}
           path: ${{ runner.temp }}/accepted
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-signature-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed
       - name: Download exact successful preparation
         id: candidate
         env:
@@ -149,4 +189,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 -B dev/release-publication.py publish-ci \
-            --prepared "$RUNNER_TEMP/prepared" --attestation "$RUNNER_TEMP/accepted/attestation.json"
+            --prepared "$RUNNER_TEMP/prepared" --attestation "$RUNNER_TEMP/accepted/attestation.json" \
+            --signed "$RUNNER_TEMP/signed"
