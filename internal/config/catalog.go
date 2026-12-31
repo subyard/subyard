@@ -232,6 +232,13 @@ var catalog = map[string]SettingDefinition{
 	"LIMITS_MEMORY": scalar("Memory the yard may use",
 		"yard-resources", SettingSize, SettingYardInit, true,
 		scopes(ScopeShipped, ScopeHost, ScopeYard, ScopeCommand), optional()),
+	// The defaults live in agent-processes.py, which also serves a yard without these values.
+	"SESSION_MEMORY_PERCENT": scalar("Percent of the yard's memory for one agent session; off removes the limit, empty means 75",
+		"yard-resources", SettingInteger, SettingYardInit, true,
+		scopes(ScopeShipped, ScopeHost, ScopeYard, ScopeCommand), optionalRange(10, 100)),
+	"SESSION_SWAP_PERCENT": scalar("Percent of the yard's swap for one agent session; empty means 25",
+		"yard-resources", SettingInteger, SettingYardInit, true,
+		scopes(ScopeShipped, ScopeHost, ScopeYard, ScopeCommand), optionalRange(0, 100)),
 	"NESTED_E2E_VMS": scalar("Whether the yard may run disposable test VMs",
 		"yard-security", SettingBoolean, SettingYardInit, true,
 		scopes(ScopeShipped, ScopeHost, ScopeYard, ScopeCommand)),
@@ -652,12 +659,18 @@ func validateSettingValue(definition SettingDefinition, value string) error {
 		if (definition.Name == "E2E_VM_CPU" || definition.Name == "E2E_VM_MAX_CPU") && value == "auto" {
 			return nil
 		}
+		if definition.Name == "SESSION_MEMORY_PERCENT" && value == "off" {
+			return nil
+		}
 		number, err := strconv.Atoi(value)
 		if err != nil {
 			return errors.New("must be an integer")
 		}
 		if definition.Name == "VM_CPU_WEIGHT" && strconv.Itoa(number) != value {
 			return errors.New("must be a canonical positive integer")
+		}
+		if (definition.Name == "SESSION_MEMORY_PERCENT" || definition.Name == "SESSION_SWAP_PERCENT") && strconv.Itoa(number) != value {
+			return errors.New("must be an integer without sign or leading zeros")
 		}
 		if number < definition.Minimum ||
 			(definition.Maximum != 0 && number > definition.Maximum) {

@@ -15,7 +15,7 @@ FACTS = ROOT / 'etc/subyard/guest-runtime.json'
 # The owner's value-free snapshot of failures and service actions for this yard (host-errors).
 HOST_ERRORS = ROOT / 'etc/subyard/host-errors.json'
 MACHINE = ROOT / 'etc/machine-id'
-# check-only result: the saved helper refresh is valid, but selection awaits init.
+# check-only result: the saved helper refresh is valid, but selection or session limits await init.
 PROFILES_PENDING = 11
 
 
@@ -27,7 +27,7 @@ def identity(machine=MACHINE):
 
 
 def snapshot(value):
-    if not isinstance(value, dict) or set(value) != {'version', 'yard', 'selected_profiles'}:
+    if not isinstance(value, dict) or set(value) - {'session_limits'} != {'version', 'yard', 'selected_profiles'}:
         raise ValueError('invalid runtime snapshot')
     if not isinstance(value['version'], str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}', value['version']):
         raise ValueError('runtime version unavailable')
@@ -38,6 +38,10 @@ def snapshot(value):
     profiles = value['selected_profiles']
     if not isinstance(profiles, list) or any(not isinstance(x, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', x) for x in profiles) or len(set(profiles)) != len(profiles):
         raise ValueError('invalid selected profiles')
+    limits = value.get('session_limits', {'swap': '0'})
+    if (not isinstance(limits, dict) or not limits or set(limits) - {'memory', 'swap'} or
+            any(not isinstance(x, str) or not re.fullmatch('off|[0-9]{1,3}', x) for x in limits.values())):
+        raise ValueError('invalid session limits')
     return value
 
 

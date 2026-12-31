@@ -74,6 +74,16 @@ class Facts(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'selected profiles'):
                 facts.snapshot(dict(self.target, selected_profiles=[name]))
 
+    def test_changed_session_limits_await_init(self):
+        limited = dict(self.target, session_limits={'memory': 'off', 'swap': '0'})
+        self.apply('begin'); self.apply('commit')
+        self.assertEqual(self.check(limited), facts.PROFILES_PENDING)
+        self.apply('begin', limited); self.apply('commit', limited)
+        self.assertEqual((self.check(limited), self.check(self.target)), (0, facts.PROFILES_PENDING))
+        for value in ({}, {'cpu': '1'}, {'memory': 60}, {'swap': '-1'}):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'session limits'):
+                facts.snapshot(dict(self.target, session_limits=value))
+
     def test_failed_refresh_retains_success_and_retry_does_not_promote_target(self):
         self.apply('begin'); self.apply('commit')
         newer = dict(self.target, version='0.30.0-test', selected_profiles=['synthetic'])

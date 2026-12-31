@@ -33,6 +33,13 @@ func TestGuestFactsUsesEngineVersionAndOwnEffectiveSelection(t *testing.T) {
 			t.Fatalf("wrong snapshot: %#v", snapshot)
 		}
 	}
+	if strings.Contains(string(runtime.guestRuntimeFacts()), "session_limits") {
+		t.Fatal("unset shares are named")
+	}
+	runtime.Environment = append(runtime.Environment, "SESSION_MEMORY_PERCENT=off", "SESSION_SWAP_PERCENT=0")
+	if facts := string(runtime.guestRuntimeFacts()); !strings.Contains(facts, `"session_limits":{"memory":"off","swap":"0"}`) {
+		t.Fatalf("shares missing: %s", facts)
+	}
 	testkit.WriteFile(t, filepath.Join(root, "refresh-installed-guest-runtime.sh"), []byte("#!/bin/sh\nprintf '%s' \"$SUBYARD_GUEST_RUNTIME_FACTS\"\n"), 0o755)
 	runtime.Environment = append(runtime.Environment, "SUBYARD_GUEST_RUNTIME_FACTS=foreign")
 	// The physical launch boundary overwrites caller-supplied facts from its typed snapshot.
