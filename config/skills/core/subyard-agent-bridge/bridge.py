@@ -1235,8 +1235,9 @@ def memory_limit():
         result = subprocess.run(['/usr/bin/python3', '-IS', str(owner), 'limits'], stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=5, check=True)
         return ['--property=' + line for line in result.stdout.splitlines()]
-    except (OSError, subprocess.SubprocessError):
-        print('No memory limit for this worker: agent-processes.py of subyard-cleanup is unavailable.', file=sys.stderr)
+    except (OSError, subprocess.SubprocessError) as error:
+        reason = (getattr(error, 'stderr', None) or str(error)).strip().splitlines()[-1]
+        print(f'No memory limit for this worker: {reason}', file=sys.stderr)
         return []
 
 

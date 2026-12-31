@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import signal
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 
 BRIDGE = Path(__file__).resolve().parents[1] / 'core/subyard-agent-bridge/bridge.py'
@@ -2025,13 +2027,20 @@ main()
     def test_worker_gets_the_session_limit_and_needs_no_bus_variables(self):
         for name in ('XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'):
             self.env.pop(name, None)
-        self.done(self.start('codex', 'complete'))
+        # Skills of its own, so that the settings of this machine do not matter.
+        skills, limits = self.root / 'skills', self.root / 'limits.json'
+        shutil.copytree(BRIDGE.parent, skills / BRIDGE.parent.name)
+        (skills / 'subyard-cleanup').mkdir()
+        source = (BRIDGE.parents[1] / 'subyard-cleanup/agent-processes.py').read_text()
+        (skills / 'subyard-cleanup/agent-processes.py').write_text(source.replace('/etc/subyard/session-limits.json', str(limits)))
+        limits.write_text('{"memory": "50", "swap": "0"}')
+        with patch.dict(globals(), BRIDGE=skills / BRIDGE.parent.name / BRIDGE.name):
+            self.done(self.start('codex', 'complete'))
         runtime, bus, *arguments = (self.root / 'launch').read_text().splitlines()
         self.assertEqual((runtime, bus), (f'/run/user/{os.getuid()}', f'unix:path=/run/user/{os.getuid()}/bus'))
-        limits = subprocess.run([sys.executable, '-IS', BRIDGE.parents[1] / 'subyard-cleanup/agent-processes.py', 'limits'],
-                                capture_output=True, text=True, check=True).stdout.splitlines()
-        self.assertEqual(len(limits), 3)
-        self.assertLessEqual({'--property=' + limit for limit in limits}, set(arguments[:arguments.index('--')]))
+        total = int(re.search(r'MemTotal: +(\d+)', Path('/proc/meminfo').read_text())[1]) * 1024
+        self.assertLessEqual({f'--property=MemoryMax={total // 2}', '--property=MemorySwapMax=0', '--property=OOMPolicy=kill'},
+                             set(arguments[:arguments.index('--')]))
 
     def test_stop_cleans_descendant_after_bridge_crash(self):
         for new_session in (False, True):
