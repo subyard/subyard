@@ -1090,12 +1090,14 @@ before it is ended.
   `/compact`, `/clear` or resume starts the watcher.
 - **When the whole host runs out of memory,** sessions are marked so that the kernel and `earlyoom` choose
   their processes before services.
-- **Where it ends:** all sessions of a shared Claude or Codex daemon have one limit together, and so has
-  everything in a tmux server that an agent started. Not covered are Docker containers that a session
-  starts, coding tools without this hook, and sessions that were already running at the update.
-- **An agent in a user service** stays there without this limit and says so, because the service ends and
-  limits its own processes. Only from a service with `KillMode=process` or `none` and without a memory
-  limit, such as Herdr's, does the agent move to a scope of its own with the limit.
+- **Where it ends:** all sessions of a shared Codex daemon have one limit together, and so has everything in
+  a tmux server that an agent started. If that server outlives the agent, a later end by the limit is not
+  explained in the terminal or the report. Not covered are Docker containers that a session starts, coding
+  tools without this hook, and sessions that were already running at the update.
+- **An agent in a user service,** or in a user scope with a memory limit of its own, stays there without
+  this limit and says so, because that unit ends or limits its own processes. Only from a service with
+  `KillMode=process` or `none` and without a memory limit, such as Herdr's, does the agent move to a scope
+  of its own with the limit.
 
 ### Commit and push approval prompts
 

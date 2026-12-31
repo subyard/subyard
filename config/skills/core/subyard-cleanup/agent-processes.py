@@ -259,12 +259,12 @@ def manager(method, *arguments):
 
 
 def owner(origin):
-    """The user service that the agent must not leave, because it ends its own processes or limits their memory."""
-    found = re.match(rf"(.*/user@{os.getuid()}\.service/(?:[^/]+/)*?([^/]+\.service))(?:/|$)", origin)
+    """The unit of the user manager that the agent must not leave, because it ends its own processes or limits their memory."""
+    found = re.match(rf"(.*/user@{os.getuid()}\.service/(?:[^/]+/)*?([^/]+\.(service|scope)))(?:/|$)", origin)
     # Herdr, for one, keeps its terminals with KillMode=process.
     return found[2] if found and (
         read(f"{FS}{found[1]}/memory.max").strip() not in ("", "max") or
-        bus("/usr/bin/systemctl", "--user", "show", "-P", "KillMode", found[2]).strip() not in ("process", "none")) else None
+        found[3] == "service" and bus("/usr/bin/systemctl", "--user", "show", "-P", "KillMode", found[2]).strip() not in ("process", "none")) else None
 
 
 def attach(scope, pids):
@@ -323,8 +323,8 @@ def enter(name):
                 raise OSError("the watcher cannot leave the group of the measured run")
             for file, value in (("oom.group", 1), ("swap.max", values["MemorySwapMax"]), ("high", values["MemoryHigh"]), ("max", values["MemoryMax"])):
                 write(f"{FS}{run[1]}/memory.{file}", value)
-        elif values and (service := owner(origin)):
-            problem = f"it runs in the user service {service}, which ends and limits its own processes"
+        elif values and (unit := owner(origin)):
+            problem = f"it runs in {unit}, which ends or limits its own processes"
         elif values or not writable:
             group = scope(name, values)
     except subprocess.TimeoutExpired:  # the scope may still come, so make no other group; a later event starts its watcher

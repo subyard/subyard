@@ -341,13 +341,23 @@ subprocess.run(['./claude', 'client'], stdin=open('input'), preexec_fn=lambda: (
         self.end(agent)
         self.assert_ends(left)
 
-    def test_agent_leaves_only_a_user_service_that_spares_its_processes(self):
+    def test_agent_leaves_only_a_unit_that_neither_ends_nor_limits_it(self):
         ask = self.ask()  # KillMode=process is how Herdr's terminals outlive its restart
-        for mode, place, told in (('process', '', '^$'), ('control-group', r'/{0}\.service', 'no memory limit: it runs in the user service {0}.service, which ends')):
+        for mode, kind, place, told in (('process', 'service', '', '^$'),
+                                        ('control-group', 'service', '/{0}', 'no memory limit: it runs in {0}, which ends or limits'),
+                                        ('limited', 'scope', '/{0}', 'no memory limit: it runs in {0}, which ends or limits')):
             with self.subTest(mode=mode):
-                unit = f'service-{mode}-{os.getpid()}'
-                self.user('systemd-run', '--user', '-q', f'--unit={unit}', f'-pKillMode={mode}', f'-pWorkingDirectory={self.root}',
-                          f'-pStandardInput=file:{self.root}/input', 'bash', '-c', './claude client <&0 & wait')
+                unit = f'unit-{mode}-{os.getpid()}.{kind}'
+                start = ['systemd-run', '--user', '-q', f'--unit={unit}']
+                client = ['bash', '-c', './claude client <&0 & wait']
+                if kind == 'scope':
+                    with open(self.root / 'input') as requests:
+                        runner = subprocess.Popen([*start, '--scope', '-pMemoryMax=1G', *client], cwd=self.root, stdin=requests,
+                                                  env={**os.environ, 'XDG_RUNTIME_DIR': f'/run/user/{os.getuid()}'})
+                    self.addCleanup(runner.wait)
+                else:
+                    self.user(*start, f'-pKillMode={mode}', f'-pWorkingDirectory={self.root}',
+                              f'-pStandardInput=file:{self.root}/input', *client)
                 ask(f"echo '{{}}' | {self.hook_command} > told-{mode}; setsid {self.job('left-' + mode)} & echo $PPID > agent-{mode}")
                 agent, left = self.jobs(f'agent-{mode}')[0], self.jobs(f'left-{mode}')[0]
                 self.assertRegex((self.root / f'told-{mode}').read_text(), told.format(unit))
