@@ -334,6 +334,20 @@ The publishing job runs in the `release` GitHub environment, whose deployment br
 `master` and `release/**`. [Workflow ref selection](#workflow-ref-selection) refuses other branches
 before dispatch, because the environment would fail such a run before its first step.
 
+### Release approval
+
+When the `release` environment has the repository owner as required reviewer, `publish` waits after
+`accept` for one approval per attempt. The command then prints
+`APPROVAL-REQUIRED RUN_URL compare=COMPARE_URL` and keeps waiting; the agent passes both links to the
+owner. The owner opens the comparison of the candidate commit with `master`: a release from `master`
+shows no commits, a hotfix only its reviewed fixes. Then the owner opens the run and selects
+**Review deployments**, `release` and **Approve and deploy**. A refusal ends the attempt as failed
+without publishing; settle its reason before repeating the command, which asks again.
+
+Without an answer GitHub fails the job after 30 days and nothing is published. Meanwhile the waiting
+run holds the publication queue for every version. Repeating the command reruns the run and asks
+again, but GitHub reruns a run only within 30 days of its start; later, prepare a new candidate.
+
 A candidate whose workflows differ from the default branch may hit GitHub's `Workflows:write`
 restriction. `GITHUB_TOKEN` cannot grant it. Resolve the permission failure through separately
 authorized credentials/workflow policy while retaining the pinned SHA and unfinished state;

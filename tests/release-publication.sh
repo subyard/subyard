@@ -1648,6 +1648,54 @@ class Contracts(unittest.TestCase):
         self.assertFalse(any("dispatches" in path for path, _, _ in github.calls))
         self.assertEqual(json.loads(path.read_text())["status"], "passed")
 
+    def watch_approval(self, polls, reviews):
+        """Watch a publication through (status, conclusion, attempt) polls; return its error, output and review reads."""
+        run = {"id": 456, "status": "queued", "conclusion": None, "run_attempt": 1, "html_url": "https://fixture/run"}
+        observed, review_reads = iter(polls), []
+        class Watching:
+            repository = "fixture/repository"
+            def api(self, path, method="GET", payload=None, **kwargs):
+                if path == "actions/runs/456/approvals":
+                    review_reads.append(path)
+                    if reviews is None:
+                        raise ValueError("fixture HTTP 403")
+                    return [{"state": state} for state in reviews]
+                status, conclusion, attempt = next(observed)
+                return {**run, "status": status, "conclusion": conclusion, "run_attempt": attempt}
+        state = {"request": "fixture-request", "workflow_ref": "master", "dispatch_started": True, "commit": "c" * 40}
+        error = ""
+        with patch.object(m, "discover", return_value=run), patch.object(m.time, "sleep") as sleep, \
+             redirect_stdout(io.StringIO()) as printed:
+            try:
+                m.dispatch(Watching(), "release-publish.yml", {}, state, self.directory / "approval.json")
+            except ValueError as caught:
+                error = str(caught)
+        self.assertEqual({call.args[0] for call in sleep.call_args_list}, {20})
+        return error, printed.getvalue(), len(review_reads)
+
+    def test_waiting_for_approval_prints_the_links_once_for_each_attempt(self):
+        line = ("APPROVAL-REQUIRED https://fixture/run "
+                "compare=https://github.com/fixture/repository/compare/master..." + "c" * 40 + "\n")
+        waiting, passed = ("waiting", None, 1), ("completed", "success", 1)
+        error, printed, reads = self.watch_approval([waiting, waiting, ("in_progress", None, 1), passed], [])
+        self.assertEqual((error, printed.count(line), reads), ("", 1, 0))
+        error, printed, _ = self.watch_approval([waiting, ("waiting", None, 2), ("completed", "success", 2)], [])
+        self.assertEqual((error, printed.count(line)), ("", 2))
+        error, printed, _ = self.watch_approval([("in_progress", None, 1), passed], [])
+        self.assertEqual((error, printed.count("APPROVAL-REQUIRED")), ("", 0))
+
+    def test_refused_approval_is_told_apart_from_an_ordinary_failure(self):
+        waiting, running, failed = ("waiting", None, 1), ("in_progress", None, 1), ("completed", "failure", 1)
+        error, _, reads = self.watch_approval([waiting, failed], ["rejected"])
+        self.assertIn("approval was refused", error)
+        self.assertNotIn("rerun", error)
+        self.assertEqual(reads, 1)
+        # Expired, unreadable reviews, and a failure after the approval keep the ordinary message.
+        for polls, reviews in (([waiting, failed], []), ([waiting, failed], None),
+                               ([waiting, running, failed], ["rejected", "approved"])):
+            with self.subTest(polls=polls, reviews=reviews):
+                self.assertIn("workflow failed/cancelled", self.watch_approval(polls, reviews)[0])
+
     def test_interrupted_watch_retains_request_and_terminal_status(self):
         path = self.directory / "interrupted.json"
         state = {"request": "fixture-request", "workflow_ref": "master", "dispatch_started": True}
