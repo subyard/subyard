@@ -234,7 +234,7 @@ func (runtime *Runtime) Run(ctx context.Context, arguments []string, environment
 		)
 	}
 	if !runtime.Config.Enabled {
-		return errors.New("nested E2E VMs are disabled; enable test-vms and run yard init")
+		return errors.New(disabledRefusal + "; enable test-vms and run yard init")
 	}
 	if _, err := runtime.Runner.LookPath(runtime.Config.Incus); err != nil {
 		return errors.New("inner Incus is not installed")
@@ -374,12 +374,17 @@ func (runtime *Runtime) runGC(ctx context.Context) error {
 	}()
 	// The timer runs this every minute, mostly with nothing to do, and any new
 	// event makes the host sink read its whole archive.
-	if _, err := runtime.eventRecorder().recordLimited("reaper.start", time.Hour, BrokerEvent{Kind: "reaper.start"}); err != nil {
-		return fmt.Errorf("persist reaper start: %w", err)
+	recorded, startErr := runtime.eventRecorder().recordLimited("reaper.start", time.Hour, BrokerEvent{Kind: "reaper.start"})
+	if startErr != nil {
+		startErr = fmt.Errorf("persist reaper start: %w", startErr)
+		// With the event written, only the hourly limit is lost.
+		if !recorded {
+			return startErr
+		}
 	}
 	err := runtime.gc(ctx)
 	if err == nil {
-		return nil
+		return startErr
 	}
 	_, eventErr := runtime.eventRecorder().Record(BrokerEvent{
 		Kind:  "reaper.fatal",
@@ -388,7 +393,7 @@ func (runtime *Runtime) runGC(ctx context.Context) error {
 	if eventErr != nil {
 		eventErr = fmt.Errorf("persist reaper fatal error: %w", eventErr)
 	}
-	return errors.Join(err, eventErr)
+	return errors.Join(startErr, err, eventErr)
 }
 
 func (runtime *Runtime) provisionPair(ctx context.Context) (err error) {

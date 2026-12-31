@@ -230,14 +230,18 @@ func PushGrants(ctx context.Context, runner CommandRunner, incus, project, insta
 	return nil
 }
 
+// disabledRefusal starts a worker's answer while its test VMs are disabled.
+// Released workers from before grant lists give it to grants-apply too.
+const disabledRefusal = "nested E2E VMs are disabled"
+
 // deliverGrants replaces the grant list of one yard. yard init installs the
-// worker in every yard, and one that published disabled test VMs gets the list
-// too: a key revoked meanwhile must not return when they are enabled, and a
-// broker whose enabling did not finish needs the list. Its failure does not
-// count, because a worker from before grant lists refuses while disabled.
+// worker in every yard, so a yard that published disabled test VMs gets the
+// list too, and only its refusal for that reason is expected. Any other failure
+// counts: the broker may run although its enabling did not finish.
 func (instance outerBrokerInstance) deliverGrants(ctx context.Context, runner CommandRunner, incus, payload string) error {
 	err := PushGrants(ctx, runner, incus, instance.Project, instance.Name, payload)
-	if instance.testVMsDisabled() {
+	var commandError *CommandError
+	if instance.testVMsDisabled() && errors.As(err, &commandError) && strings.Contains(commandError.Message, disabledRefusal) {
 		return nil
 	}
 	return err

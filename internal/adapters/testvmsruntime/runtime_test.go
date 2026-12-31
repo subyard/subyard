@@ -1609,6 +1609,24 @@ func TestReaperFatalErrorIsDurable(t *testing.T) {
 	if !slices.Equal(kinds, []string{"reaper.start", "reaper.fatal", "reaper.fatal", "reaper.start", "reaper.fatal"}) {
 		t.Fatalf("reaper timeline = %v", kinds)
 	}
+	// An unwritable limit is reported and does not skip the pass.
+	limit := filepath.Join(runtime.eventRecorder().spoolRoot(), "limits", "reaper.start")
+	if err := os.Remove(limit); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(limit, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now = started.Add(3 * time.Hour)
+	if err := runtime.runGC(context.Background()); err == nil || !strings.Contains(err.Error(), "persist reaper start") {
+		t.Fatalf("unwritable limit = %v", err)
+	}
+	if batch, err = runtime.eventRecorder().Export(); err != nil {
+		t.Fatal(err)
+	}
+	if last := batch.Events[len(batch.Events)-1]; len(batch.Events) != 7 || last.Kind != "reaper.fatal" {
+		t.Fatalf("pass after an unwritable limit recorded %d events, last %s", len(batch.Events), last.Kind)
+	}
 }
 
 func TestProjectLimitsShrinkOnlyAfterVMReconciliation(t *testing.T) {

@@ -232,18 +232,24 @@ func TestGrantDeliveryToYardsWithDisabledTestVMs(t *testing.T) {
 		}
 		return map[string]string{"user.subyard.test_vms_spool_schema": "1", "user.subyard.test_vms_revision": state.marker}
 	}
-	var instances []map[string]any
-	for _, yard := range []struct{ name, enabled string }{
-		{"disabled-old", "0"}, {"disabled-current", "0"}, {"refusing", "1"}, {"broker", "1"},
-	} {
-		instances = append(instances, map[string]any{"name": yard.name, "project": "p-" + yard.name, "status": "Running",
-			"expanded_config": published(yard.enabled)})
+	instances := func(refusing string) (instances []map[string]any) {
+		for _, yard := range []struct{ name, enabled string }{
+			{"disabled-old", "0"}, {"disabled-current", "0"}, {"refusing", refusing}, {"working", "1"},
+		} {
+			instances = append(instances, map[string]any{"name": yard.name, "project": "p-" + yard.name, "status": "Running",
+				"expanded_config": published(yard.enabled)})
+		}
+		return instances
 	}
-	for _, refusal := range []string{
-		"",
-		"Error: Failed to connect",
-		"test-vms: nested E2E VMs are disabled; enable test-vms and run yard init",
+	const disabled = "test-vms: nested E2E VMs are disabled; enable test-vms and run yard init"
+	for _, test := range []struct{ enabled, refusal string }{
+		{"1", ""},
+		{"1", "Error: Failed to connect"},
+		{"1", disabled},
+		// The broker runs, but its enabling stopped before the revision.
+		{"0", "test-vms: write grant list: no space left on device"},
 	} {
+		refusal, inventory := test.refusal, instances(test.enabled)
 		for _, path := range []string{"owner hook", "host sink"} {
 			t.Run(path+"/"+refusal, func(t *testing.T) {
 				config, data, guest := testkit.TempDir(t), testkit.TempDir(t), testkit.TempDir(t)
@@ -252,13 +258,13 @@ func TestGrantDeliveryToYardsWithDisabledTestVMs(t *testing.T) {
 				runner := &fakeRunner{handler: func(name string, arguments, _ []string, stdin io.Reader) ([]byte, []byte, error) {
 					switch {
 					case arguments[0] == "list":
-						inventory, err := json.Marshal(instances)
-						return inventory, nil, err
+						payload, err := json.Marshal(inventory)
+						return payload, nil, err
 					case arguments[len(arguments)-1] == "spool-export":
 						return []byte(`{"schema_version":1}`), nil, nil
 					case arguments[1] == "disabled-old":
 						return nil, nil, &CommandError{Name: name, Args: arguments, ExitCode: 1,
-							Message: "test-vms: nested E2E VMs are disabled; enable test-vms and run yard init"}
+							Message: disabled}
 					case arguments[1] == "refusing" && refusal != "":
 						return nil, nil, &CommandError{Name: name, Args: arguments, ExitCode: 1, Message: refusal}
 					}
@@ -282,7 +288,7 @@ func TestGrantDeliveryToYardsWithDisabledTestVMs(t *testing.T) {
 					case output.Len() != 0:
 						t.Fatalf("delivery printed %q", output.String())
 					}
-					for _, yard := range []string{"disabled-current", "broker"} {
+					for _, yard := range []string{"disabled-current", "working"} {
 						if list, err := os.ReadFile(filepath.Join(guest, yard)); err != nil || string(list) != want {
 							t.Fatalf("grant list of %s = %q, %v, want %q", yard, list, err, want)
 						}
