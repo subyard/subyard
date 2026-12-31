@@ -1,5 +1,5 @@
 # Changes that need the owner's review before a merge: what other agents obey, what CI runs,
-# and what gets released and installed. The last matching line wins; a line without an owner
+# and how releases are published and installed. The last matching line wins; a line without an owner
 # takes its paths out.
 
 # CI, and this file.
@@ -15,12 +15,9 @@
 AGENTS.md @Dmitry-Borodin
 CLAUDE.md @Dmitry-Borodin
 
-# Installer and update.
+# Installer.
 /scripts/install-runtime-release.sh @Dmitry-Borodin
 /dev/bootstrap-runtime.sh @Dmitry-Borodin
-/internal/adapters/releaseruntime/ @Dmitry-Borodin
-/internal/adapters/releaseruntime/*_test.go
-/internal/adapters/releaseruntime/testdata/
 
 # Release tooling.
 /dev/release.sh @Dmitry-Borodin
