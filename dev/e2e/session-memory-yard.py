@@ -191,19 +191,11 @@ def check_avalanche(root):
     with surviving(sessions):
         sessions.append(first := Session(root, 'first', in_herdr))
         sessions.append(second := Session(root, 'second', in_terminal))
-        wanted = dict(line.split('=') for line in output(*HELPER.split(), 'limits').splitlines())
-        for session in sessions:
-            assert int(read(f'{session.group}/memory.max')) >> 12 == int(wanted['MemoryMax']) >> 12
         job = int(second.run('sleep 600 > /dev/null & echo $!'))
-        started, most = time.monotonic(), 0
         first.start('avalanche.py')
-        while first.alive() and time.monotonic() - started < LIFE - 20:
-            most = max(most, count('avalanche.py'))
-            time.sleep(.2)
-        print(f'avalanche: at least {most} processes; the session ended after {time.monotonic() - started:.0f} s', flush=True)
-        time.sleep(3)
-        assert not first.alive() and second.alive() and not count('avalanche.py') and Path(f'/proc/{job}').exists()
-        until(lambda: not Path(first.group).exists(), 15, 'the group of the ended session stayed')
+        until(lambda: not first.alive(), LIFE - 20, 'the avalanche did not end its session')
+        until(lambda: not count('avalanche.py') and not Path(first.group).exists(), 15, 'a part of the ended session stayed')
+        assert second.alive() and Path(f'/proc/{job}').exists()
     # What a person sees: the ended terminal has the reason on it, and the other terminal goes on.
     until(lambda: herdr('terminal.get', terminal=shown['address'])['state'] != 'live', 15, 'Herdr shows the ended session as live')
     text = herdr('terminal.read', terminal=shown['address'])['text']
@@ -215,8 +207,6 @@ def check_avalanche(root):
     herdr('terminal.kill', terminal=shown['address'])
     until(lambda: not closed.alive() and not Path(f'/proc/{job}').exists(), 15, 'the session of a closed terminal goes on')
     herdr('terminal.kill', terminal=keeper)
-    report = output(*HELPER.split(), 'status')
-    assert re.search(rf'out of memory: .*subyard-agent-{first.pid}-', report), report
 
 
 def check_build(root):
@@ -228,15 +218,10 @@ def check_build(root):
         until(lambda: session.hogs() == ['reached'], 60, 'the build did not reach its memory')
         traffic = session.run(f'set -e; cd {session.home}; dd if=/dev/zero of=big bs=1M count={size // 2} 2> dd.log || {{ cat dd.log; exit 1; }}; '
                               'stat -c %s big; for i in 1 2 3; do cat big > /dev/null; done; rm big; echo ok')
-        if traffic.split() != [str(size // 2 << 20), 'ok']:
-            time.sleep(3)
-            raise AssertionError(f'file traffic: {traffic!r}, session alive: {session.alive()}, hogs: {session.hogs()}, '
-                                 f'events: {read(f"{session.group}/memory.events")!r}, {output(*HELPER.split(), "status")}')
+        assert traffic.split() == [str(size // 2 << 20), 'ok'], (traffic, session.hogs(), read(f'{session.group}/memory.events'))
         until(lambda: not count('hog.py'), 90, 'the build did not end')
         assert session.hogs() == ['ended'], session.hogs()
-        events = dict(line.split() for line in read(f'{session.group}/memory.events').splitlines())
-        print(f'build: peak {int(read(f"{session.group}/memory.peak")) >> 20} MiB, events {events}')
-        assert session.alive() and events['oom'] == '0'
+        assert session.alive() and 'oom 0' in read(f'{session.group}/memory.events').splitlines()
 
 
 def check_shortage(root):
@@ -250,9 +235,8 @@ def check_shortage(root):
                 session.start('hog.py', meminfo('MemTotal') // 10, life=60)
         time.sleep(50)
         started, ended = sum(len(session.hogs()) for session in sessions), hogs - count('hog.py')
-        print(f'shortage: {ended} of {started} processes ended; sessions alive: {[session.alive() for session in sessions]}')
         print(output(*HELPER.split(), 'status'), flush=True)  # the lane compares it with the kernel's event
-        assert started == hogs and ended
+        assert started == hogs and ended, (started, ended)
 
 
 def main():

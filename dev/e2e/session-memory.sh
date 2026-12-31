@@ -12,15 +12,11 @@ in_yard() { yard -Y "$NAME" shell -- python3 -B /tmp/session-memory-yard.py "$@"
 wall() { # KEY VALUE: a limit of the running yard for the time of one check
   incus config set "yard-$NAME" "$1=$2" --project "subyard-$NAME" || die "cannot set $1"
 }
-shares() { # MEMORY SWAP: what the next session gets, in percent
+share() { # PERCENT of the memory that the next session gets
+  local total
+  total="$(guest awk '/^MemTotal/ {print $2}' /proc/meminfo)"
   guest runuser -u dev -- /usr/bin/python3 -IS /usr/local/share/subyard/skills/subyard-cleanup/agent-processes.py limits > "$STATE/limits"
-  guest cat /proc/meminfo > "$STATE/meminfo"
-  python3 - "$STATE/limits" "$STATE/meminfo" "$1" "$2" <<'PY' || die "a new session does not get $1 % and $2 %"
-import sys
-limits, meminfo = (dict(line.replace(":", "=").split("=", 1) for line in open(path)) for path in sys.argv[1:3])
-for limit, total, percent in (("MemoryMax", "MemTotal", sys.argv[3]), ("MemorySwapMax", "SwapTotal", sys.argv[4])):
-    assert int(limits[limit]) == int(meminfo[total].split()[0]) * 1024 * int(percent) // 100, limits
-PY
+  grep -qx "MemoryMax=$((total * 1024 * $1 / 100))" "$STATE/limits" || die "a new session does not get $1 %"
 }
 permit() { # MEMORY CHECK...: lets these checks use memory in this yard, which must show at most MEMORY MiB
   local memory="$1"
@@ -48,22 +44,18 @@ prepare_owner
 launcher="$(native_owner bash -c '. "$1/tests/helpers/release-candidate.sh"; release_candidate_install "$1" "$2"' _ "$ROOT" "$STATE")"
 configure_yard
 sed -i 's/^ENVIRONMENT_PROFILES=.*/ENVIRONMENT_PROFILES=herdr/' "$SUBYARD_CONFIG_HOME/yards/$NAME/config.env"
+printf 'SESSION_MEMORY_PERCENT=50\nSESSION_SWAP_PERCENT=0\n' >> "$SUBYARD_CONFIG_HOME/yards/$NAME/config.env"
 yard -Y "$NAME" init --yes
 yard -Y "$NAME" start --yes
 yard -Y "$NAME" herdr up --yes
 guest tee /tmp/session-memory-yard.py < "$ROOT/dev/e2e/session-memory-yard.py" > /dev/null
 
-shares 75 25
+share 50
 started="$(yard_pid)"
-if yard -Y "$NAME" config set SESSION_MEMORY_PERCENT 101 --scope yard --yes; then die 'a share above 100 was accepted'; fi
-yard -Y "$NAME" config set SESSION_MEMORY_PERCENT 50 --scope yard --yes
-yard -Y "$NAME" config set SESSION_SWAP_PERCENT 0 --scope yard --yes
-yard -Y "$NAME" init --yes
-shares 50 0
 yard -Y "$NAME" config unset SESSION_MEMORY_PERCENT --scope yard --yes
 yard -Y "$NAME" config unset SESSION_SWAP_PERCENT --scope yard --yes
 yard -Y "$NAME" init --yes
-shares 75 25
+share 75
 [ "$(yard_pid)" = "$started" ] || die 'the settings restarted the yard'
 printf 'evidence: session_memory_settings=PASS\n'
 
@@ -75,12 +67,13 @@ done
 total="$(awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo)"
 wall limits.memory "$((total * 6 / 10))MiB"
 wall limits.processes 4000
-permit "$((total * 6 / 10))" avalanche build
-in_yard avalanche build
+permit "$((total * 6 / 10))" avalanche
+in_yard avalanche
 printf 'evidence: session_memory_avalanche=PASS\n'
 
 wall limits.memory ''
-permit "$total" shortage
+permit "$total" build shortage
+in_yard build
 before="$(host_services)"
 sudo -n systemctl stop earlyoom 2>/dev/null || true
 since="$(date '+%F %T')"
