@@ -251,7 +251,8 @@ func DeliverGrants(ctx context.Context, runner CommandRunner, incus, configHome,
 	}
 	var result error
 	for _, instance := range instances {
-		if strings.EqualFold(instance.Status, "running") && supportedBrokerSpoolSchema(instance.testVMSpoolSchema()) {
+		if strings.EqualFold(instance.Status, "running") && supportedBrokerSpoolSchema(instance.testVMSpoolSchema()) &&
+			!instance.testVMsDisabled() {
 			result = errors.Join(result, PushGrants(ctx, runner, incus, instance.Project, instance.Name, list.Payload))
 		}
 	}
