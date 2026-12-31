@@ -1076,7 +1076,8 @@ yard -Y <yard> config set SESSION_MEMORY_PERCENT 60 --scope yard
 yard -Y <yard> init
 ```
 
-`yard init` applies a change without a restart; it holds for sessions that start afterwards. The limit
+`yard init` applies a change without a restart; it holds for sessions that start afterwards, and until
+then the change is listed as a pending init-owned setting. The limit
 counts the page cache too, but the kernel drops cached files before it ends a session. Files in a
 tmpfs such as `/dev/shm` cannot be dropped and count like other memory.
 
@@ -1088,8 +1089,11 @@ tmpfs such as `/dev/shm` cannot be dropped and count like other memory.
   with `no memory limit`.
 - **When the whole host runs out of memory,** sessions are marked so that the kernel and `earlyoom` choose
   their processes before services.
-- **Not covered:** Docker containers that a session starts, other coding tools, and sessions that were
-  already running at the update.
+- **Where it ends:** all sessions of a shared Claude or Codex daemon have one limit together, and so has
+  everything in a tmux server that an agent started. Not covered are Docker containers that a session
+  starts, coding tools without this hook, and sessions that were already running at the update.
+- **An agent in a user service** still ends when that service stops or ends, unless the service keeps
+  its processes (`KillMode=process`).
 
 ### Commit and push approval prompts
 

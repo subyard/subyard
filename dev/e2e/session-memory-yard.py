@@ -2,7 +2,7 @@
 """In `yard shell` of the session-memory lane: a session that uses too much memory ends alone.
 
 A copy of Python stands for the client and calls the installed hook. Every process that fills memory ends by itself
-after LIFE seconds; the lane script checks that the yard has its own limits before the avalanche."""
+after LIFE seconds. Nothing starts outside the disposable yard that the lane script has marked for exactly this check."""
 import contextlib
 import json
 import os
@@ -12,6 +12,7 @@ import re
 import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,8 @@ import time
 HELPER = '/usr/bin/python3 -IS /usr/local/share/subyard/skills/subyard-cleanup/agent-processes.py'
 FS = '/sys/fs/cgroup'
 LIFE = 120
+# Written by root of the lane, for one yard and for the checks whose limits it has just set.
+PERMIT = Path('/run/subyard-session-memory-lane.json')
 USER = os.getuid()
 MANAGER = {'XDG_RUNTIME_DIR': f'/run/user/{USER}', 'DBUS_SESSION_BUS_ADDRESS': f'unix:path=/run/user/{USER}/bus'}
 SERVICE = 'session-memory-service'
@@ -37,12 +40,19 @@ for _ in range(3):
         time.sleep(.3)
 time.sleep(max(0, end - time.time()))
 '''
-HOG = '''import sys, time
+# Tells in a file how far it came.
+HOG = '''import os, sys, time
 end, kept = float(sys.argv[1]), []
+def tell(text):
+    with open(f'hog-{os.getpid()}', 'w') as stream:
+        stream.write(text)
+tell('started')
 for _ in range(int(sys.argv[2])):
     kept.append(bytearray(b'x') * (1 << 20))
     time.sleep(.004)
+tell('reached')
 time.sleep(max(0, end - time.time()))
+tell('ended')
 '''
 
 
@@ -63,6 +73,23 @@ def count(script):
 def meminfo(name):
     """MiB that this machine shows."""
     return int(re.search(rf'{name}: +(\d+)', read('/proc/meminfo'))[1]) >> 10
+
+
+def admit(check):
+    """Refuses, before any memory is used, unless this is the lane's own yard with its limits."""
+    permit = json.loads(read(PERMIT) or '{}')
+    owner = os.lstat(PERMIT) if permit else None
+    name = json.loads(read('/etc/subyard/guest-runtime.json') or '{}').get('target', {}).get('yard', {}).get('name', '')
+    tasks = read(f'{FS}/pids.max')
+    refusals = [text for text, refused in (
+        ('no permit of the session-memory lane', not permit or owner.st_uid != 0 or not stat.S_ISREG(owner.st_mode)),
+        ('the permit is for another machine', permit.get('machine') != read('/etc/machine-id')),
+        ('the permit is for another check', check not in permit.get('checks', ())),
+        ('not the disposable yard of the lane', not re.fullmatch('stop-[a-z0-9]{6}', name) or name != permit.get('yard')),
+        ('the yard shows more memory than the lane set', not 0 < meminfo('MemTotal') <= permit.get('memory', 0)),
+        ('the yard has no limit of processes', not tasks.isdecimal() or int(tasks) > 4000)) if refused]
+    if refusals:
+        sys.exit(f'session-memory-yard.py {check}: refused: {"; ".join(refusals)}')
 
 
 def until(condition, seconds, text):
@@ -96,7 +123,11 @@ class Session:
         return (self.home / 'answer').read_text().strip()
 
     def start(self, script, *arguments, life=LIFE):
-        self.run(f'setsid python3 {self.home / script} {time.time() + life} {" ".join(map(str, arguments))} > /dev/null 2>&1 &')
+        self.run(f'cd {self.home}; setsid python3 {self.home / script} {time.time() + life} {" ".join(map(str, arguments))} > /dev/null 2>&1 &')
+
+    def hogs(self):
+        """What each hog of this session told last."""
+        return [path.read_text() for path in self.home.glob('hog-*')]
 
     def alive(self):
         return not select.select([self.fd], [], [], 0)[0]
@@ -200,9 +231,13 @@ def check_build(root):
     size, sessions = meminfo('MemTotal'), []
     with surviving(sessions):
         sessions.append(session := Session(root, 'build', in_terminal))
-        session.start('hog.py', size * 64 // 100, life=40)
-        session.run(f'dd if=/dev/zero of=big bs=1M count={size // 2} 2> /dev/null; for i in 1 2 3; do cat big > /dev/null; done; rm big')
-        until(lambda: not count('hog.py'), 60, 'the build did not end')
+        session.start('hog.py', size * 64 // 100, life=90)
+        until(lambda: session.hogs() == ['reached'], 60, 'the build did not reach its memory')
+        traffic = session.run(f'set -e; cd {session.home}; dd if=/dev/zero of=big bs=1M count={size // 2} 2> dd.log || {{ cat dd.log; exit 1; }}; '
+                              'stat -c %s big; for i in 1 2 3; do cat big > /dev/null; done; rm big; echo ok')
+        assert traffic.split() == [str(size // 2 << 20), 'ok'], traffic
+        until(lambda: not count('hog.py'), 90, 'the build did not end')
+        assert session.hogs() == ['ended'], session.hogs()
         events = dict(line.split() for line in read(f'{session.group}/memory.events').splitlines())
         print(f'build: peak {int(read(f"{session.group}/memory.peak")) >> 20} of {session.limit[0] >> 20} MiB, events {events}')
         assert session.alive() and events['oom'] == '0'
@@ -221,6 +256,8 @@ def check_shortage(root):
         while time.monotonic() < deadline:
             lowest, ended = min(lowest, meminfo('MemAvailable')), hogs - count('hog.py')
             time.sleep(.5)
+        started = sum(len(session.hogs()) for session in sessions)
+        assert started == hogs, f'only {started} of {hogs} processes started'
         print(f'shortage: lowest available {lowest} MiB; {ended} of {hogs} processes ended; sessions alive: {[session.alive() for session in sessions]}')
         print(output(*HELPER.split(), 'status'), flush=True)
         assert ended, 'the fixture did not reach a shortage'
@@ -230,6 +267,7 @@ def main():
     os.environ.update({name: value for name, value in MANAGER.items() if name not in os.environ})
     signal.alarm(300)
     for check in sys.argv[1:]:
+        admit(check)
         with tempfile.TemporaryDirectory(prefix='session-memory-', ignore_cleanup_errors=True) as name:
             {'avalanche': check_avalanche, 'build': check_build, 'shortage': check_shortage}[check](Path(name))
         print(f'ok: {check}', flush=True)
