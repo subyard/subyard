@@ -985,6 +985,15 @@ def discover(github, workflow, request, retry_until=None):
     return next(iter(matches.values()), None)
 
 
+def approval_refused(github, run):
+    """Whether a reviewer refused the run's environment approval; False when GitHub does not tell."""
+    try:
+        reviews = github.api(f"actions/runs/{run['id']}/approvals")
+    except ValueError:
+        return False
+    return any(review["state"] == "rejected" for review in reviews)
+
+
 def dispatch(github, workflow, inputs, state, path, asynchronous=False):
     request = state["request"]
     if not state.get("dispatch_started"):
@@ -1035,6 +1044,7 @@ def dispatch(github, workflow, inputs, state, path, asynchronous=False):
             print("RUN " + run["html_url"], flush=True)
             try:
                 last_report = 0
+                announced = waiting = None  # Run attempts.
                 while True:
                     try:
                         run = github.api(f"actions/runs/{run['id']}", retry_until=time.monotonic() + 120)
@@ -1051,11 +1061,23 @@ def dispatch(github, workflow, inputs, state, path, asynchronous=False):
                         state["github_updated_at"] = run.get("updated_at")
                         state["status"] = "passed" if run["conclusion"] == "success" else run["conclusion"]
                         write_json(path, state)
+                        # A refusal ends the attempt straight from waiting. GitHub may list reviews of
+                        # earlier attempts too, so an attempt that was approved and ran does not ask.
+                        if (run["conclusion"] == "failure" and waiting == run["run_attempt"]
+                            and approval_refused(github, run)):
+                            raise ValueError("the approval was refused on GitHub and this attempt published nothing; "
+                                             "settle the reason with the reviewer first, a repeated command only asks again")
                         if run["conclusion"] != "success":
                             raise ValueError("workflow failed/cancelled; repeat the same command to rerun it"
                                              + (", or change the publication decisions to start a new request"
                                                 if workflow == "release-publish.yml" else ""))
                         return run
+                    waiting = run["run_attempt"] if run["status"] == "waiting" else None
+                    if waiting and announced != waiting:
+                        announced = waiting
+                        print("APPROVAL-REQUIRED " + run["html_url"]
+                              + (f" compare=https://github.com/{github.repository}/compare/master...{state['commit']}"
+                                 if state.get("commit") else ""), flush=True)
                     if time.monotonic() - last_report >= 60:
                         print(f"WAIT run={run['id']} attempt={run['run_attempt']} status={run['status']}", flush=True)
                         last_report = time.monotonic()
@@ -1889,6 +1911,7 @@ def main():
             workflow_ref, refusals = select_workflow_ref(github, identity["version"], identity["commit"], args.workflow_ref)
             refuse(refusals)
             state = {"request": str(uuid.uuid4()), "workflow_ref": workflow_ref, "inputs": inputs}
+        state["commit"] = identity["commit"]
         write_json(path, state)
         run = dispatch(github, "release-publish.yml", inputs, state, path)
         state.setdefault("next_action_at", utc_now())

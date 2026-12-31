@@ -136,6 +136,8 @@ Repository settings the workflow expects:
   required status checks `verify`, `compatibility` and `native-engine-arm64` without "require
   branches to be up to date", "Do not require status checks on creation" enabled, force pushes
   and deletions blocked, no bypass for the GitHub App;
+- "Require review from Code Owners" in that ruleset: a pull request that changes a path in
+  [CODEOWNERS](../.github/CODEOWNERS) merges only after the owner's approving review;
 - merge options: squash merging only, squash commit message "Pull request title", auto-merge
   allowed, head branches deleted after merge, merge queue disabled.
 

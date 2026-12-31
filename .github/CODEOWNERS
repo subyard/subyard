@@ -1,0 +1,27 @@
+# Changes that need the owner's review before a merge: what other agents obey, what CI runs,
+# and what gets released and installed. The last matching line wins; a line without an owner
+# takes its paths out.
+
+# CI, and this file.
+/.github/ @Dmitry-Borodin
+
+# Shipped agent skills, policies and hooks, and this repository's agent instructions.
+/config/skills/core/ @Dmitry-Borodin
+/config/agents/ @Dmitry-Borodin
+/config/agents/*/tests/
+/.agents/ @Dmitry-Borodin
+/.claude/ @Dmitry-Borodin
+# Agents also obey a new file of these names in any directory.
+AGENTS.md @Dmitry-Borodin
+CLAUDE.md @Dmitry-Borodin
+
+# Installer and update.
+/scripts/install-runtime-release.sh @Dmitry-Borodin
+/dev/bootstrap-runtime.sh @Dmitry-Borodin
+/internal/adapters/releaseruntime/ @Dmitry-Borodin
+/internal/adapters/releaseruntime/*_test.go
+/internal/adapters/releaseruntime/testdata/
+
+# Release tooling.
+/dev/release.sh @Dmitry-Borodin
+/dev/release-publication.py @Dmitry-Borodin
