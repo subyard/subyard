@@ -1773,6 +1773,8 @@ visibility and never blocks a rebuild. Unresolved incidents are retained. Resolv
 retained for 30 days, with a 512 MiB cap across resolved artifacts. Structured events are retained
 for 90 days with a 128 MiB cap; events belonging to an incident that is still retained are protected
 from event rotation, so its complete generation timeline remains available with the artifact.
+The sink appends new events to the log. It rotates the archive and rebuilds the log from it at the
+first sync of an hour, with a new incident, and for events that arrive late or again.
 
 ## Isolation boundary
 

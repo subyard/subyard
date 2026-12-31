@@ -1,5 +1,10 @@
 # Release notes
 
+## Unreleased
+
+- `subyard-test-vms-host-sink.service` no longer fails every minute when a yard without test VMs runs an older
+  worker, and it no longer reads the whole event archive every minute.
+
 ## 0.46.0
 
 - With the `user-skills` profile, agents in the yard can switch a single skill off and on. In an existing yard this
