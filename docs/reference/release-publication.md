@@ -27,7 +27,7 @@ dev/release.sh publish --candidate rRUN_ID-aATTEMPT [--level full --level-reason
 | `prepare` | Dispatches `release.yml` on the pinned commit, downloads its artifact, then dispatches `release-vm.yml` for every hosted check. Prints `CANDIDATE ID DIRECTORY`. |
 | `accept` | Waits up to six hours for the hosted checks (`--ci-wait-seconds`, `0` for a snapshot, at most 86400), then counts their results and prints `ACCEPTANCE open=CHECK status=STATUS` for each check that blocks acceptance. Exits 0 when every required check passed. Runs no check. |
 | `retry-hosted` | Reruns the failed, cancelled and timed-out jobs of the hosted run once it finished. |
-| `publish` | Dispatches `release-publish.yml`, whose `accept` job decides acceptance from CI results and whose `publish` job tags and publishes. Waits for the run and verifies the published release. |
+| `publish` | Dispatches `release-publish.yml`, whose `accept` job decides acceptance from CI results, whose `sign` job signs after the owner's approval and whose `publish` job tags and publishes. Waits for the run and verifies the published release. |
 
 ### Preparation
 
@@ -243,8 +243,9 @@ publication. A deferral cannot waive CI or VM gates.
 The `accept` job of `release-publish.yml` runs on a clean runner from the candidate's own checkout
 (full history, so release tags decide the level), with `actions: read` and no write permission:
 
-1. downloads and verifies the successful preparation run/attempt and its artifact, and refuses unless
-   the checkout is the candidate commit;
+1. writes the commit and its comparison with `master` to the job summary, then downloads and verifies
+   the successful preparation run/attempt and its artifact, and refuses unless that run built the
+   candidate commit and the checkout is that commit;
 2. builds the acceptance output from the prepared assets and counts the CI-prepared checks;
 3. counts the hosted results of the dispatched `hosted_request` and its nested retry chain, without
    waiting;
@@ -257,8 +258,9 @@ The `accept` job of `release-publish.yml` runs on a clean runner from the candid
 6. uploads `release-acceptance-ATTEMPT` with `attestation.json`, `acceptance/receipt.json` and the
    job log for 90 days, and writes the result lines to the job summary.
 
-The `publish` job runs only after `accept` succeeded, in the `release` environment. It downloads that
-artifact and the preparation, checks out the candidate commit and runs its own `publish-ci`, which
+The `sign` job runs after `accept` succeeded, in the `release` environment: this is where the run
+waits for the owner. The `publish` job runs after it, without the environment or its secret. It
+downloads the acceptance artifact, the [signature](#release-signature) and the preparation, checks out the candidate commit and runs its own `publish-ci`, which
 validates the attestation again, applies the same CI-only rule, rechecks the preparation policy and
 every hosted job on GitHub, and only then mutates anything. Repeating `publish` after a failed run
 reruns the whole workflow with the same inputs, so `accept` reads the hosted results again; a hosted
@@ -303,7 +305,7 @@ decisions can be chosen before the first `publish`.
 ## Publication and recovery
 
 Publication validates evidence before creating an annotated stable tag bound to the candidate ID,
-identity manifest hash and source commit. Before that it [signs the release](#release-signature).
+identity manifest hash and source commit, once the `sign` job [signed the release](#release-signature).
 It creates an owned draft, uploads missing assets, verifies
 the complete remote inventory and downloaded bytes, publishes, then verifies the immutable release,
 ref and assets again. Installer/updater discovery sees only the completed published release.
@@ -331,7 +333,7 @@ Immutable releases must already be enabled. A mutable published release or expir
 artifact blocks success; preserve state for investigation. Never roll back a published release,
 rebuild accepted bytes or substitute another preparation run.
 
-The publishing job runs in the `release` GitHub environment, whose deployment branches are
+The `sign` job runs in the `release` GitHub environment, whose deployment branches are
 `master` and `release/**`. [Workflow ref selection](#workflow-ref-selection) refuses other branches
 before dispatch, because the environment would fail such a run before its first step.
 
@@ -340,8 +342,9 @@ before dispatch, because the environment would fail such a run before its first 
 When the `release` environment has the repository owner as required reviewer, `publish` waits after
 `accept` for one approval per attempt. The command then prints
 `APPROVAL-REQUIRED RUN_URL compare=COMPARE_URL` and keeps waiting; the agent passes both links to the
-owner. The owner opens the comparison of the candidate commit with `master`: a release from `master`
-shows no commits, a hotfix only its reviewed fixes. Then the owner opens the run and selects
+owner. The owner opens the run. Its summary names the commit, the comparison with `master` and, in the
+`ACCEPTED` line, the version; a link from anyone else is not needed. The comparison of a release from
+`master` shows no commits, of a hotfix only its reviewed fixes. Then the owner selects
 **Review deployments**, `release` and **Approve and deploy**. A refusal ends the attempt as failed
 without publishing; settle its reason before repeating the command, which asks again.
 
@@ -356,8 +359,7 @@ never substitute current branch HEAD.
 
 ### Release signature
 
-The publishing job adds two files to the release, after every check and before it changes anything on
-GitHub:
+The `sign` job makes two files that the release carries besides the prepared ones:
 
 - `subyard-VERSION.release.json`: kind, repository, version, commit, candidate and the SHA-256 of
   every release file;
@@ -369,8 +371,16 @@ requested version, and with matching files. The accepted public keys are in
 The first one is the working key, and publication accepts no other signer; hosts accept every listed
 key. The private working key is the secret `RELEASE_SIGNING_KEY` of the `release` environment (the
 whole PEM file), so a job gets it only after the owner's approval. The spare private key stays
-offline, outside GitHub and every yard. A missing or wrong secret refuses before anything changes;
-correct it and repeat the command. Repeating after an interruption gives the same two files.
+offline, outside GitHub and every yard.
+
+Any code in the job that holds the key could take it. Therefore `sign` runs only
+`dev/release-signing.py` from the workflow's commit, with the standard library, `gh` and `openssl`, and
+only pinned GitHub actions beside it. The script takes nothing from the other jobs. It checks the
+preparation run and its workflow, refuses unless that run was built from the commit of the publication
+run, downloads the candidate and computes the file hashes itself, and verifies its signature with the
+working public key. `publish` checks the signature against the candidate it is about to publish before it
+changes anything on GitHub. A missing or wrong secret also refuses before that; correct it and repeat the
+command. Repeating gives the same two files.
 
 No signature is needed for `--rollback`, `--offline` and a `file://` `YARD_RELEASE_BASE_URL`, which
 use files already on the host. `--version` up to 0.46.0, the last release without a signature, prints
@@ -387,7 +397,7 @@ openssl pkey -in release-key.pem -pubout
 | --- | --- |
 | Planned rotation, or working key lost | Put the spare key first, remove the old working key and add a new spare; the secret becomes the old spare key. |
 | Working key stolen | The same, at once. A host accepts the stolen key until it has this release. |
-| Both keys lost | Hosts refuse every later release; each must run the installer of a new one by hand. |
+| Both keys lost | Acceptance refuses a new working key, so the owner must first review a change of that check. No host can update: each needs a new installation. |
 
 Acceptance refuses a working key that the previous release does not list, because its hosts could not
 update. It checks only that release: a host from before the spare key was added refuses the release that

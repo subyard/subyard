@@ -2172,6 +2172,7 @@ ordinary candidate inspection. An equal version keeps the ordinary same-release 
 Before a file of an `https://` release enters the cache, update verifies the
 [release signature](reference/release-publication.md#release-signature) and takes the file hashes from
 it. A release without a valid one is refused and changes nothing; a download failure is reported as such.
+Releases up to 0.46.0 have no signature and need `--version`; `YARD_RELEASE_VERSION` alone is refused.
 
 ### Yard-scoped release gate
 Mutating commands consult the release gate (`internal/cli/admission.go`,

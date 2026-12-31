@@ -26,3 +26,4 @@ CLAUDE.md @Dmitry-Borodin
 # Release tooling.
 /dev/release.sh @Dmitry-Borodin
 /dev/release-publication.py @Dmitry-Borodin
+/dev/release-signing.py @Dmitry-Borodin

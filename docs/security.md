@@ -65,8 +65,8 @@ can bypass the policy that `yard security` is designed to verify.
 
 ## Origin of updates
 
-`yard update` installs a release from GitHub only with a signature by Subyard's release key, which the
-publishing job gets after the owner approves that release. Someone who can only change files, tags or
+`yard update` installs a release from GitHub only with a signature by Subyard's release key, which one
+CI job gets after the owner approves that release. Someone who can only change files, tags or
 releases on GitHub cannot give a host another version; at most they can hide a new release. A refusal
 leaves the current version active.
 
@@ -75,7 +75,9 @@ The signature does not protect:
 - the first installation and every rerun of the downloaded installer, which could be false itself;
   [check it by hand](reference/release-publication.md#release-signature);
 - the update from 0.46.0 or older, because those versions do not check, also after a rollback to them;
-- against a harmful change that the owner approved: it is signed like any other;
+- against harmful code that was merged: the signature proves where the release comes from and that the
+  owner approved publishing it, not that its code is harmless. Most product changes are merged without the
+  owner's own review and reach the hosts with the next release;
 - `--version` up to 0.46.0, which only warns, and files the operator supplies with `--offline` or a
   `file://` source;
 - against a stolen key, until the host has the release that withdraws it.
