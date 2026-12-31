@@ -372,7 +372,7 @@ class Test(unittest.TestCase):
         ask_inner(f"""{self.job('child')} & until [ -s child ]; do sleep .01; done
             echo '{{}}' | {self.hook_command}; setsid {self.job('before')} &""")
         outer = self.agent(source=None)
-        self.run_in(outer, f"""export XDG_RUNTIME_DIR=/run/user/$UID; systemd-run --user --scope -q {self.job('scoped')} &
+        self.run_in(outer, f"""export XDG_RUNTIME_DIR=/run/user/$UID; systemd-run --user --scope --expand-environment=no -q {self.job('scoped')} &
             ./claude client < input > /dev/null 2>&1 & echo $! > inner; {self.job('early')} &
             ./claude tool > /dev/null 2>&1 &
             until [ -s scoped ] && [ -s before ] && [ -s early ] && [ -s pid ]; do sleep .01; done
