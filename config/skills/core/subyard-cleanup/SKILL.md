@@ -16,7 +16,7 @@ with a separate command that spells the path out. To empty a directory, use soft
 its entries one by one. Never infer safety from name/age/size or delete `/tmp` wholesale.
 
 `python3 /usr/local/share/subyard/skills/subyard-cleanup/agent-processes.py status` lists running
-agents and the processes that agents left. End one with `kill PID`, only when you know it is
+agents, the processes that agents left and recent sessions that ran out of memory. End one with `kill PID`, only when you know it is
 yours or the operator asks. `kill $!` ends one process of a pipeline, not the whole job.
 
 Review the hard-cleanup operation plan before confirming.

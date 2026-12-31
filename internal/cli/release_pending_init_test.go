@@ -333,7 +333,7 @@ func TestPendingInitReadsInstalledIntegrationsOfNewerReleases(t *testing.T) {
 }
 
 func TestPendingInitListsInstalledGuestReceipts(t *testing.T) {
-	fixture := newPendingInitFixture(t, false, map[string]string{"default": "WEB_PREVIEW_HOST_PORT=9090\nENVIRONMENT_PROFILES='sample  extra'\n"})
+	fixture := newPendingInitFixture(t, false, map[string]string{"default": "WEB_PREVIEW_HOST_PORT=9090\nENVIRONMENT_PROFILES='sample  extra'\nSESSION_MEMORY_PERCENT=60\n"})
 	incus := fixture.cli.options.Incus.(*testkit.Incus)
 	for key, instance := range incus.Instances {
 		// A previously installed preview helper makes the receipts authoritative.
@@ -342,7 +342,8 @@ func TestPendingInitListsInstalledGuestReceipts(t *testing.T) {
 	}
 	executor := fixture.cli.options.Executor.(installedSettingsExecutor)
 	executor.profiles = []string{"sample", "extra"}
-	executor.guest = map[string]string{"WEB_PREVIEW_HOST_PORT": "8080", "ENVIRONMENT_PROFILES": "sample extra", "ALLOWS_CODING_TOOLS": "true", "DEV_USER": "dev"}
+	executor.guest = map[string]string{"WEB_PREVIEW_HOST_PORT": "8080", "ENVIRONMENT_PROFILES": "sample extra", "ALLOWS_CODING_TOOLS": "true", "DEV_USER": "dev",
+		"SESSION_MEMORY_PERCENT": "", "SESSION_SWAP_PERCENT": ""}
 	fixture.cli.options.Executor = executor
 	plan, err := fixture.cli.inspectPendingInit(context.Background(), fixture.cli.env["SUBYARD_CONFIG_HOME"])
 	if err != nil {
@@ -351,13 +352,14 @@ func TestPendingInitListsInstalledGuestReceipts(t *testing.T) {
 	want := []string{
 		pendingInitHeading,
 		"  yard default:",
+		"    SESSION_MEMORY_PERCENT  (unset) -> 60",
 		"    WEB_PREVIEW_HOST_PORT  8080 -> 9090",
 	}
 	if got := plan.lines(); !slices.Equal(got, want) {
 		t.Fatalf("guest receipt listing:\n%s", strings.Join(got, "\n"))
 	}
 	// Equal receipts leave the release repair exactly as upstream plans it.
-	executor.guest["WEB_PREVIEW_HOST_PORT"] = "9090"
+	executor.guest["WEB_PREVIEW_HOST_PORT"], executor.guest["SESSION_MEMORY_PERCENT"] = "9090", "60"
 	fixture.cli.options.Executor = executor
 	if plan, err = fixture.cli.inspectPendingInit(context.Background(), fixture.cli.env["SUBYARD_CONFIG_HOME"]); err != nil || len(plan.pendingYards()) != 0 {
 		t.Fatalf("current guest receipts reported pending: %v %v", plan.lines(), err)

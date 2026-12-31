@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import signal
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 
 BRIDGE = Path(__file__).resolve().parents[1] / 'core/subyard-agent-bridge/bridge.py'
@@ -37,6 +39,7 @@ if (scopes / 'offline').exists():
 
 if Path(__file__).name == 'systemd-run':
     unit = scopes / next(arg[7:] for arg in args if arg.startswith('--unit='))
+    (scopes.parent / 'launch').write_text('\n'.join([os.environ['XDG_RUNTIME_DIR'], os.environ['DBUS_SESSION_BUS_ADDRESS'], *args]))
     gate = os.environ.get('BRIDGE_TEST_SCOPE_GATE')
     if gate:
         Path(gate + '.pid').write_text(str(os.getpid()))
@@ -90,6 +93,7 @@ if 'show' in args:
         time.sleep(2)
     print('LoadState=loaded\nActiveState=active\nControlGroup=/fixture' if pid else
           'LoadState=not-found\nActiveState=inactive\nControlGroup=')
+    print('Result=' + ('oom-kill' if (scopes / 'oom').exists() else 'success'))
 elif pid and not (scopes / 'busy').exists():
     unit.unlink(missing_ok=True)
     try:
@@ -2018,6 +2022,24 @@ main()
             if process_alive(pid):
                 os.kill(pid, signal.SIGCONT)
 
+    def test_worker_gets_the_session_limit_and_needs_no_bus_variables(self):
+        for name in ('XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'):
+            self.env.pop(name, None)
+        # Skills of its own, so that the settings of this machine do not matter.
+        skills, limits = self.root / 'skills', self.root / 'limits.json'
+        shutil.copytree(BRIDGE.parent, skills / BRIDGE.parent.name)
+        (skills / 'subyard-cleanup').mkdir()
+        source = (BRIDGE.parents[1] / 'subyard-cleanup/agent-processes.py').read_text()
+        (skills / 'subyard-cleanup/agent-processes.py').write_text(source.replace('/etc/subyard/session-limits.json', str(limits)))
+        limits.write_text('{"memory": "50", "swap": "0"}')
+        with patch.dict(globals(), BRIDGE=skills / BRIDGE.parent.name / BRIDGE.name):
+            self.done(self.start('codex', 'complete'))
+        runtime, bus, *arguments = (self.root / 'launch').read_text().splitlines()
+        self.assertEqual((runtime, bus), (f'/run/user/{os.getuid()}', f'unix:path=/run/user/{os.getuid()}/bus'))
+        total = int(re.search(r'MemTotal: +(\d+)', Path('/proc/meminfo').read_text())[1]) * 1024
+        self.assertLessEqual({f'--property=MemoryHigh={total // 2 * 95 // 100}', f'--property=MemoryMax={total // 2}', '--property=MemorySwapMax=0', '--property=OOMPolicy=kill'},
+                             set(arguments[:arguments.index('--')]))
+
     def test_stop_cleans_descendant_after_bridge_crash(self):
         for new_session in (False, True):
             with self.subTest(new_session=new_session):
@@ -2069,6 +2091,16 @@ main()
         old = self.state(root)
         os.kill(old['pid'], signal.SIGKILL)
         self.until(lambda: json.loads(self.cli('status', root).stdout)['status'] == 'failed')
+        (self.scopes / 'oom').touch()
+        for command in (['status', root], ['wait', root, '--timeout', '5'], ['list', self.root, '--json']):
+            answer = json.loads(self.cli(*command, success=command[0] != 'wait').stdout)
+            self.assertIn('ran out of memory', (answer[0] if command[0] == 'list' else answer)['error'])
+        slow_probe, started = self.scopes / 'slow-probe', time.monotonic()
+        slow_probe.touch()
+        self.cli('wait', root, '--timeout', '0', success=False)
+        self.assertLess(time.monotonic() - started, 1)
+        slow_probe.unlink()
+        (self.scopes / 'oom').unlink()
         task = self.root / 'recovery.md'
         task.write_text('recovered')
         self.cli('resume', root, '--task', str(task))

@@ -23,11 +23,22 @@ func (runtime Runtime) guestRuntimeFacts() []byte {
 	if profiles == nil {
 		profiles = []string{}
 	}
-	payload, _ := json.Marshal(map[string]any{
+	facts := map[string]any{
 		"version":           runtime.environmentValue("YARD_VERSION"),
 		"yard":              map[string]string{"name": runtime.Yard.YardName, "project": runtime.Yard.IncusProject, "instance": runtime.Yard.YardInstanceName},
 		"selected_profiles": profiles,
-	})
+	}
+	// Only set shares are named: agent-processes.py knows the defaults.
+	shares := map[string]string{}
+	for key, setting := range map[string]string{"memory": "SESSION_MEMORY_PERCENT", "swap": "SESSION_SWAP_PERCENT"} {
+		if value := runtime.environmentValue(setting); value != "" {
+			shares[key] = value
+		}
+	}
+	if len(shares) != 0 {
+		facts["session_limits"] = shares
+	}
+	payload, _ := json.Marshal(facts)
 	return payload
 }
 

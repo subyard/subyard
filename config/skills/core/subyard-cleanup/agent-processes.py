@@ -1,10 +1,12 @@
 #!/usr/bin/python3 -IS
 """End what Claude Code and Codex leave running.
 
-hook          SessionStart: give the agent and its tree their own cgroup and start a watcher
-status        list agents and the processes they left; ends nothing
+hook          SessionStart: give the agent and its tree their own cgroup with a memory limit and start a watcher
+status        list agents, the processes they left and recent sessions that ran out of memory; ends nothing
+limits        print the memory limit of a session as systemd properties
 
-The watcher waits for the agent to end, however it ends, and then ends the rest of its cgroup.
+The kernel ends a session above the limit as a whole. The watcher waits for the agent to end, however it ends,
+and then ends the rest of its cgroup.
 Running agents with their trees and shared daemons are never ended. If the cgroup cannot be made
 at the agent's start, the agent runs as it would without this file.
 """
@@ -12,6 +14,7 @@ import contextlib
 import glob
 import json
 import os
+import re
 import select
 import signal
 import subprocess
@@ -22,10 +25,24 @@ import time
 FS = "/sys/fs/cgroup"
 BUS = f"/run/user/{os.getuid()}/bus"
 MARK = "subyard-agent-"
+SESSION = (MARK, "subyard-bridge-")
+# The group that managed telemetry makes for one measured run, and for nothing else.
+RUN = re.compile("(.*/run-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/workload")
+# One session's share of the memory and swap that this machine shows: the default and the least value. The last
+# finished yard init wrote the settings SESSION_MEMORY_PERCENT and SESSION_SWAP_PERCENT to the file.
+SHARES = {"memory": (75, 10), "swap": (25, 0)}
+LIMITS = "/etc/subyard/session-limits.json"
+# Percent of the limit from where a session is slowed down, so that the kernel has time to write page cache back.
+HIGH = 95
+# Above every service, so that the kernel and earlyoom choose sessions first when the whole host runs out of memory.
+OOM_SCORE_ADJ = 500
 # Lines of a program or script name and exact arguments, shipped in the skill of the profile that owns the daemon.
 SHARED = "/usr/local/share/subyard/skills/*/shared-daemons"
 RULES = set()
 GRACE = 2.0
+# The clients give the hook 5 s. It waits for the watcher's word, whose calls to the user manager share a shorter time.
+HOOK_WAIT, BUS_WAIT = 4.3, 3
+STARTED = time.monotonic()
 CLOCK = os.sysconf("SC_CLK_TCK")
 
 
@@ -49,6 +66,30 @@ def stat(pid):
 
 def boot_ticks():
     return int(time.clock_gettime(time.CLOCK_BOOTTIME) * CLOCK)
+
+
+def log(text):
+    syslog.openlog("subyard-agent-processes")
+    syslog.syslog(text)
+
+
+def limits():
+    """The limit of a new session in bytes; nothing when the operator switched it off."""
+    shares = json.loads(read(LIMITS)) if os.path.exists(LIMITS) else {}
+    if shares.get("memory") == "off":
+        return {}
+    percent = {}
+    for name, (default, least) in SHARES.items():
+        value = str(shares.get(name, default))
+        if not value.isdecimal() or not least <= int(value) <= 100:
+            raise ValueError(f"{LIMITS} has a wrong share of {name}: {value[:20]}")
+        percent[name] = int(value)
+    total = {name: int(value.split()[0]) * 1024 for name, _, value in
+             (line.partition(":") for line in read("/proc/meminfo").splitlines()) if value}
+    if not total["MemTotal"]:
+        raise ValueError("the size of the memory is unknown")
+    limit = total["MemTotal"] * percent["memory"] // 100
+    return {"MemoryHigh": limit * HIGH // 100, "MemoryMax": limit, "MemorySwapMax": total["SwapTotal"] * percent["swap"] // 100}
 
 
 def identity(pid):
@@ -145,6 +186,21 @@ def place(name):
     return FS + "/".join(path[:path.index(own) + 1]) if own and alive(name) else None
 
 
+def limited(pid):
+    """The group whose memory limit ends this process together with everything else in it."""
+    group = FS + cgroup(pid)
+    while group.startswith(f"{FS}/"):
+        if read(f"{group}/memory.max").strip() not in ("", "max") and read(f"{group}/memory.oom.group").strip() == "1":
+            return group
+        group = os.path.dirname(group)
+    return None
+
+
+def step_out(pid):
+    """Move this watcher to the group of what started the agent, so that the agent's limit does not end it."""
+    write(f"{FS}{cgroup(int(stat(pid)[1]))}/cgroup.procs", os.getpid())
+
+
 def members(group):
     """Processes of the group, without inner groups whose own agent still runs."""
     pids = set()
@@ -185,11 +241,30 @@ def sweep(group, before=float("inf")):
     finish(rest)
 
 
+def remaining():
+    """Seconds that the user manager still has for its answers."""
+    if (seconds := STARTED + BUS_WAIT - time.monotonic()) <= 0:
+        raise subprocess.TimeoutExpired("the user manager", BUS_WAIT)
+    return seconds
+
+
+def bus(*command):
+    return subprocess.run(command, check=True, timeout=remaining(), capture_output=True, text=True,
+                          env={"DBUS_SESSION_BUS_ADDRESS": f"unix:path={BUS}", "XDG_RUNTIME_DIR": os.path.dirname(BUS)}).stdout
+
+
 def manager(method, *arguments):
-    subprocess.run(["/usr/bin/busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
-                    "org.freedesktop.systemd1.Manager", method, *map(str, arguments)], check=True, timeout=3,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   env={"DBUS_SESSION_BUS_ADDRESS": f"unix:path={BUS}"})
+    bus("/usr/bin/busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager", method, *map(str, arguments))
+
+
+def owner(origin):
+    """The unit of the user manager that the agent must not leave, because it ends its own processes or limits their memory."""
+    found = re.match(rf"(.*/user@{os.getuid()}\.service/(?:[^/]+/)*?([^/]+\.(service|scope)))(?:/|$)", origin)
+    # Herdr, for one, keeps its terminals with KillMode=process.
+    return found[2] if found and (
+        read(f"{FS}{found[1]}/memory.max").strip() not in ("", "max") or
+        found[3] == "service" and bus("/usr/bin/systemctl", "--user", "show", "-P", "KillMode", found[2]).strip() not in ("process", "none")) else None
 
 
 def attach(scope, pids):
@@ -201,59 +276,164 @@ def attach(scope, pids):
             attach(scope, pids[half:])
 
 
+def scope(name, values):
+    """A group from the user's service manager, which can take a process over from a group of root."""
+    properties = [("PIDs", "au", 1, name.split("-")[2]), ("Delegate", "b", "true"), ("CollectMode", "s", "inactive-or-failed")]
+    properties += [(key, "t", value) for key, value in values.items()]
+    if values:
+        properties.append(("OOMPolicy", "s", "kill"))
+    manager("StartTransientUnit", "ssa(sv)a(sa(sv))", f"{name}.scope", "fail", len(properties), *sum(properties, ()), 0)
+    while not (group := place(name)):
+        time.sleep(min(0.01, remaining()))
+    return group
+
+
+def reason(error):
+    if isinstance(error, subprocess.TimeoutExpired):
+        return f"the user manager did not answer in {BUS_WAIT} s"
+    return (getattr(error, "stderr", None) or f"{type(error).__name__}: {error}").strip()
+
+
 def enter(name):
-    """Move the agent, then its descendants in the group it leaves. What the agent starts later is already inside."""
-    pid, deadline = int(name.split("-")[2]), time.monotonic() + 10  # the hook itself waits for less
+    """Move the agent, then its descendants in the group it leaves. What the agent starts later is already inside.
+
+    Returns the agent's group, why no memory limit covers it, and how many earlier processes are outside the limit."""
+    pid = int(name.split("-")[2])
     origin = cgroup(pid)
     base = FS + origin
     if not alive(name):
         raise ProcessLookupError("the agent has ended")
-    if os.access(f"{base}/cgroup.procs", os.W_OK):
-        # Inside the current group, so that a pane, a measured run or a service keeps its hold on the agent.
+    for one in sorted(tree({pid}, parents()) - {os.getpid()}, key=pid.__ne__):  # the agent first: what it starts inherits
+        with contextlib.suppress(OSError, ValueError):  # it has ended meanwhile or runs as another user
+            if int(read(f"/proc/{one}/oom_score_adj")) < OOM_SCORE_ADJ:
+                write(f"/proc/{one}/oom_score_adj", OOM_SCORE_ADJ)
+    writable = os.access(f"{base}/cgroup.procs", os.W_OK)
+    group, problem, values = None, "", {}
+    try:
+        values = limits()
+    except Exception as error:  # the agent still gets its group, without a limit
+        problem = reason(error)
+    wanted = values or problem
+    try:
+        if any(part.startswith(SESSION) for part in origin.split("/")):
+            problem = problem or "the session that started it has none"
+        elif values and (run := RUN.fullmatch(origin)):
+            step_out(pid)
+            if f"{cgroup('self')}/".startswith(f"{run[1]}/"):
+                raise OSError("the watcher cannot leave the group of the measured run")
+            for file, value in (("oom.group", 1), ("swap.max", values["MemorySwapMax"]), ("high", values["MemoryHigh"]), ("max", values["MemoryMax"])):
+                write(f"{FS}{run[1]}/memory.{file}", value)
+        elif values and (unit := owner(origin)):
+            problem = f"it runs in {unit}, which ends or limits its own processes"
+        elif values or not writable:
+            group = scope(name, values)
+    except subprocess.TimeoutExpired:  # the scope may still come, so make no other group; a later event starts its watcher
+        raise
+    except Exception as error:
+        problem = reason(error)
+        if not writable:
+            return None, problem, 0
+    if not group:
         group = checked(f"{base}/{name}")
         os.mkdir(group)
-
-        def move(pids):
-            for one in pids:
-                with contextlib.suppress(OSError):  # it has ended meanwhile
-                    write(f"{group}/cgroup.procs", one)
         try:
             write(f"{group}/cgroup.procs", pid)
         except OSError:
             os.rmdir(group)
             raise
-    else:
-        # A login session's group belongs to root; the user's service manager can take over the process.
-        manager("StartTransientUnit", "ssa(sv)a(sa(sv))", f"{name}.scope", "fail", 2,
-                "PIDs", "au", 1, pid, "Delegate", "b", "true", 0)
-        while not (group := place(name)):
-            if time.monotonic() > deadline:
-                raise OSError("the user scope did not take the agent")
-            time.sleep(0.01)
 
-        def move(pids):
-            attach(f"{name}.scope", pids)
-    # Any other group belongs to someone else: an inner agent, or a job in a scope of its own.
+    def outside():
+        """Any other group belongs to someone else: an inner agent, or a job in a scope of its own."""
+        parent = parents()
+        own = tree({pid}, parent)
+        # An inner agent gets a group through its own hook, perhaps at this moment.
+        inner = tree({one for one in own - {pid} if is_agent(one)}, parent)
+        return [one for one in own - inner - {os.getpid()} if cgroup(one) == origin and stat(one)[0] not in "ZX"]
     with contextlib.suppress(subprocess.TimeoutExpired):  # the agent is inside and gets its watcher anyway
         for _ in range(3):
-            parent = parents()
-            own = tree({pid}, parent)
-            # An inner agent gets a group through its own hook, perhaps at this moment.
-            inner = tree({one for one in own - {pid} if is_agent(one)}, parent)
-            late = [one for one in own - inner - {os.getpid()} if cgroup(one) == origin and stat(one)[0] not in "ZX"]
-            if not late:
+            if not (late := outside()):
                 break
-            move(late)
-    return group
+            if group.endswith(".scope"):
+                attach(f"{name}.scope", late)
+                continue
+            for one in late:
+                with contextlib.suppress(OSError):  # it has ended meanwhile
+                    write(f"{group}/cgroup.procs", one)
+    if not limited(pid):
+        return group, (problem or "the memory controller is not available") if wanted else "", 0
+    parent, own, one = parents(), set(), os.getppid()
+    while one and one != pid:  # the hook itself is about to end
+        own.add(one)
+        one = parent.get(one, 0)
+    return group, "", sum(not limited(one) for one in outside() if one not in own)
+
+
+def terminal(pid):
+    """The agent's own terminal, opened anew so that writing never blocks and the agent's descriptor stays as it is."""
+    for number in (2, 1, 0):
+        with contextlib.suppress(OSError):
+            fd = os.open(f"/proc/{pid}/fd/{number}", os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+            if os.isatty(fd) and os.fstat(fd).st_rdev == int(stat(pid)[4]):
+                return fd
+            os.close(fd)
+    return None
+
+
+def outcome(agent, group):
+    """Wait for the agent's end. The kernel's counters are read at once: the group soon goes with its last process."""
+    waiting, seen, events, ended = select.poll(), {"memory.max": read(f"{group}/memory.max")}, None, False
+    waiting.register(agent, select.POLLIN)
+    with contextlib.suppress(OSError):
+        events = os.open(f"{group}/memory.events", os.O_RDONLY)
+        waiting.register(events, select.POLLPRI)
+    while True:
+        if events is not None:
+            try:
+                seen.update(line.split() for line in os.pread(events, 4096, 0).decode().splitlines())
+            except OSError:  # the group is gone
+                waiting.unregister(events)
+                events = None
+        if ended:
+            return seen
+        ended = any(fd == agent for fd, _ in waiting.poll())
 
 
 def watch(name):
     pid = int(name.split("-")[2])
-    agent = os.pidfd_open(pid)
+    agent, server, screen = os.pidfd_open(pid), is_server(pid), terminal(pid)
     load_rules()
-    group = place(name) or enter(name)  # a group is there already when an earlier watcher has died
+    problem, outside = "", 0
+    try:
+        # A group is there already when an earlier watcher has died or the user manager answered too late for it.
+        if group := place(name):
+            with contextlib.suppress(OSError):
+                step_out(pid)
+        else:
+            group, problem, outside = enter(name)
+    except Exception as error:
+        group, problem = None, reason(error)
+    notice = f"this session has no memory limit: {problem}" if problem else \
+        f"{outside} processes started before the hook are outside its memory limit" if outside else ""
+    if notice:
+        log(f"{name}: {notice}")
+        with contextlib.suppress(OSError):  # the hook hands this to the client, unless it has given up waiting
+            os.write(1, json.dumps({"systemMessage": f"Subyard: {notice}"}).encode())
     os.close(1)  # the hook waits for this
-    select.select([agent], [], [])
+    if not group:
+        return
+    own = sum(part.startswith(MARK) for part in group.split("/")) == 1  # the limit of an inner agent belongs to the outer one
+    seen = outcome(agent, limited(pid) if own else None)
+    end = ""
+    if int(seen.get("oom_kill", 0)):  # "oom" alone ends nothing, but tells whose memory ran out
+        end = f"ended by its memory limit of {int(seen['memory.max']) >> 20} MiB" if int(seen["oom"]) else "ended because the whole machine ran out of memory"
+        log(f"{name}: {end}")
+    if screen is not None:
+        if end:
+            with contextlib.suppress(OSError):  # the terminal is gone or stopped
+                os.write(screen, f"\r\nSubyard: this session and all it had started {end}.\r\n".encode())
+        os.close(screen)
+    if server:  # what its sessions left stays, and so does a daemon that replaced it
+        return
     sweep(group)
     if os.path.basename(group) == name:
         for one in members(group):
@@ -270,14 +450,14 @@ def hook():
     pid = os.getppid()
     while pid and not is_agent(pid):
         pid = int(stat(pid)[1])
-    if not pid or is_server(pid):
+    if not pid:
         return
     name, verbs = identity(pid), []
     if place(name):
         if not watched(name, parents()):
             verbs.append("watch")
         # One app-server can serve several conversations, so /clear in one ends nothing there.
-        if source == "clear" and "app-server" not in command(pid):
+        if source == "clear" and "app-server" not in command(pid) and not is_server(pid):
             verbs.append("clear")
     elif source in ("clear", "compact"):
         return  # no agent starts here: this one got no group at its start, or is older than this file
@@ -289,7 +469,8 @@ def hook():
     for verb in verbs:
         worker = subprocess.Popen(["/usr/bin/python3", "-IS", os.path.realpath(__file__), verb, name], stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, cwd="/", start_new_session=True)
-        select.select([worker.stdout], [], [], 2)
+        if select.select([worker.stdout], [], [], HOOK_WAIT)[0]:
+            sys.stdout.write(os.read(worker.stdout.fileno(), 4096).decode())
 
 
 def left():
@@ -304,26 +485,39 @@ def left():
 
 
 def status():
-    parent = parents()
+    parent, wanted = parents(), True
+    try:
+        wanted = limits()
+    except Exception as error:
+        print(f"new sessions get no memory limit: {reason(error)}")
     for pid in sorted(filter(is_agent, parent)):
+        unlimited = "" if limited(pid) else "; no memory limit" if wanted else "; memory limit switched off"
         if is_server(pid):
-            print(f"agent {pid}: shared by its sessions, not owned")
+            print(f"agent {pid}: shared by its sessions, not owned{unlimited}")
         elif place(identity(pid)):
             print(f"agent {pid}: " + ("owned; what it leaves ends with it" if watched(identity(pid), parent) else
-                                      "not owned; its watcher has died, /clear or resume starts a new one"))
+                                      "not owned; its watcher has died, /clear or resume starts a new one") + unlimited)
         elif not is_agent(parent[pid]):
-            print(f"agent {pid}: not owned; it uses a shared server, is older than this feature or got no cgroup at its start")
+            print(f"agent {pid}: not owned; it uses a shared server, is older than this feature or got no cgroup at its start{unlimited}")
     count = 0
     for count, (pid, source) in enumerate(left(), 1):
         age = (boot_ticks() - int(stat(pid)[19])) // CLOCK
         print(f"left {pid}: from {source}, {age // 60} min, {' '.join(command(pid))[:100]}")
     print(f"{count} left; end one with: kill PID")
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        journal = subprocess.run(["/usr/bin/journalctl", "-q", "-t", "subyard-agent-processes", "-n", "1000", "-o", "short-iso", "--no-pager"],
+                                 capture_output=True, text=True, timeout=5).stdout
+        for line in [line for line in journal.splitlines() if ": ended b" in line][-5:]:
+            print(f"out of memory: {line}")
 
 
 def main():
     verb, *arguments = sys.argv[1:] or [""]
     if verb == "status" and not arguments:
         status()
+    elif verb == "limits" and not arguments:
+        if values := limits():
+            print("\n".join(f"{key}={value}" for key, value in {**values, "OOMPolicy": "kill"}.items()))
     elif verb in ("hook", "watch", "clear"):
         try:
             if verb == "hook":
@@ -336,8 +530,7 @@ def main():
                 if group:
                     sweep(group, started)
         except Exception as error:  # the agent goes on without an owner
-            syslog.openlog("subyard-agent-processes")
-            syslog.syslog(f"{verb}: {type(error).__name__}: {error}")
+            log(f"{verb}: {type(error).__name__}: {error}")
     else:
         sys.exit(__doc__)
 

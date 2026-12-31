@@ -62,7 +62,7 @@ core = Path('/var/lib/subyard/agent-skills/core.json')
 if not FACTS.exists() and not FACTS.is_symlink():
     sys.exit(10)
 value = read()
-expected = snapshot(json.load(sys.stdin))
+expected, _ = request(json.load(sys.stdin))
 # The identity comes from the core receipt and passwd, so an unfinished refresh on
 # this machine and yard, also the first one, still names the applied user, if any.
 if not same_yard(value['target']['yard'], expected['yard']):
@@ -133,7 +133,7 @@ const appliedEnvironmentProfilesProjection = `
 if not FACTS.exists() and not FACTS.is_symlink():
     sys.exit(10)
 value = read()
-expected = snapshot(json.load(sys.stdin))
+expected, _ = request(json.load(sys.stdin))
 applied = value['last_success']
 if applied is None or not same_yard(applied['yard'], expected['yard']):
     sys.exit(20)

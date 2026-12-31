@@ -101,6 +101,21 @@ func TestResourceEndpointSettingsAreTypedWithoutAProfile(t *testing.T) {
 	}
 }
 
+func TestSessionLimitContract(t *testing.T) {
+	for name, values := range map[string][2][]string{
+		"SESSION_MEMORY_PERCENT": {{"", "off", "10", "75", "100"}, {"0", "9", "101", "075", "+75", "75%", "OFF"}},
+		"SESSION_SWAP_PERCENT":   {{"", "0", "25", "100"}, {"-1", "101", "00", "off"}},
+	} {
+		for index, group := range values {
+			for _, value := range group {
+				if err := ValidateSetting(ScopeYard, name, value, false); (err == nil) != (index == 0) {
+					t.Errorf("%s=%q: %v", name, value, err)
+				}
+			}
+		}
+	}
+}
+
 func TestVMCPUWeightContract(t *testing.T) {
 	for _, value := range []string{"", "1", "100", "1000", "10000"} {
 		if err := ValidateSetting(ScopeYard, "VM_CPU_WEIGHT", value, false); err != nil {

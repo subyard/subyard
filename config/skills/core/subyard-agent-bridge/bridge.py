@@ -1215,9 +1215,28 @@ def approval_summary(approval):
     return summary
 
 
+def manager_env():
+    # A terminal of a service may lack the variables that name the user's service manager.
+    runtime = f'/run/user/{os.getuid()}'
+    return {'XDG_RUNTIME_DIR': runtime, 'DBUS_SESSION_BUS_ADDRESS': f'unix:path={runtime}/bus', **os.environ}
+
+
 def scope_command(*args, timeout=10):
-    return subprocess.run(['systemctl', '--user', *args], stdin=subprocess.DEVNULL,
+    return subprocess.run(['systemctl', '--user', *args], stdin=subprocess.DEVNULL, env=manager_env(),
                           capture_output=True, text=True, timeout=timeout)
+
+
+def memory_limit():
+    """The limit that every agent session gets; the worker starts without it when it is unavailable."""
+    owner = Path(__file__).resolve().parent.parent / 'subyard-cleanup/agent-processes.py'
+    try:
+        result = subprocess.run(['/usr/bin/python3', '-IS', str(owner), 'limits'], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=5, check=True)
+        return ['--property=' + line for line in result.stdout.splitlines()]
+    except (OSError, subprocess.SubprocessError) as error:
+        reason = (getattr(error, 'stderr', None) or str(error)).strip().splitlines()[-1]
+        print(f'No memory limit for this worker: {reason}', file=sys.stderr)
+        return []
 
 
 def scope_stopped(root, state, *, terminate=False, deadline=None):
@@ -1230,8 +1249,10 @@ def scope_stopped(root, state, *, terminate=False, deadline=None):
         remaining = 10 if deadline is None else min(10, deadline - time.monotonic())
         if remaining <= 0:
             return False
-        result = scope_command('show', '--property=LoadState,ActiveState,ControlGroup', scope, timeout=remaining)
+        result = scope_command('show', '--property=LoadState,ActiveState,ControlGroup,Result', scope, timeout=remaining)
         properties = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+        if state['status'] == 'failed' and properties.get('Result') == 'oom-kill':
+            state['error'] = 'The worker ran out of memory and was ended with everything it had started.'
         if result.returncode != 0 or properties.get('ActiveState') not in ('inactive', 'failed'):
             return False
         group = properties.get('ControlGroup')
@@ -1317,10 +1338,11 @@ def launch(root, state, config, task, deadline):
         try:
             with append(root / 'bridge.log') as log:
                 child = subprocess.Popen(['systemd-run', '--user', '--scope', '--quiet',
-                                          '--unit=' + scope, '--property=TimeoutStopSec=2s', '--',
+                                          '--unit=' + scope, '--property=TimeoutStopSec=2s', *memory_limit(), '--',
                                           sys.executable, str(Path(__file__).resolve()), '_run', '--dir', str(root),
                                           '--generation', generation],
-                                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+                                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=manager_env(),
+                                         start_new_session=True)
         except (OSError, BridgeError) as error:
             reason = str(error) if isinstance(error, BridgeError) else 'Systemd user scope launcher could not start.'
             # Keep the refusal in the launching state until the inbox lock allows terminal publication.

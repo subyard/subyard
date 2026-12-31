@@ -89,7 +89,7 @@ func TestSettingsAppliedComparesEveryLocalYardIndependently(t *testing.T) {
 	yard("away", "ACCESS_KIND=remote\nOWNER_ENDPOINT=other.example\nOWNER_YARD_NAME=default\n")
 	yard("odd", "SSH_PORT=not-a-port\n")
 	yard("files", "SSH_PORT=2321\nCODING_TOOL_INTEGRATIONS=codex opencode\n")
-	yard("work", "SSH_PORT=2320\nDEV_SUDO=no\n")
+	yard("work", "SSH_PORT=2320\nDEV_SUDO=no\nSESSION_MEMORY_PERCENT=60\n")
 
 	incus := &stoppingIncus{Incus: &testkit.Incus{Instances: map[string]ports.InstanceInfo{}}}
 	guests := &appliedGuests{installedSettingsExecutor: installedSettingsExecutor{byInstance: map[string]installedSettingsExecutor{}}}
@@ -125,7 +125,7 @@ func TestSettingsAppliedComparesEveryLocalYardIndependently(t *testing.T) {
 			instance.Config["user.subyard.name"] = "other"
 		case "default":
 			instance.Config["user.subyard.preview_sha256"] = "installed"
-			guest.guest = map[string]string{"WEB_PREVIEW_HOST_PORT": target.Environment["WEB_PREVIEW_HOST_PORT"]}
+			guest.guest = map[string]string{"WEB_PREVIEW_HOST_PORT": target.Environment["WEB_PREVIEW_HOST_PORT"], "SESSION_MEMORY_PERCENT": "", "SESSION_SWAP_PERCENT": ""}
 		case "halting":
 			incus.stopping = instance.Name
 		case "partial":
@@ -142,6 +142,8 @@ func TestSettingsAppliedComparesEveryLocalYardIndependently(t *testing.T) {
 				fmt.Fprintf(&links, ".link-%d:/mnt/host/link-%d\n", index, index)
 			}
 			guest.settings["HOST_LINKS"] = links.String()
+			instance.Config["user.subyard.preview_sha256"] = "installed"
+			guest.guest = map[string]string{"SESSION_MEMORY_PERCENT": "50", "SESSION_SWAP_PERCENT": ""}
 		}
 		incus.Instances[instance.Project+"/"+instance.Name] = instance
 		guests.byInstance[instance.Name] = guest
@@ -216,8 +218,9 @@ func TestSettingsAppliedComparesEveryLocalYardIndependently(t *testing.T) {
 		slices.Contains(row.Unknown, "AGENT_codex_RULES") || slices.Contains(row.Unknown, "AGENT_codex_PROVISION") || !slices.Contains(row.Unknown, "AGENT_codex_CONFIG") {
 		t.Errorf("files=%+v", row)
 	}
-	before, after := "prompt", "no"
-	if want := []ownerapi.AppliedDifference{{Name: "DEV_SUDO", ValueAvailable: true, Installed: &before, Desired: &after}, {Name: "HOST_LINKS"}}; !reflect.DeepEqual(rows["work"].Differences, want) {
+	before, after, share, wanted := "prompt", "no", "50", "60"
+	if want := []ownerapi.AppliedDifference{{Name: "DEV_SUDO", ValueAvailable: true, Installed: &before, Desired: &after}, {Name: "HOST_LINKS"},
+		{Name: "SESSION_MEMORY_PERCENT", ValueAvailable: true, Installed: &share, Desired: &wanted}}; !reflect.DeepEqual(rows["work"].Differences, want) {
 		payload, _ := json.Marshal(rows["work"])
 		t.Errorf("work=%.2000s", payload)
 	}

@@ -240,7 +240,8 @@ func TestInstalledReleaseReadinessUsesAppliedInitSettings(t *testing.T) {
 		}
 		testkit.WriteFile(t, filepath.Join(root, path), []byte("fixture"), 0o644)
 	}
-	settings := map[string]string{"WEB_PREVIEW_HOST_PORT": "8765", "CCUSAGE_VERSION": "1.0.0", "CCUSAGE_SHA256_AMD64": strings.Repeat("a", 64), "CCUSAGE_SHA256_ARM64": strings.Repeat("b", 64), "ENVIRONMENT_PROFILES": "", "ALLOWS_CODING_TOOLS": "true", "DEV_USER": "dev"}
+	settings := map[string]string{"WEB_PREVIEW_HOST_PORT": "8765", "CCUSAGE_VERSION": "1.0.0", "CCUSAGE_SHA256_AMD64": strings.Repeat("a", 64), "CCUSAGE_SHA256_ARM64": strings.Repeat("b", 64), "ENVIRONMENT_PROFILES": "", "ALLOWS_CODING_TOOLS": "true", "DEV_USER": "dev",
+		"SESSION_MEMORY_PERCENT": "60", "SESSION_SWAP_PERCENT": ""}
 	projection, _ := json.Marshal(settings)
 	for name := range settings {
 		t.Run(name, func(t *testing.T) {
@@ -274,6 +275,11 @@ func TestInstalledReleaseReadinessUsesAppliedInitSettings(t *testing.T) {
 			observed, err = projectedReleaseFixture(t, runtime).ObserveInstalledRuntime(context.Background(), "core-guest-runtime")
 			if err != nil || observed.State != ports.RuntimeStateStale {
 				t.Fatalf("applied configuration hid stale release helper: %#v %v", observed, err)
+			}
+			incus.ExecSteps = []testkit.IncusExecStep{{Result: ports.InstanceExecResult{Stdout: projection}}}
+			named, err := runtime.InstalledReleaseSettings(context.Background())
+			if _, ok := named["SESSION_SWAP_PERCENT"]; err != nil || !ok || named["SESSION_MEMORY_PERCENT"] != "60" {
+				t.Fatalf("installed shares are not named: %v %v", named, err)
 			}
 		})
 	}
