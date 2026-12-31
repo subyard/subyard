@@ -339,14 +339,18 @@ before dispatch, because the environment would fail such a run before its first 
 
 ### Release approval
 
-When the `release` environment has the repository owner as required reviewer, `publish` waits after
+When the `release` environment has the repository owner as required reviewer, `sign` waits after
 `accept` for one approval per attempt. The command then prints
 `APPROVAL-REQUIRED RUN_URL compare=COMPARE_URL` and keeps waiting; the agent passes both links to the
-owner. The owner opens the run. Its summary names the commit, the comparison with `master` and, in the
-`ACCEPTED` line, the version; a link from anyone else is not needed. The comparison of a release from
-`master` shows no commits, of a hotfix only its reviewed fixes. Then the owner selects
-**Review deployments**, `release` and **Approve and deploy**. A refusal ends the attempt as failed
-without publishing; settle its reason before repeating the command, which asks again.
+owner. The owner opens the run and takes the commit from the header that GitHub itself shows above the
+jobs, then compares it with `master`: `https://github.com/subyard/subyard/compare/master...COMMIT`.
+The links in the summary are a convenience only: a branch with a changed workflow can write anything
+there, and its job would get the key after the approval. A release from `master` shows no commits, a
+hotfix only its reviewed fixes. Refuse when a commit is unknown, above all one that changes `.github/`
+or `dev/`. Otherwise select **Review deployments**, `release` and **Approve and deploy**. A refusal
+ends the attempt as failed without publishing; settle its reason before repeating the command, which
+asks again. Repeat a failed publication with the command, not with GitHub's "Re-run failed jobs",
+which does not find the signature of the earlier attempt.
 
 Without an answer GitHub fails the job after 30 days and nothing is published. Meanwhile the waiting
 run holds the publication queue for every version. Repeating the command reruns the run and asks
@@ -397,11 +401,12 @@ openssl pkey -in release-key.pem -pubout
 | --- | --- |
 | Planned rotation, or working key lost | Put the spare key first, remove the old working key and add a new spare; the secret becomes the old spare key. |
 | Working key stolen | The same, at once. A host accepts the stolen key until it has this release. |
-| Both keys lost | Acceptance refuses a new working key, so the owner must first review a change of that check. No host can update: each needs a new installation. |
+| Both keys lost | Acceptance refuses a new working key, so the owner must first review a change of that check. No host can update: run the installer of the new release on each; it keeps the existing data. |
 
 Acceptance refuses a working key that the previous release does not list, because its hosts could not
 update. It checks only that release: a host from before the spare key was added refuses the release that
-uses it, and first needs `yard update --version` of the one that added it. A candidate prepared with the old list cannot be published with the new secret: prepare it again.
+uses it, and first needs `yard update --version` of the one that added it. A candidate prepared with
+the old list cannot be published with the new secret: prepare it again.
 The repository name is signed too. After a rename, older hosts refuse releases signed with the new name.
 
 The installer cannot prove its own origin, so a first installation is checked by hand. Read the key

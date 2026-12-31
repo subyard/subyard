@@ -55,7 +55,8 @@ jobs:
       contents: read
     timeout-minutes: 30
     steps:
-      # GitHub's own values, written before any repository code runs. The sign job accepts no other commit.
+      # A convenience for the owner. A branch with a changed workflow can write anything here, so the
+      # approval relies on the commit in GitHub's run header.
       - name: Show what the release approval covers
         run: |
           {
