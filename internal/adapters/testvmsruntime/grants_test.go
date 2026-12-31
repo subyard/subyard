@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -223,100 +222,79 @@ func TestGrantDeliveryReachesRunningBrokers(t *testing.T) {
 	}
 }
 
-func TestGrantDeliverySkipsYardWithDisabledTestVMs(t *testing.T) {
-	// yard init installs the worker in every yard and publishes both instance
-	// keys, also when test VMs were never enabled.
-	backend := fixtureBackend(t)
-	backend.Environment["NESTED_E2E_VMS"] = "0"
-	backend.DesiredPower = domain.PowerRunning
-	keys := map[string]string{}
-	memory := backendMemoryFixture(false)
-	backend.Runner = &fakeRunner{handler: func(_ string, arguments, _ []string, _ io.Reader) ([]byte, []byte, error) {
-		if body, handled := memory.handle(t, arguments); handled {
-			return body, nil, nil
+func TestGrantDeliveryToYardsWithDisabledTestVMs(t *testing.T) {
+	published := func(enabled string) map[string]string {
+		backend := fixtureBackend(t)
+		backend.Environment["NESTED_E2E_VMS"] = enabled
+		state, err := backend.state()
+		if err != nil {
+			t.Fatal(err)
 		}
-		switch {
-		case arguments[0] == "list":
-			return []byte("yard-test,RUNNING\n"), nil, nil
-		case arguments[0] == "config" && arguments[1] == "set" && strings.HasPrefix(arguments[3], "user.subyard."):
-			keys[arguments[3]] = arguments[4]
-		}
-		return nil, nil, nil
-	}}
-	if err := backend.Apply(context.Background()); err != nil {
-		t.Fatal(err)
+		return map[string]string{"user.subyard.test_vms_spool_schema": "1", "user.subyard.test_vms_revision": state.marker}
 	}
-	config, data := testkit.TempDir(t), testkit.TempDir(t)
-	writeGrantRecord(t, config, "alpha", grantRecord(fixturePublicKey(t)))
-	instance := func(name, project string, keys map[string]string) map[string]any {
-		return map[string]any{"name": name, "project": project, "status": "Running", "expanded_config": keys}
-	}
-	enabled := map[string]string{
-		"user.subyard.test_vms_spool_schema": "1",
-		"user.subyard.test_vms_revision":     "1" + strings.TrimPrefix(keys["user.subyard.test_vms_revision"], "0"),
-	}
-	inventory, err := json.Marshal([]any{
-		instance("disabled", "a", keys), instance("failing", "b", enabled), instance("broker", "c", enabled),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		name    string
-		refusal string
-	}{
-		{name: "every broker accepts"},
-		{name: "a broker is unreachable", refusal: "Error: Failed to connect"},
-		{name: "a broker's own test VMs are disabled", refusal: "test-vms: nested E2E VMs are disabled; enable test-vms and run yard init"},
+	var instances []map[string]any
+	for _, yard := range []struct{ name, enabled string }{
+		{"disabled-old", "0"}, {"disabled-current", "0"}, {"refusing", "1"}, {"broker", "1"},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			var delivered, collected []string
-			runner := &fakeRunner{handler: func(name string, arguments, _ []string, _ io.Reader) ([]byte, []byte, error) {
-				switch {
-				case arguments[0] == "list":
-					return inventory, nil, nil
-				case arguments[len(arguments)-1] == "spool-export":
-					collected = append(collected, arguments[1])
-					return []byte(`{"schema_version":1}`), nil, nil
-				// A worker from before grant lists refuses the command while disabled.
-				case arguments[1] == "disabled":
-					return nil, nil, &CommandError{Name: name, Args: arguments, ExitCode: 1,
-						Message: "test-vms: nested E2E VMs are disabled; enable test-vms and run yard init"}
-				case arguments[1] == "failing" && test.refusal != "":
-					return nil, nil, &CommandError{Name: name, Args: arguments, ExitCode: 1, Message: test.refusal}
-				}
-				delivered = append(delivered, arguments[1])
-				return nil, nil, nil
-			}}
-			var output bytes.Buffer
-			for name, deliver := range map[string]func() error{
-				"owner hook": func() error {
-					return DeliverGrants(context.Background(), runner, "incus", config, data, &output)
-				},
-				"host sink": func() error {
-					return (&HostSink{DataHome: data, ConfigHome: config, Runner: runner, Output: &output, OperatorGID: -1}).Sync(context.Background())
-				},
-			} {
-				delivered = nil
-				want := []string{"failing", "broker"}
-				err := deliver()
-				if test.refusal == "" && err != nil {
-					t.Fatalf("%s: %v", name, err)
-				}
-				if test.refusal != "" {
-					want = want[1:]
-					if err == nil || !strings.Contains(err.Error(), "b/failing") || strings.Contains(err.Error(), "a/disabled") {
-						t.Fatalf("%s: error = %v", name, err)
+		instances = append(instances, map[string]any{"name": yard.name, "project": "p-" + yard.name, "status": "Running",
+			"expanded_config": published(yard.enabled)})
+	}
+	for _, refusal := range []string{
+		"",
+		"Error: Failed to connect",
+		"test-vms: nested E2E VMs are disabled; enable test-vms and run yard init",
+	} {
+		for _, path := range []string{"owner hook", "host sink"} {
+			t.Run(path+"/"+refusal, func(t *testing.T) {
+				config, data, guest := testkit.TempDir(t), testkit.TempDir(t), testkit.TempDir(t)
+				alpha := fixturePublicKey(t)
+				writeGrantRecord(t, config, "alpha", grantRecord(alpha))
+				runner := &fakeRunner{handler: func(name string, arguments, _ []string, stdin io.Reader) ([]byte, []byte, error) {
+					switch {
+					case arguments[0] == "list":
+						inventory, err := json.Marshal(instances)
+						return inventory, nil, err
+					case arguments[len(arguments)-1] == "spool-export":
+						return []byte(`{"schema_version":1}`), nil, nil
+					case arguments[1] == "disabled-old":
+						return nil, nil, &CommandError{Name: name, Args: arguments, ExitCode: 1,
+							Message: "test-vms: nested E2E VMs are disabled; enable test-vms and run yard init"}
+					case arguments[1] == "refusing" && refusal != "":
+						return nil, nil, &CommandError{Name: name, Args: arguments, ExitCode: 1, Message: refusal}
+					}
+					worker := &Runtime{GrantsPath: filepath.Join(guest, arguments[1]), Stdin: stdin}
+					return nil, nil, worker.Run(context.Background(), []string{"grants-apply", "--yes"}, nil)
+				}}
+				var output bytes.Buffer
+				deliver := func(want string) {
+					t.Helper()
+					var err error
+					if path == "owner hook" {
+						err = DeliverGrants(context.Background(), runner, "incus", config, data, &output)
+					} else {
+						err = (&HostSink{DataHome: data, ConfigHome: config, Runner: runner, Output: &output, OperatorGID: -1}).Sync(context.Background())
+					}
+					switch {
+					case refusal == "" && err != nil:
+						t.Fatal(err)
+					case refusal != "" && (err == nil || !strings.Contains(err.Error(), "p-refusing/refusing") || strings.Contains(err.Error(), "p-disabled-old")):
+						t.Fatalf("refused delivery = %v", err)
+					case output.Len() != 0:
+						t.Fatalf("delivery printed %q", output.String())
+					}
+					for _, yard := range []string{"disabled-current", "broker"} {
+						if list, err := os.ReadFile(filepath.Join(guest, yard)); err != nil || string(list) != want {
+							t.Fatalf("grant list of %s = %q, %v, want %q", yard, list, err, want)
+						}
 					}
 				}
-				if !slices.Equal(delivered, want) || output.Len() != 0 {
-					t.Fatalf("%s: delivered to %v, output %q", name, delivered, output.String())
+				deliver("alpha " + alpha + "\n")
+				// A revoked key leaves the disabled yard as well.
+				if err := os.Remove(filepath.Join(config, "yards", "alpha", GrantRecordName)); err != nil {
+					t.Fatal(err)
 				}
-			}
-			// Events recorded before the test VMs were disabled still leave the yard.
-			if !slices.Equal(collected, []string{"disabled", "failing", "broker"}) {
-				t.Fatalf("collected from %v", collected)
-			}
-		})
+				deliver("")
+			})
+		}
 	}
 }

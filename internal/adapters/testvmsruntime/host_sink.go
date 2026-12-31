@@ -103,8 +103,8 @@ func (sink *HostSink) Sync(ctx context.Context) error {
 			!supportedBrokerSpoolSchema(instance.testVMSpoolSchema()) {
 			continue
 		}
-		if granted && !instance.testVMsDisabled() {
-			if err := PushGrants(ctx, sink.Runner, sink.Incus, instance.Project, instance.Name, grants.Payload); err != nil {
+		if granted {
+			if err := instance.deliverGrants(ctx, sink.Runner, sink.Incus, grants.Payload); err != nil {
 				result = errors.Join(result, err)
 			}
 		}
@@ -162,9 +162,8 @@ func (instance outerBrokerInstance) testVMSpoolSchema() string {
 }
 
 // testVMsDisabled reports a yard that yard init reconciled with test VMs
-// disabled. Every yard gets the worker and the spool schema, but only a broker
-// uses grants. The revision has started with the mode since the first release
-// with a spool, so this holds whichever worker the yard runs.
+// disabled. The published revision has started with the mode since the first
+// release with a spool, so this holds whichever worker the yard runs.
 func (instance outerBrokerInstance) testVMsDisabled() bool {
 	return strings.HasPrefix(instance.setting("user.subyard.test_vms_revision"), "0:")
 }

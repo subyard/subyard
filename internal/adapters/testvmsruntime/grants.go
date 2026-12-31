@@ -230,6 +230,19 @@ func PushGrants(ctx context.Context, runner CommandRunner, incus, project, insta
 	return nil
 }
 
+// deliverGrants replaces the grant list of one yard. yard init installs the
+// worker in every yard, and one that published disabled test VMs gets the list
+// too: a key revoked meanwhile must not return when they are enabled, and a
+// broker whose enabling did not finish needs the list. Its failure does not
+// count, because a worker from before grant lists refuses while disabled.
+func (instance outerBrokerInstance) deliverGrants(ctx context.Context, runner CommandRunner, incus, payload string) error {
+	err := PushGrants(ctx, runner, incus, instance.Project, instance.Name, payload)
+	if instance.testVMsDisabled() {
+		return nil
+	}
+	return err
+}
+
 // DeliverGrants pushes the grant list to every running test-VM broker on this
 // host. The owner hook runs it after a grant change; the host sink repeats it
 // every minute, so a failed delivery is retried.
@@ -251,9 +264,8 @@ func DeliverGrants(ctx context.Context, runner CommandRunner, incus, configHome,
 	}
 	var result error
 	for _, instance := range instances {
-		if strings.EqualFold(instance.Status, "running") && supportedBrokerSpoolSchema(instance.testVMSpoolSchema()) &&
-			!instance.testVMsDisabled() {
-			result = errors.Join(result, PushGrants(ctx, runner, incus, instance.Project, instance.Name, list.Payload))
+		if strings.EqualFold(instance.Status, "running") && supportedBrokerSpoolSchema(instance.testVMSpoolSchema()) {
+			result = errors.Join(result, instance.deliverGrants(ctx, runner, incus, list.Payload))
 		}
 	}
 	return result
