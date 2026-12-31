@@ -1148,11 +1148,9 @@ def snapshot(root):
         if pid and start and process_identity(pid) == start:
             break
         if read(path) == raw:
-            error = 'Bridge process exited without a terminal state.'
-            if memory_limit_reached(state):
-                error = 'The worker ran out of memory and was ended with everything it had started.'
             state.setdefault('cause', {'source': 'bridge_exit', 'previous_status': state['status']})
-            state.update(status='failed', pending_approvals=[], cleanup='unverified', error=state.get('error', error))
+            state.update(status='failed', pending_approvals=[], cleanup='unverified',
+                         error=state.get('error', 'Bridge process exited without a terminal state.'))
             break
     state['queued_messages'] = sorted(path.name for path in (root / 'inbox').glob('*.md'))
     return state
@@ -1241,13 +1239,6 @@ def memory_limit():
         return []
 
 
-def memory_limit_reached(state):
-    with suppress(OSError, subprocess.TimeoutExpired):
-        return bool(state.get('scope')) and \
-            scope_command('show', '--property=Result', state['scope']).stdout.strip() == 'Result=oom-kill'
-    return False
-
-
 def scope_stopped(root, state, *, terminate=False, deadline=None):
     scope = state.get('scope')
     if not scope or scope != 'subyard-bridge-' + turn_dir(root, state).name + '.scope':
@@ -1258,8 +1249,10 @@ def scope_stopped(root, state, *, terminate=False, deadline=None):
         remaining = 10 if deadline is None else min(10, deadline - time.monotonic())
         if remaining <= 0:
             return False
-        result = scope_command('show', '--property=LoadState,ActiveState,ControlGroup', scope, timeout=remaining)
+        result = scope_command('show', '--property=LoadState,ActiveState,ControlGroup,Result', scope, timeout=remaining)
         properties = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+        if state['status'] == 'failed' and properties.get('Result') == 'oom-kill':
+            state['error'] = 'The worker ran out of memory and was ended with everything it had started.'
         if result.returncode != 0 or properties.get('ActiveState') not in ('inactive', 'failed'):
             return False
         group = properties.get('ControlGroup')

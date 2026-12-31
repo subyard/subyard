@@ -91,11 +91,9 @@ if 'show' in args:
         with slow_probe.open('a') as log:
             log.write(unit.name + '\n')
         time.sleep(2)
-    if '--property=Result' in args:
-        print('Result=' + ('oom-kill' if (scopes / 'oom').exists() else 'success'))
-        sys.exit()
     print('LoadState=loaded\nActiveState=active\nControlGroup=/fixture' if pid else
           'LoadState=not-found\nActiveState=inactive\nControlGroup=')
+    print('Result=' + ('oom-kill' if (scopes / 'oom').exists() else 'success'))
 elif pid and not (scopes / 'busy').exists():
     unit.unlink(missing_ok=True)
     try:
@@ -2094,7 +2092,14 @@ main()
         os.kill(old['pid'], signal.SIGKILL)
         self.until(lambda: json.loads(self.cli('status', root).stdout)['status'] == 'failed')
         (self.scopes / 'oom').touch()
-        self.assertIn('ran out of memory', json.loads(self.cli('status', root).stdout)['error'])
+        for command in (['status', root], ['wait', root, '--timeout', '5'], ['list', self.root, '--json']):
+            answer = json.loads(self.cli(*command, success=command[0] != 'wait').stdout)
+            self.assertIn('ran out of memory', (answer[0] if command[0] == 'list' else answer)['error'])
+        slow_probe, started = self.scopes / 'slow-probe', time.monotonic()
+        slow_probe.touch()
+        self.cli('wait', root, '--timeout', '0', success=False)
+        self.assertLess(time.monotonic() - started, 1)
+        slow_probe.unlink()
         (self.scopes / 'oom').unlink()
         task = self.root / 'recovery.md'
         task.write_text('recovered')
