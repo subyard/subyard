@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.47.0
 
 - From this version on, `yard update` installs a release from GitHub only when it carries the signature of Subyard's
   release process. Otherwise it refuses and your current version stays active; do not install such a release by hand.
