@@ -64,7 +64,7 @@ func TrackedSettings(loaded config.Loaded) []string {
 		definition, ok := loaded.Catalog.LookupSetting(name)
 		file := definition.Kind == config.SettingFile && definition.Application == config.SettingConfigApply
 		return name != "INTEGRATION_HOST_LINKS" && (!ok || !file && !loaded.Catalog.IntegrationDiagnosticSetting(name) &&
-			name != "ENVIRONMENT_PROFILES" && name != "WEB_PREVIEW_HOST_PORT")
+			name != "ENVIRONMENT_PROFILES" && name != "WEB_PREVIEW_HOST_PORT" && name != "SESSION_MEMORY_PERCENT" && name != "SESSION_SWAP_PERCENT")
 	})
 }
 

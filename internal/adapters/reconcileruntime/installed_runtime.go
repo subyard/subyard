@@ -48,9 +48,11 @@ func (runtime Runtime) InstalledReleaseSettings(ctx context.Context) (map[string
 			settings[name] = value
 		}
 	}
-	// The one setting without another record: name it also when it is unchanged.
+	// The settings without another record: name them also when they are unchanged.
 	if projected.installedPreviewPort != "" {
-		settings["WEB_PREVIEW_HOST_PORT"] = projected.installedPreviewPort
+		for _, name := range []string{"WEB_PREVIEW_HOST_PORT", "SESSION_MEMORY_PERCENT", "SESSION_SWAP_PERCENT"} {
+			settings[name] = installed[name]
+		}
 	}
 	return settings, nil
 }

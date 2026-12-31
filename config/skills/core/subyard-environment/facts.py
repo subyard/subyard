@@ -44,12 +44,9 @@ def snapshot(value):
 
 
 def session_limits(value):
-    if not isinstance(value, dict) or set(value) - {'memory', 'swap'}:
+    shares = {'memory': 'off|[1-9][0-9]|100', 'swap': '[0-9]|[1-9][0-9]|100'}
+    if not isinstance(value, dict) or any(name not in shares or not isinstance(share, str) or not re.fullmatch(shares[name], share) for name, share in value.items()):
         raise ValueError('invalid session limits')
-    for name, share in value.items():
-        if (not isinstance(share, str) or not re.fullmatch('[0-9]{1,3}', share) or
-                not (10 if name == 'memory' else 0) <= int(share) <= 100) and (name, share) != ('memory', 'off'):
-            raise ValueError('invalid session limits')
     return value
 
 

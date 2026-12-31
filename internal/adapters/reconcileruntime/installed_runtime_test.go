@@ -276,6 +276,11 @@ func TestInstalledReleaseReadinessUsesAppliedInitSettings(t *testing.T) {
 			if err != nil || observed.State != ports.RuntimeStateStale {
 				t.Fatalf("applied configuration hid stale release helper: %#v %v", observed, err)
 			}
+			incus.ExecSteps = []testkit.IncusExecStep{{Result: ports.InstanceExecResult{Stdout: projection}}}
+			named, err := runtime.InstalledReleaseSettings(context.Background())
+			if _, ok := named["SESSION_SWAP_PERCENT"]; err != nil || !ok || named["SESSION_MEMORY_PERCENT"] != "60" {
+				t.Fatalf("installed shares are not named: %v %v", named, err)
+			}
 		})
 	}
 }
