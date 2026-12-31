@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- Each new Claude Code or Codex session may use at most 75 % of the yard's memory and 25 % of its swap. A session above
+  that is ended alone, with the reason in its terminal, instead of taking the yard down. Change the shares with
+  `SESSION_MEMORY_PERCENT` and `SESSION_SWAP_PERCENT`; see [memory limit](configuration.md#memory-limit-of-an-agent-session).
+
 ## 0.46.0
 
 - With the `user-skills` profile, agents in the yard can switch a single skill off and on. In an existing yard this

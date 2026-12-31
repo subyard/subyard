@@ -1039,12 +1039,13 @@ that cgroup: `SIGTERM`, then `SIGKILL` after two seconds.
   of `claude --bg` and plain `codex`. Each `claude --bg` session is covered. For Codex the full
   guarantee holds with `codex --no-daemon`, `codex exec` and Orca.
 
-The cgroup is created inside the agent's current one, so Herdr, Orca and telemetry keep their hold on
-the agent. In an SSH login or `yard shell` that cgroup belongs to root, and the developer's systemd user
-manager creates a scope instead. Provisioning turns on lingering for the developer so that this manager
-also runs without a login. If the cgroup cannot be created when the agent starts, the agent works as
-before and what it leaves keeps running; `/clear` does not try again. The report shows such an agent as
-not owned; the reason is in `journalctl -t subyard-agent-processes`.
+The cgroup is a scope of the developer's systemd user manager. Provisioning turns on lingering for the
+developer so that this manager also runs without a login. Stopping a user service whose script started
+an agent therefore does not end that agent. An agent that already has a cgroup to itself, such as a run
+measured by telemetry, gets an inner one instead, so that the counters keep seeing it. If the cgroup
+cannot be created when the agent starts, the agent works as before and what it leaves keeps running;
+`/clear` does not try again. The report shows such an agent as not owned; the reason is in
+`journalctl -t subyard-agent-processes`.
 
 The report lists running agents and processes that no running agent has in its process tree any more,
 including ones that a running session detached. It ends nothing by itself:
@@ -1057,6 +1058,38 @@ End a listed process with `kill PID` in the yard. A process started as root, for
 survives the watcher; end it as root.
 The report recognizes processes by the variables that Claude and Codex set for their commands, so one
 that cleared its environment is missing from it.
+
+### Memory limit of an agent session
+
+The same hook limits the memory of each new Claude Code and Codex session, together with everything it
+starts. A session above the limit is ended as a whole, and other sessions, terminals and services go on.
+Workers of the `subyard-agent-bridge` skill have a limit of their own, and a nested agent shares the
+limit of the session that started it. The settings are shares of what the yard shows in `/proc/meminfo`:
+
+| Setting | Values | When empty |
+| --- | --- | --- |
+| `SESSION_MEMORY_PERCENT` | 10 to 100, or `off` for no limit | 75 |
+| `SESSION_SWAP_PERCENT` | 0 to 100 | 25 |
+
+```sh
+yard -Y <yard> config set SESSION_MEMORY_PERCENT 60 --scope yard
+yard -Y <yard> init
+```
+
+`yard init` applies a change without a restart; it holds for sessions that start afterwards. The limit
+counts the page cache too, but the kernel drops cached files before it ends a session. Files in a
+tmpfs such as `/dev/shm` cannot be dropped and count like other memory.
+
+- **When a session is ended,** its terminal shows
+  `Subyard: this session and all it had started ended by its memory limit of 6.0 GiB; peak memory ...`.
+  Resume the conversation with the client's own command. The report above lists the last five cases, and
+  `journalctl -t subyard-agent-processes` has the peak memory of ended sessions.
+- **When no limit can be set,** the client shows the reason at the start, and the report marks the agent
+  with `no memory limit`.
+- **When the whole host runs out of memory,** sessions are marked so that the kernel and `earlyoom` choose
+  their processes before services.
+- **Not covered:** Docker containers that a session starts, other coding tools, and sessions that were
+  already running at the update.
 
 ### Commit and push approval prompts
 
@@ -1362,6 +1395,7 @@ ordinary init. Corrupt installed artifacts and unsafe configuration retain their
 | Preview endpoint | `WEB_PREVIEW_HOST_PORT` |
 | Guest usage reporter | `CCUSAGE_VERSION`, `CCUSAGE_SHA256_AMD64`, `CCUSAGE_SHA256_ARM64` |
 | Coding tools and skills | `CODING_TOOL_INTEGRATIONS`, `CODING_TOOL_GIT_APPROVAL`, `ENVIRONMENT_PROFILES` with `_ADD` and `_REMOVE`, `ALLOWS_CODING_TOOLS`, `DEV_USER` |
+| Memory limit of new agent sessions | `SESSION_MEMORY_PERCENT`, `SESSION_SWAP_PERCENT` |
 | Custom integration inputs | `AGENT_<id>_COMMAND`, `_CHECK`, `_HEALTH`, `_PROJECTS_CHANGED`, `_DEPENDS`, `_PERSIST` and configured provisioning paths |
 | Credential tools | `SUBYARD_AGE_VERSION`, `SUBYARD_SOPS_VERSION` and their `SHA256_AMD64`/`SHA256_ARM64` pins |
 

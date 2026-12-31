@@ -137,7 +137,8 @@ def check(client, port):
         try:
             left = started(home / 'left', agent)
             status = subprocess.run(['/usr/bin/python3', '-IS', OWNER, 'status'], check=True, capture_output=True, text=True).stdout
-            assert f'agent {agent.pid}: owned' in status, status
+            # The line ends here only when the session has its memory limit.
+            assert f'agent {agent.pid}: owned; what it leaves ends with it\n' in status, status
             assert not ended(left), 'the detached process ended before its agent'
             agent.kill()
             if not ended(left, 15):

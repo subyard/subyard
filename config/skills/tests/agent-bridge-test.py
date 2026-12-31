@@ -37,6 +37,7 @@ if (scopes / 'offline').exists():
 
 if Path(__file__).name == 'systemd-run':
     unit = scopes / next(arg[7:] for arg in args if arg.startswith('--unit='))
+    (scopes.parent / 'launch').write_text('\n'.join([os.environ['XDG_RUNTIME_DIR'], os.environ['DBUS_SESSION_BUS_ADDRESS'], *args]))
     gate = os.environ.get('BRIDGE_TEST_SCOPE_GATE')
     if gate:
         Path(gate + '.pid').write_text(str(os.getpid()))
@@ -88,6 +89,9 @@ if 'show' in args:
         with slow_probe.open('a') as log:
             log.write(unit.name + '\n')
         time.sleep(2)
+    if '--property=Result' in args:
+        print('Result=' + ('oom-kill' if (scopes / 'oom').exists() else 'success'))
+        sys.exit()
     print('LoadState=loaded\nActiveState=active\nControlGroup=/fixture' if pid else
           'LoadState=not-found\nActiveState=inactive\nControlGroup=')
 elif pid and not (scopes / 'busy').exists():
@@ -2018,6 +2022,17 @@ main()
             if process_alive(pid):
                 os.kill(pid, signal.SIGCONT)
 
+    def test_worker_gets_the_session_limit_and_needs_no_bus_variables(self):
+        for name in ('XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'):
+            self.env.pop(name, None)
+        self.done(self.start('codex', 'complete'))
+        runtime, bus, *arguments = (self.root / 'launch').read_text().splitlines()
+        self.assertEqual((runtime, bus), (f'/run/user/{os.getuid()}', f'unix:path=/run/user/{os.getuid()}/bus'))
+        limits = subprocess.run([sys.executable, '-IS', BRIDGE.parents[1] / 'subyard-cleanup/agent-processes.py', 'limits'],
+                                capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(len(limits), 3)
+        self.assertLessEqual({'--property=' + limit for limit in limits}, set(arguments[:arguments.index('--')]))
+
     def test_stop_cleans_descendant_after_bridge_crash(self):
         for new_session in (False, True):
             with self.subTest(new_session=new_session):
@@ -2069,6 +2084,9 @@ main()
         old = self.state(root)
         os.kill(old['pid'], signal.SIGKILL)
         self.until(lambda: json.loads(self.cli('status', root).stdout)['status'] == 'failed')
+        (self.scopes / 'oom').touch()
+        self.assertIn('ran out of memory', json.loads(self.cli('status', root).stdout)['error'])
+        (self.scopes / 'oom').unlink()
         task = self.root / 'recovery.md'
         task.write_text('recovered')
         self.cli('resume', root, '--task', str(task))
