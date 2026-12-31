@@ -112,7 +112,7 @@ class Test(unittest.TestCase):
 
     def hook(self, agent, source):
         output = self.run_in(agent, f"echo '{json.dumps({'source': source})}' | {self.hook_command}")
-        if self.unlimited and output:
+        if self.unlimited and source == 'startup':
             self.assertRegex(json.loads(output)['systemMessage'], f'no memory limit: .*{self.unlimited}')
         else:
             self.assertEqual(output, '')
@@ -122,13 +122,17 @@ class Test(unittest.TestCase):
         """A command that records its PID; its output is closed so that the client does not wait for it."""
         return f"bash -c 'echo $$ >> {name}; {body}' > /dev/null 2>&1"
 
+    def until(self, condition, text='nothing changed'):
+        deadline = time.monotonic() + WAIT
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, text)
+            time.sleep(.01)
+
     def jobs(self, name, count=1):
         """Pidfds of started jobs, so that no later check meets a reused PID."""
-        path, deadline = self.root / name, time.monotonic() + WAIT
-        while len(pids := path.read_text().split() if path.exists() else []) < count:
-            self.assertLess(time.monotonic(), deadline, f'{name} did not start')
-            time.sleep(.01)
-        fds = [os.pidfd_open(int(pid)) for pid in pids]
+        path = self.root / name
+        self.until(lambda: path.exists() and len(path.read_text().split()) >= count, f'{name} did not start')
+        fds = [os.pidfd_open(int(pid)) for pid in path.read_text().split()]
         for fd in fds:
             self.addCleanup(os.close, fd)
             self.addCleanup(self.end, fd)
@@ -337,61 +341,45 @@ subprocess.run(['./claude', 'client'], stdin=open('input'), preexec_fn=lambda: (
         self.end(agent)
         self.assert_ends(left)
 
-    def service(self, ask, unit, *command, options=()):
-        """An agent in a service of the user manager, with a job that it leaves; only their own scope gets the limit."""
-        for name in ('agent', 'left', 'told'):
-            (self.root / name).unlink(missing_ok=True)
-        self.user('systemd-run', '--user', '-q', f'--unit={unit}', '-p', f'WorkingDirectory={self.root}', '-p', f'StandardInput=file:{self.root}/input',
-                  *options, *map(str, command))
-        ask(f"echo '{{}}' | {self.hook_command} > told; setsid {self.job('left')} & echo $PPID > agent")
-        found = [*self.jobs('agent'), *self.jobs('left')]
-        self.assertEqual((self.root / 'told').read_text(), '')
-        pid = (self.root / 'agent').read_text().strip()
-        self.assertRegex(Path(f'/proc/{pid}/cgroup').read_text(), rf'/subyard-agent-{pid}-[0-9]+\.scope\n$')
-        self.assertEqual(self.user('systemctl', '--user', 'show', '-P', 'MemoryMax', unit), 'infinity')
-        return found
+    def test_agent_leaves_only_a_user_service_that_spares_its_processes(self):
+        ask = self.ask()  # KillMode=process is how Herdr's terminals outlive its restart
+        for mode, place, told in (('process', '', '^$'), ('control-group', r'/{0}\.service', 'no memory limit: it runs in the user service {0}.service, which ends')):
+            with self.subTest(mode=mode):
+                unit = f'service-{mode}-{os.getpid()}'
+                self.user('systemd-run', '--user', '-q', f'--unit={unit}', f'-pKillMode={mode}', f'-pWorkingDirectory={self.root}',
+                          f'-pStandardInput=file:{self.root}/input', 'bash', '-c', './claude client <&0 & wait')
+                ask(f"echo '{{}}' | {self.hook_command} > told-{mode}; setsid {self.job('left-' + mode)} & echo $PPID > agent-{mode}")
+                agent, left = self.jobs(f'agent-{mode}')[0], self.jobs(f'left-{mode}')[0]
+                self.assertRegex((self.root / f'told-{mode}').read_text(), told.format(unit))
+                pid = (self.root / f'agent-{mode}').read_text().strip()
+                group = Path(f'/proc/{pid}/cgroup').read_text().strip().partition('::')[2]
+                self.assertRegex(group, rf'{place.format(unit)}/subyard-agent-{pid}-[0-9]+{"$" if place else ".scope$"}')
+                if not place:
+                    self.assertEqual(int(Path(f'{FS}{group}/memory.max').read_text()), self.expected_limit()[1])
+                self.user('systemctl', '--user', 'stop', unit)
+                if not place:
+                    time.sleep(1)
+                    self.assert_alive(agent, left)
+                    self.end(agent)
+                self.assert_ends(agent, left)
 
-    def test_agent_of_a_user_service_ends_with_the_service(self):
-        ask, direct = self.ask(), (self.root / 'claude', 'client')
-        script = ('bash', '-c', './claude client <&0 & wait')
-        for number, (command, options, end) in enumerate((
-                (direct, (), 'stop'), (script, (), 'stop'), (script, ('-pKillMode=mixed',), 'stop'),
-                (script, ('--on-active=0', '--timer-property=AccuracySec=1ms', '-pType=oneshot'), 'stop'),
-                (('bash', '-c', './claude client <&0 & until [ -s done ]; do sleep .01; done'), (), 'by itself'))):
-            with self.subTest(command=command, options=options, end=end):
-                unit = f'service-{os.getpid()}-{number}'
-                found = self.service(ask, unit, *command, options=options)
-                if end == 'stop':
-                    self.user('systemctl', '--user', 'stop', unit)
-                else:
-                    (self.root / 'done').write_text('done')
-                self.assert_ends(*found)
-
-    def test_agent_outlives_a_service_that_leaves_its_processes_alone(self):
-        """Such as Herdr's, whose terminals go on when it is restarted."""
-        ask, unit = self.ask(), f'keeper-{os.getpid()}'
-        found = self.service(ask, unit, 'bash', '-c', './claude client <&0 & wait', options=('-pKillMode=process',))
-        self.user('systemctl', '--user', 'stop', unit)
-        time.sleep(1)
-        self.assert_alive(*found)
-        self.end(found[0])
-        self.assert_ends(found[1])
-
-    def test_a_silent_bus_leaves_the_session_owned_and_told_in_time(self):
-        (self.root / 'busctl').write_text('#!/bin/sh\nexec sleep 60\n')
+    def test_a_late_scope_is_not_replaced_and_gets_its_watcher_at_the_next_event(self):
+        # The call goes on although the hook has given up, as a message that the user manager has already received.
+        (self.root / 'busctl').write_text("""#!/bin/sh
+setsid sh -c 'sleep 4; exec /usr/bin/busctl "$@"' sh "$@" > /dev/null 2>&1 &
+exec sleep 60
+""")
         (self.root / 'busctl').chmod(0o755)
         self.install({'"/usr/bin/busctl"': repr(str(self.root / 'busctl'))})
-        self.unlimited, started = 'TimeoutExpired', time.monotonic()
-        agent = self.agent()
+        self.unlimited, agent, started = 'the user manager did not answer in 3 s', self.agent(source=None), time.monotonic()
+        before = self.group(agent)
+        self.hook(agent, 'startup')
         self.assertLess(time.monotonic() - started, 4.3)
-        self.assertRegex(self.status(), f'agent {agent.pid}: owned; .*; no memory limit\n')
-        # The same when the hook no longer listens.
-        self.install({'"/usr/bin/busctl"': repr(str(self.root / 'busctl')), 'HOOK_WAIT, BUS_WAIT = 4.3, 3': 'HOOK_WAIT, BUS_WAIT = 0, 1'})
-        self.unlimited, agent = '', self.agent()
-        deadline = time.monotonic() + WAIT
-        while f'subyard-agent-{agent.pid}-' not in self.group(agent):
-            self.assertLess(time.monotonic(), deadline)
-            time.sleep(.01)
+        self.assertEqual(self.group(agent), before)
+        self.until(lambda: self.group(agent) != before)
+        self.assertEqual(self.limit(agent), [*self.expected_limit(), 1])
+        self.assertEqual(self.workers('watch', agent), [])
+        self.hook(agent, 'compact')
         left = self.leave(agent, 'left')
         self.kill(agent)
         self.assert_ends(left)
@@ -413,13 +401,10 @@ subprocess.run(['./claude', 'client'], stdin=open('input'), preexec_fn=lambda: (
         hook = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(hook)
         name = hook.identity(os.getpid())
-        peaks = {'memory.peak': str(20 << 20), 'memory.swap.peak': '0'}
-        for events, peak, text in (({'oom': '3', 'oom_kill': '0'}, peaks, 'peak memory 20 MiB, peak swap 0 MiB'),
-                                   ({'oom': '1', 'oom_kill': '2'}, {}, 'ended by its memory limit of 30 MiB'),
-                                   ({'oom': '0', 'oom_kill': '2'}, {}, 'ended because the whole machine ran out of memory'),
-                                   ({}, {}, None)):
-            with self.subTest(events=events), patch.multiple(hook, enter=lambda name: (f'/nonexistent/{name}', ''), place=lambda name: None, terminal=lambda pid: None,
-                    outcome=lambda *_, seen={'memory.max': str(30 << 20), **events, **peak}: seen, sweep=lambda group: None), \
+        for events, text in (({'oom': '3', 'oom_kill': '0'}, None), ({'oom': '1', 'oom_kill': '2'}, 'ended by its memory limit of 30 MiB'),
+                             ({'oom': '0', 'oom_kill': '2'}, 'ended because the whole machine ran out of memory'), ({}, None)):
+            with self.subTest(events=events), patch.multiple(hook, enter=lambda name: (f'/nonexistent/{name}', '', 0), place=lambda name: None, terminal=lambda pid: None,
+                    outcome=lambda *_, seen={'memory.max': str(30 << 20), **events}: seen, sweep=lambda group: None), \
                     patch.object(hook, 'log') as log, patch.object(hook.os, 'close'):
                 hook.watch(name)
                 self.assertEqual([call.args[0] for call in log.call_args_list], [f'{name}: {text}'] if text else [])
@@ -446,7 +431,7 @@ subprocess.run(['./claude', 'client'], stdin=open('input'), preexec_fn=lambda: (
         # The kernel kills the group and the user manager stops the scope; either may reach the agent first.
         self.assertIn(agent.wait(WAIT), (-signal.SIGKILL, -signal.SIGTERM))
         self.assert_alive(other, os.pidfd_open(neighbour.pid))
-        end = r'ended by its memory limit of 30 MiB; peak memory (29|30) MiB, peak swap 0 MiB'
+        end = r'ended by its memory limit of 30 MiB'
         self.assertRegex(os.read(screen, 4096).decode(), rf'^\r+\nSubyard: this session and all it had started {end}\.\r+\n$')
         self.assertRegex(self.status(), rf'out of memory: .* subyard-agent-{agent.pid}-[0-9]+: {end}\n')
 
@@ -511,8 +496,9 @@ subprocess.run(['./claude', 'client'], stdin=open('input'), preexec_fn=lambda: (
                       '        manager("AttachProcessesToUnit"':
                       '        raise subprocess.TimeoutExpired("busctl", 3)\n        manager("AttachProcessesToUnit"'})
         agent = self.agent(source=None)
-        self.run_in(agent, f"""{self.job('early')} & until [ -s early ]; do sleep .01; done
+        told = self.run_in(agent, f"""{self.job('early')} & until [ -s early ]; do sleep .01; done
             echo '{{}}' | {self.hook_command}""")
+        self.assertEqual(json.loads(told), {'systemMessage': 'Subyard: 1 processes started before the hook are outside its memory limit'})
         self.assertIn(f'agent {agent.pid}: owned', self.status())
         early, left = self.jobs('early')[0], self.leave(agent, 'left')
         self.kill(agent)
@@ -608,10 +594,7 @@ subprocess.run(['./claude', 'client'], stdin=open('input'), preexec_fn=lambda: (
         left, group = self.leave(agent, 'left'), Path(FS + place.strip().partition('::')[2])
         self.kill(agent)
         self.assert_ends(before, left)
-        deadline = time.monotonic() + WAIT
-        while group.exists():  # the user manager removes the scope
-            self.assertLess(time.monotonic(), deadline)
-            time.sleep(.01)
+        self.until(lambda: not group.exists())  # the user manager removes the scope
 
     def test_status_lists_what_a_shared_server_left(self):
         server = self.agent('client', '--managed-daemon', name='codex')

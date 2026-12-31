@@ -1040,10 +1040,11 @@ that cgroup: `SIGTERM`, then `SIGKILL` after two seconds.
   guarantee holds with `codex --no-daemon`, `codex exec` and Orca.
 
 The cgroup is a scope of the developer's systemd user manager. Provisioning turns on lingering for the
-developer so that this manager also runs without a login. A run measured by telemetry gets an inner
-cgroup instead, so that the counters keep seeing the agent. If the cgroup cannot be created when the
-agent starts, the agent works as before and what it leaves keeps running; `/clear` does not try again.
-The report shows such an agent as not owned; the reason is in `journalctl -t subyard-agent-processes`.
+developer so that this manager also runs without a login. A run measured by telemetry and an agent in a
+[user service](#memory-limit-of-an-agent-session) get an inner cgroup where they are instead. If the
+cgroup cannot be created when the agent starts, the agent works as before and what it leaves keeps
+running; `/clear` does not try again. The report shows such an agent as not owned; the reason is in
+`journalctl -t subyard-agent-processes`.
 
 The report lists running agents and processes that no running agent has in its process tree any more,
 including ones that a running session detached. It ends nothing by itself:
@@ -1082,18 +1083,19 @@ cannot drop files in a tmpfs such as `/dev/shm`. A session close to its limit, f
 before it is ended.
 
 - **When a session is ended,** its terminal shows
-  `Subyard: this session and all it had started ended by its memory limit of 6.0 GiB; peak memory ...`.
-  Resume the conversation with the client's own command. The report above lists the last five cases, and
-  `journalctl -t subyard-agent-processes` has the peak memory of ended sessions.
+  `Subyard: this session and all it had started ended by its memory limit of 6144 MiB.` Resume the
+  conversation with the client's own command. The report above lists the last five cases.
 - **When no limit can be set,** the client shows the reason at the start, and the report marks the agent
-  with `no memory limit`.
+  with `no memory limit`. If the user manager answers too late, the limit may still arrive; the next
+  `/compact`, `/clear` or resume starts the watcher.
 - **When the whole host runs out of memory,** sessions are marked so that the kernel and `earlyoom` choose
   their processes before services.
 - **Where it ends:** all sessions of a shared Claude or Codex daemon have one limit together, and so has
   everything in a tmux server that an agent started. Not covered are Docker containers that a session
   starts, coding tools without this hook, and sessions that were already running at the update.
-- **An agent in a user service** still ends when that service stops or ends, unless the service keeps
-  its processes (`KillMode=process`).
+- **An agent in a user service** stays there without this limit and says so, because the service ends and
+  limits its own processes. Only from a service with `KillMode=process` or `none` and without a memory
+  limit, such as Herdr's, does the agent move to a scope of its own with the limit.
 
 ### Commit and push approval prompts
 
