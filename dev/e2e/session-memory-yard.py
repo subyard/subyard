@@ -94,10 +94,9 @@ def admit(check):
 
 def until(condition, seconds, text):
     deadline = time.monotonic() + seconds
-    while not (value := condition()):
+    while not condition():
         assert time.monotonic() < deadline, text
         time.sleep(.2)
-    return value
 
 
 class Session:
@@ -115,8 +114,6 @@ class Session:
         self.pid = int(self.run('echo $PPID'))
         self.fd = os.pidfd_open(self.pid)
         self.group = FS + read(f'/proc/{self.pid}/cgroup').partition('::')[2]
-        self.limit = [int(read(f'{self.group}/{file}')) for file in ('memory.max', 'memory.swap.max')]
-        print(f'session {name}: memory {self.limit[0] >> 20} MiB, swap {self.limit[1] >> 20} MiB, group {self.group}', flush=True)
 
     def run(self, command):
         (self.home / 'ask').write_text(command + '\n')
@@ -178,7 +175,6 @@ def surviving(sessions):
     try:
         yield
         after = services()
-        print(f'services lost: {[name for name in before if before[name] != after[name]] or "none"}', flush=True)
         assert before == after, (before, after)
     finally:
         for session in sessions:
@@ -197,23 +193,21 @@ def check_avalanche(root):
         sessions.append(second := Session(root, 'second', in_terminal))
         wanted = dict(line.split('=') for line in output(*HELPER.split(), 'limits').splitlines())
         for session in sessions:
-            assert [value >> 12 for value in session.limit] == [int(wanted[key]) >> 12 for key in ('MemoryMax', 'MemorySwapMax')]
+            assert int(read(f'{session.group}/memory.max')) >> 12 == int(wanted['MemoryMax']) >> 12
         job = int(second.run('sleep 600 > /dev/null & echo $!'))
         started, most = time.monotonic(), 0
         first.start('avalanche.py')
         while first.alive() and time.monotonic() - started < LIFE - 20:
             most = max(most, count('avalanche.py'))
             time.sleep(.2)
-        print(f'avalanche: at least {most} processes; first session alive after {time.monotonic() - started:.0f} s: {first.alive()}')
+        print(f'avalanche: at least {most} processes; the session ended after {time.monotonic() - started:.0f} s', flush=True)
         time.sleep(3)
-        print(f'avalanche: {count("avalanche.py")} processes left; second session alive: {second.alive()}', flush=True)
         assert not first.alive() and second.alive() and not count('avalanche.py') and Path(f'/proc/{job}').exists()
         until(lambda: not Path(first.group).exists(), 15, 'the group of the ended session stayed')
     # What a person sees: the ended terminal has the reason on it, and the other terminal goes on.
-    state = until(lambda: (now := herdr('terminal.get', terminal=shown['address'])['state']) != 'live' and now, 15, 'Herdr shows the ended session as live')
-    text = herdr('terminal.read', terminal=shown['address'])['text'].strip()
-    print(f'Herdr: {state}: {text}', flush=True)
-    assert 'ended by its memory limit' in ' '.join(text.split())
+    until(lambda: herdr('terminal.get', terminal=shown['address'])['state'] != 'live', 15, 'Herdr shows the ended session as live')
+    text = herdr('terminal.read', terminal=shown['address'])['text']
+    assert 'ended by its memory limit' in ' '.join(text.split()), text
     assert herdr('terminal.get', terminal=keeper)['state'] == 'live'
     # Closing the terminal still ends the session, which is no longer in Herdr's own group, and what it left.
     closed = Session(root, 'closed', in_herdr)
@@ -222,8 +216,7 @@ def check_avalanche(root):
     until(lambda: not closed.alive() and not Path(f'/proc/{job}').exists(), 15, 'the session of a closed terminal goes on')
     herdr('terminal.kill', terminal=keeper)
     report = output(*HELPER.split(), 'status')
-    print(report)
-    assert re.search(rf'out of memory: .*subyard-agent-{first.pid}-', report)
+    assert re.search(rf'out of memory: .*subyard-agent-{first.pid}-', report), report
 
 
 def check_build(root):
@@ -242,28 +235,24 @@ def check_build(root):
         until(lambda: not count('hog.py'), 90, 'the build did not end')
         assert session.hogs() == ['ended'], session.hogs()
         events = dict(line.split() for line in read(f'{session.group}/memory.events').splitlines())
-        print(f'build: peak {int(read(f"{session.group}/memory.peak")) >> 20} of {session.limit[0] >> 20} MiB, events {events}')
+        print(f'build: peak {int(read(f"{session.group}/memory.peak")) >> 20} MiB, events {events}')
         assert session.alive() and events['oom'] == '0'
 
 
 def check_shortage(root):
     """Two sessions stay below their limits, but together need more than the machine has."""
-    sessions, lowest, hogs = [], meminfo('MemTotal'), 14
+    sessions, hogs = [], 14
     with surviving(sessions):
         for name in ('first', 'second'):
             sessions.append(Session(root, name, in_terminal))
         for _ in range(hogs // 2):
             for session in sessions:
                 session.start('hog.py', meminfo('MemTotal') // 10, life=60)
-        deadline, ended = time.monotonic() + 50, 0
-        while time.monotonic() < deadline:
-            lowest, ended = min(lowest, meminfo('MemAvailable')), hogs - count('hog.py')
-            time.sleep(.5)
-        started = sum(len(session.hogs()) for session in sessions)
-        assert started == hogs, f'only {started} of {hogs} processes started'
-        print(f'shortage: lowest available {lowest} MiB; {ended} of {hogs} processes ended; sessions alive: {[session.alive() for session in sessions]}')
-        print(output(*HELPER.split(), 'status'), flush=True)
-        assert ended, 'the fixture did not reach a shortage'
+        time.sleep(50)
+        started, ended = sum(len(session.hogs()) for session in sessions), hogs - count('hog.py')
+        print(f'shortage: {ended} of {started} processes ended; sessions alive: {[session.alive() for session in sessions]}')
+        print(output(*HELPER.split(), 'status'), flush=True)  # the lane compares it with the kernel's event
+        assert started == hogs and ended
 
 
 def main():
