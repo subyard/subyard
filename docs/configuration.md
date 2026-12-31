@@ -1084,7 +1084,9 @@ before it is ended.
 
 - **When a session is ended,** its terminal shows
   `Subyard: this session and all it had started ended by its memory limit of 6144 MiB.` Resume the
-  conversation with the client's own command. The report above lists the last five cases.
+  conversation with the client's own command. The report above lists the last five cases. If the kernel's
+  counters were gone before they could be read, the text names both possible causes: this limit or a
+  shortage on the whole machine.
 - **When no limit can be set,** the client shows the reason at the start, and the report marks the agent
   with `no memory limit`. If the user manager answers too late, the limit may still arrive; the next
   `/compact`, `/clear` or resume starts the watcher.

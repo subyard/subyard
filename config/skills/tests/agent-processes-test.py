@@ -311,7 +311,7 @@ class Test(unittest.TestCase):
         return subprocess.run(command, text=True, capture_output=True, check=True,
                               env={**os.environ, 'XDG_RUNTIME_DIR': f'/run/user/{os.getuid()}'}).stdout.strip()
 
-    def test_measured_run_carries_the_limit_and_keeps_counting(self):
+    def measured_run(self):
         """The layout of the telemetry launcher: its own group, and one group for each run."""
         run = f'run-{uuid.uuid4()}'
         (self.root / 'launcher').write_text(f"""import os, subprocess
@@ -325,7 +325,7 @@ root = Path('{FS}' + Path('/proc/self/cgroup').read_text().strip().partition('::
 subprocess.run(['./claude', 'client'], stdin=open('input'), preexec_fn=lambda: (root / '{run}/workload/cgroup.procs').write_text(str(os.getpid())))
 """)
         ask, unit = self.ask(), f'measured-{os.getpid()}.scope'
-        launcher = subprocess.Popen(['systemd-run', '--user', '--scope', '-q', f'--unit={unit}', '-p', 'Delegate=yes', sys.executable, 'launcher'],
+        launcher = subprocess.Popen(['systemd-run', '--user', '--scope', '-q', f'--unit={unit}', '-p', 'Delegate=yes', '-p', 'OOMPolicy=continue', sys.executable, 'launcher'],
                                     cwd=self.root, stdout=subprocess.DEVNULL, env={**os.environ, 'XDG_RUNTIME_DIR': f'/run/user/{os.getuid()}'})
         self.addCleanup(lambda: (launcher.kill(), launcher.wait()))
         ask(f"echo '{{}}' | {self.hook_command} > told; setsid {self.job('left')} & echo $PPID > agent")
@@ -338,8 +338,21 @@ subprocess.run(['./claude', 'client'], stdin=open('input'), preexec_fn=lambda: (
         self.assertEqual([int((group / f'memory.{file}').read_text()) for file in ('high', 'max', 'swap.max', 'oom.group')], [*self.expected_limit(), 1])
         watcher = next(path.parent for path in Path('/proc').glob('[0-9]*/cmdline') if f'watch\0subyard-agent-{pid}-' in path.read_text())
         self.assertTrue((watcher / 'cgroup').read_text().endswith(f'/{unit}/manager\n'))
+        return ask, pid, agent, left, os.pidfd_open(int(watcher.name))
+
+    def test_measured_run_carries_the_limit_and_keeps_counting(self):
+        _, _, agent, left, watcher = self.measured_run()
+        self.addCleanup(os.close, watcher)
         self.end(agent)
         self.assert_ends(left)
+
+    def test_counters_that_stay_name_the_limit(self):
+        self.small_machine()
+        ask, pid, agent, left, watcher = self.measured_run()
+        self.addCleanup(os.close, watcher)
+        ask(self.EXCEED)
+        self.assert_ends(agent, left, watcher)
+        self.assertRegex(self.status(), rf'out of memory: .* subyard-agent-{pid}-[0-9]+: {self.OWN}\n')
 
     def test_agent_leaves_only_a_unit_that_neither_ends_nor_limits_it(self):
         ask = self.ask()  # KillMode=process is how Herdr's terminals outlive its restart
@@ -411,7 +424,7 @@ exec sleep 60
         hook = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(hook)
         name = hook.identity(os.getpid())
-        for events, text in (({'oom': '3', 'oom_kill': '0'}, None), ({'oom': '1', 'oom_kill': '2'}, 'ended by its memory limit of 30 MiB'),
+        for events, text in (({'oom': '3', 'oom_kill': '0'}, None), ({'lost': True}, None), ({'oom': '1', 'oom_kill': '2'}, 'ended by its memory limit of 30 MiB'),
                              ({'oom': '0', 'oom_kill': '2'}, 'ended because the whole machine ran out of memory'), ({}, None)):
             with self.subTest(events=events), patch.multiple(hook, enter=lambda name: (f'/nonexistent/{name}', '', 0), place=lambda name: None, terminal=lambda pid: None,
                     outcome=lambda *_, seen={'memory.max': str(30 << 20), **events}: seen, sweep=lambda group: None), \
@@ -419,12 +432,17 @@ exec sleep 60
                 hook.watch(name)
                 self.assertEqual([call.args[0] for call in log.call_args_list], [f'{name}: {text}'] if text else [])
 
-    def test_exceeded_limit_ends_the_whole_session_and_no_other(self):
-        # A machine whose sessions may use 30 MiB.
+    # One process that touches a fixed 40 MiB, above the limit of 30 MiB.
+    EXCEED = "/usr/bin/python3 -c 'bytearray(40 * 2**20)'"
+    OWN = r'ended by its memory limit of 30 MiB'
+    UNCLEAR = r'ended because memory ran out, by its memory limit of 30 MiB or on the whole machine'
+
+    def small_machine(self):
+        """A machine whose sessions may use 30 MiB."""
         (self.root / 'meminfo').write_text('MemTotal: 40960 kB\nSwapTotal: 0 kB\n')
         self.install({'"/proc/meminfo"': repr(str(self.root / 'meminfo'))})
-        neighbour = self.agent()
-        other = self.leave(neighbour, 'other')
+
+    def agent_on_a_terminal(self):
         screen, terminal = pty.openpty()
         self.addCleanup(os.close, screen)
         agent = subprocess.Popen([self.root / 'claude', 'client'], cwd=self.root, text=True, start_new_session=True,
@@ -433,17 +451,58 @@ exec sleep 60
         self.addCleanup(lambda: (agent.kill(), agent.communicate()))
         os.close(terminal)
         self.hook(agent, 'startup')
-        left, watcher = self.leave(agent, 'left'), self.watcher(agent)
-        # One process that touches a fixed 40 MiB, above the limit of 30 MiB.
-        agent.stdin.write(json.dumps("/usr/bin/python3 -c 'bytearray(40 * 2**20)'") + '\n')
+        return agent, screen
+
+    def exceed(self, agent):
+        agent.stdin.write(json.dumps(self.EXCEED) + '\n')
         agent.stdin.flush()
+
+    def assert_told(self, agent, screen, end):
+        """The terminal and the report give the same reason."""
+        text = os.read(screen, 4096).decode()
+        self.assertRegex(text, rf'^\r+\nSubyard: this session and all it had started {end}\.\r+\n$')
+        told = text.strip().partition(' had started ')[2].rstrip('.')
+        self.assertRegex(self.status(), rf'out of memory: .* subyard-agent-{agent.pid}-[0-9]+: {told}\n')
+
+    def test_exceeded_limit_ends_the_whole_session_and_no_other(self):
+        self.small_machine()
+        neighbour = self.agent()
+        other = self.leave(neighbour, 'other')
+        agent, screen = self.agent_on_a_terminal()
+        left, watcher = self.leave(agent, 'left'), self.watcher(agent)
+        self.exceed(agent)
         self.assert_ends(watcher, left)
         # The kernel kills the group and the user manager stops the scope; either may reach the agent first.
         self.assertIn(agent.wait(WAIT), (-signal.SIGKILL, -signal.SIGTERM))
         self.assert_alive(other, os.pidfd_open(neighbour.pid))
-        end = r'ended by its memory limit of 30 MiB'
-        self.assertRegex(os.read(screen, 4096).decode(), rf'^\r+\nSubyard: this session and all it had started {end}\.\r+\n$')
-        self.assertRegex(self.status(), rf'out of memory: .* subyard-agent-{agent.pid}-[0-9]+: {end}\n')
+        # The user manager may remove the group with its counters before the watcher runs.
+        self.assert_told(agent, screen, f'({self.OWN}|{self.UNCLEAR})')
+
+    def test_the_reason_outlives_the_counters(self):
+        """The watcher is held until the user manager has removed the group."""
+        self.small_machine()
+        for ending in ('limit', 'exit', 'stop'):
+            with self.subTest(ending=ending):
+                agent, screen = self.agent_on_a_terminal()
+                watcher, group = self.watcher(agent), Path(FS + self.group(agent).strip().partition('::')[2])
+                self.addCleanup(self.end, watcher)
+                signal.pidfd_send_signal(watcher, signal.SIGSTOP)
+                if ending == 'limit':
+                    self.exceed(agent)
+                elif ending == 'exit':
+                    agent.kill()
+                else:
+                    self.user('systemctl', '--user', 'stop', group.name)
+                agent.wait(WAIT)
+                self.until(lambda: not group.exists(), 'the group stayed')
+                signal.pidfd_send_signal(watcher, signal.SIGCONT)
+                self.assert_ends(watcher)
+                if ending == 'limit':
+                    self.assert_told(agent, screen, self.UNCLEAR)
+                else:
+                    with self.assertRaises(OSError):  # closed without a word
+                        os.read(screen, 4096)
+                    self.assertNotIn(f'subyard-agent-{agent.pid}-', self.status())
 
     def test_listed_daemon_survives_with_its_workers(self):
         (self.root / 'server').write_text('echo $$ >> $1; sleep 600 & echo $! >> $1; wait\n')

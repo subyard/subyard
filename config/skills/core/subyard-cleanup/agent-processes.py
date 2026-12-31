@@ -17,6 +17,7 @@ import os
 import re
 import select
 import signal
+import socket
 import subprocess
 import sys
 import syslog
@@ -42,6 +43,8 @@ RULES = set()
 GRACE = 2.0
 # The clients give the hook 5 s. It waits for the watcher's word, whose calls to the user manager share a shorter time.
 HOOK_WAIT, BUS_WAIT = 4.3, 3
+# The most that the watcher of an ended session waits for the journal.
+RESULT_WAIT = 10
 STARTED = time.monotonic()
 CLOCK = os.sysconf("SC_CLK_TCK")
 
@@ -380,7 +383,7 @@ def terminal(pid):
 
 
 def outcome(agent, group):
-    """Wait for the agent's end. The kernel's counters are read at once: the group soon goes with its last process."""
+    """Wait for the agent's end. The kernel's counters are read at once, but the group may go even before that: then they are "lost"."""
     waiting, seen, events, ended = select.poll(), {"memory.max": read(f"{group}/memory.max")}, None, False
     waiting.register(agent, select.POLLIN)
     with contextlib.suppress(OSError):
@@ -392,10 +395,27 @@ def outcome(agent, group):
                 seen.update(line.split() for line in os.pread(events, 4096, 0).decode().splitlines())
             except OSError:  # the group is gone
                 waiting.unregister(events)
-                events = None
+                events, seen["lost"] = None, True
         if ended:
             return seen
         ended = any(fd == agent for fd, _ in waiting.poll())
+
+
+def ran_out(unit):
+    """Whether the user manager ended this scope for lack of memory. It forgets the scope at once, so its journal entry tells.
+
+    It wrote the entry before it removed the group, and the journal keeps the order: the entry sent here ends the search."""
+    with contextlib.suppress(OSError):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as journal:
+            journal.settimeout(RESULT_WAIT)
+            journal.sendto(f"MESSAGE={unit} was gone before its counters were read\nSYSLOG_IDENTIFIER=subyard-agent-processes\nPRIORITY=6\n"
+                           f"USER_UNIT={unit}\nUNIT_RESULT=unknown\n".encode(), "/run/systemd/journal/socket")
+        with subprocess.Popen(["/usr/bin/journalctl", "-q", "-f", "-o", "json", "--output-fields=UNIT_RESULT", f"USER_UNIT={unit}",
+                               "UNIT_RESULT=oom-kill", "UNIT_RESULT=unknown"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as entries:
+            first = entries.stdout.readline() if select.select([entries.stdout], [], [], RESULT_WAIT)[0] else b""
+            entries.kill()
+        return b'"oom-kill"' in first
+    return False
 
 
 def watch(name):
@@ -423,9 +443,13 @@ def watch(name):
         return
     own = sum(part.startswith(MARK) for part in group.split("/")) == 1  # the limit of an inner agent belongs to the outer one
     seen = outcome(agent, limited(pid) if own else None)
-    end = ""
-    if int(seen.get("oom_kill", 0)):  # "oom" alone ends nothing, but tells whose memory ran out
-        end = f"ended by its memory limit of {int(seen['memory.max']) >> 20} MiB" if int(seen["oom"]) else "ended because the whole machine ran out of memory"
+    end, killed = "", int(seen.get("oom_kill", 0))
+    if killed or "lost" in seen and group.endswith(".scope") and ran_out(os.path.basename(group)):
+        limit = f"its memory limit of {int(seen['memory.max']) >> 20} MiB"
+        if int(seen.get("oom", 0)):  # this alone ends nothing, but tells whose memory ran out
+            end = f"ended by {limit}"
+        else:
+            end = "ended because the whole machine ran out of memory" if killed else f"ended because memory ran out, by {limit} or on the whole machine"
         log(f"{name}: {end}")
     if screen is not None:
         if end:
