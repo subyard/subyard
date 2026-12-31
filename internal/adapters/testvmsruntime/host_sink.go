@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -302,7 +301,6 @@ func (sink *HostSink) Ingest(batch SpoolBatch) error {
 			if err := safefs.EnsureDir(incidentDirectory, safefs.DirOptions{Mode: 0o750, Owner: owner, Existing: safefs.Repair}); err != nil {
 				return err
 			}
-			redelivered := false
 			for _, event := range batch.Events {
 				payload, err := json.Marshal(event)
 				if err != nil {
@@ -310,9 +308,6 @@ func (sink *HostSink) Ingest(batch SpoolBatch) error {
 				}
 				payload = append(payload, '\n')
 				path := filepath.Join(eventDirectory, event.EventID+".json")
-				if _, err := os.Lstat(path); err == nil {
-					redelivered = true
-				}
 				if err := writeImmutableOwned(path, payload, 0o640, owner); err != nil {
 					return err
 				}
@@ -328,11 +323,6 @@ func (sink *HostSink) Ingest(batch SpoolBatch) error {
 				}
 				path := filepath.Join(incidentDirectory, incident.IncidentID+".json")
 				if err := writeImmutableOwned(path, payload, 0o640, owner); err != nil {
-					return err
-				}
-			}
-			if len(batch.Incidents) == 0 && !redelivered {
-				if appended, err := sink.appendEvents(root, batch.Events); appended || err != nil {
 					return err
 				}
 			}
@@ -352,48 +342,7 @@ func (sink *HostSink) Ingest(batch SpoolBatch) error {
 	)
 }
 
-// appendEvents adds new events to the log without reading the archive back: a
-// broker records an event every minute, and the archive holds up to 90 days of
-// them. The first sync of an hour, a missing log and a late batch report false:
-// they rotate the archive and rebuild the ordered log from it.
-func (sink *HostSink) appendEvents(root string, events []BrokerEvent) (bool, error) {
-	log, err := safefs.OpenRegular(filepath.Join(root, HostEventLogName))
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	defer log.Close()
-	info, err := log.Stat()
-	if err != nil {
-		return false, err
-	}
-	now := time.Now()
-	if sink.Now != nil {
-		now = sink.Now()
-	}
-	synced := info.ModTime()
-	if !synced.Truncate(time.Hour).Equal(now.Truncate(time.Hour)) {
-		return false, nil
-	}
-	for _, event := range events {
-		if event.Timestamp.Before(synced.Add(-2 * time.Minute)) {
-			return false, nil
-		}
-	}
-	events = slices.Clone(events)
-	sortBrokerEvents(events)
-	return true, sink.writeLog(root, log, events)
-}
-
 func (sink *HostSink) materialize(root string, events []BrokerEvent) error {
-	return sink.writeLog(root, strings.NewReader(""), events)
-}
-
-// writeLog replaces the log with the given earlier lines and events; readers
-// never see a partial line.
-func (sink *HostSink) writeLog(root string, earlier io.Reader, events []BrokerEvent) error {
 	var payload bytes.Buffer
 	encoder := json.NewEncoder(&payload)
 	encoder.SetEscapeHTML(false)
@@ -403,15 +352,9 @@ func (sink *HostSink) writeLog(root string, earlier io.Reader, events []BrokerEv
 		}
 	}
 	path := filepath.Join(root, HostEventLogName)
-	return safefs.WriteFrom(path, safefs.Options{
+	return safefs.WriteFile(path, payload.Bytes(), safefs.Options{
 		Mode: 0o640, Owner: sink.operatorOwnership(), ParentMode: 0o700,
 		TempPattern: "." + filepath.Base(path) + ".*",
-	}, func(file *os.File) error {
-		if _, err := io.Copy(file, earlier); err != nil {
-			return err
-		}
-		_, err := file.Write(payload.Bytes())
-		return err
 	})
 }
 

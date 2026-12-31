@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -573,73 +572,6 @@ func TestBrokerEventsKeepProducerOrderAtTheSameTimestamp(t *testing.T) {
 		if events[index].Kind != kind || events[index].Sequence != uint64(index+1) {
 			t.Fatalf("event order = %#v", events)
 		}
-	}
-}
-
-func TestHostSinkRebuildsEventLogOnlyWhenDue(t *testing.T) {
-	now := time.Date(2026, 5, 1, 12, 30, 0, 0, time.UTC)
-	for _, test := range []struct {
-		name       string
-		synced     time.Time // When the sink wrote the log last.
-		recorded   time.Time // When the broker recorded the new event.
-		deliveries int
-		want       []string
-	}{
-		{"within the hour", now.Add(-time.Minute), now.Add(-time.Second), 1, []string{"archived", "logged", "new"}},
-		{"first sync of the hour", now.Add(-31 * time.Minute), now.Add(-time.Second), 1, []string{"logged", "new"}},
-		{"late batch", now.Add(-time.Minute), now.Add(-20 * time.Minute), 1, []string{"new", "logged"}},
-		{"redelivered batch", now.Add(-time.Minute), now.Add(-time.Second), 2, []string{"logged", "new"}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			sink := &HostSink{DataHome: testkit.TempDir(t), OperatorGID: -1, Now: func() time.Time { return now }}
-			names := map[string]string{}
-			batch := func(name string, at time.Time) SpoolBatch {
-				t.Helper()
-				recorder := EventRecorder{StateDir: testkit.TempDir(t), Source: "test-yard", Now: func() time.Time { return at }}
-				event, err := recorder.Record(BrokerEvent{Kind: "reaper.start"})
-				if err != nil {
-					t.Fatal(err)
-				}
-				names[event.EventID] = name
-				exported, err := recorder.Export()
-				if err != nil {
-					t.Fatal(err)
-				}
-				return exported
-			}
-			ingest := func(batch SpoolBatch) {
-				t.Helper()
-				if err := sink.Ingest(batch); err != nil {
-					t.Fatal(err)
-				}
-			}
-			archived := batch("archived", now.Add(-15*time.Minute))
-			ingest(archived)
-			ingest(batch("logged", now.Add(-10*time.Minute)))
-			// Without its archive file this event stays in the log until a rebuild.
-			if err := os.Remove(filepath.Join(sink.DataHome, "logs", ".test-vms-broker-events", archived.Events[0].EventID+".json")); err != nil {
-				t.Fatal(err)
-			}
-			path := filepath.Join(sink.DataHome, "logs", HostEventLogName)
-			added := batch("new", test.recorded)
-			for range test.deliveries {
-				if err := os.Chtimes(path, test.synced, test.synced); err != nil {
-					t.Fatal(err)
-				}
-				ingest(added)
-			}
-			events, err := readHostBrokerEvents(path, 10, "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got []string
-			for _, event := range events {
-				got = append(got, names[event.EventID])
-			}
-			if !slices.Equal(got, test.want) {
-				t.Fatalf("logged events = %v, want %v", got, test.want)
-			}
-		})
 	}
 }
 
