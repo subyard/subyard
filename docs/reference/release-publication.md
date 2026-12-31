@@ -303,7 +303,8 @@ decisions can be chosen before the first `publish`.
 ## Publication and recovery
 
 Publication validates evidence before creating an annotated stable tag bound to the candidate ID,
-identity manifest hash and source commit. It creates an owned draft, uploads missing assets, verifies
+identity manifest hash and source commit. Before that it [signs the release](#release-signature).
+It creates an owned draft, uploads missing assets, verifies
 the complete remote inventory and downloaded bytes, publishes, then verifies the immutable release,
 ref and assets again. Installer/updater discovery sees only the completed published release.
 
@@ -352,6 +353,65 @@ A candidate whose workflows differ from the default branch may hit GitHub's `Wor
 restriction. `GITHUB_TOKEN` cannot grant it. Resolve the permission failure through separately
 authorized credentials/workflow policy while retaining the pinned SHA and unfinished state;
 never substitute current branch HEAD.
+
+### Release signature
+
+The publishing job adds two files to the release, after every check and before it changes anything on
+GitHub:
+
+- `subyard-VERSION.release.json`: kind, repository, version, commit, candidate and the SHA-256 of
+  every release file;
+- `subyard-VERSION.release.json.sig`: its detached Ed25519 signature.
+
+`yard update` accepts a release from an `https://` source only with this signature, for exactly the
+requested version, and with matching files. The accepted public keys are in
+[`release-keys.pem`](../../internal/adapters/releaseruntime/release-keys.pem), built into the engine.
+The first one is the working key, and publication accepts no other signer; hosts accept every listed
+key. The private working key is the secret `RELEASE_SIGNING_KEY` of the `release` environment (the
+whole PEM file), so a job gets it only after the owner's approval. The spare private key stays
+offline, outside GitHub and every yard. A missing or wrong secret refuses before anything changes;
+correct it and repeat the command. Repeating after an interruption gives the same two files.
+
+No signature is needed for `--rollback`, `--offline` and a `file://` `YARD_RELEASE_BASE_URL`, which
+use files already on the host. `--version` up to 0.46.0, the last release without a signature, prints
+a warning instead. The latest release and the steps of an update path always need one.
+
+To change keys, the owner creates the new pair on their own machine:
+
+```sh
+(umask 077; openssl genpkey -algorithm ed25519 -out release-key.pem)
+openssl pkey -in release-key.pem -pubout
+```
+
+| Case | Next release |
+| --- | --- |
+| Planned rotation, or working key lost | Put the spare key first, remove the old working key and add a new spare; the secret becomes the old spare key. |
+| Working key stolen | The same, at once. A host accepts the stolen key until it has this release. |
+| Both keys lost | Hosts refuse every later release; each must run the installer of a new one by hand. |
+
+Acceptance refuses a working key that the previous release does not list, because its hosts could not
+update. It checks only that release: a host from before the spare key was added refuses the release that
+uses it, and first needs `yard update --version` of the one that added it. A candidate prepared with the old list cannot be published with the new secret: prepare it again.
+The repository name is signed too. After a rename, older hosts refuse releases signed with the new name.
+
+The installer cannot prove its own origin, so a first installation is checked by hand. Read the key
+from the repository, not from the release:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/Subyard/Subyard/master/internal/adapters/releaseruntime/release-keys.pem
+for file in subyard-install.sh subyard-X.Y.Z.release.json subyard-X.Y.Z.release.json.sig; do
+  curl -fsSLO "https://github.com/Subyard/Subyard/releases/download/vX.Y.Z/$file"
+done
+openssl pkeyutl -verify -pubin -inkey release-keys.pem -rawin \
+  -in subyard-X.Y.Z.release.json -sigfile subyard-X.Y.Z.release.json.sig
+sha256sum subyard-install.sh
+grep -E '"(subyard-install.sh|version|repository)"' subyard-X.Y.Z.release.json
+```
+
+`openssl` must print `Signature Verified Successfully`, and the hash, version and repository must
+match. It reads the first key of the file; a release from before a key change needs the list of its
+own tag. This needs OpenSSL 3. The installer that passed then downloads the archive, whose hash is in
+the same description, but it compares the archive only with the checksum beside it.
 
 ### Build provenance
 
@@ -416,7 +476,9 @@ attestation commands above or their equivalent, and copies these files into a pr
 - `subyard-install-runtime-release.sh` and `subyard-install-runtime-release.sh.sha256`.
 
 The installer compares checksums but verifies no attestation, so the client also verifies
-`subyard-install.sh` itself before running it.
+`subyard-install.sh` itself before running it. `yard update` does not ask for the
+[release signature](#release-signature) of a `file://` directory either: the client verifies it, with
+its own copy of the public keys, for an installation and for an update.
 
 | Exit code | Meaning |
 | --- | --- |

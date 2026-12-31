@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prepare exact CI assets, start the hosted release checks, accept and publish through serialized Actions."""
 import argparse
+import base64
 import copy
 from datetime import datetime, timezone
 import hashlib
@@ -14,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.parse
@@ -67,6 +69,9 @@ PREPARATION_WORKFLOW_POLICIES = {
 
 
 CI_COUNTED_POLICIES = a.CI_COUNTED_POLICIES
+# The public keys that yard update accepts; the first one signs releases.
+RELEASE_KEYS = "internal/adapters/releaseruntime/release-keys.pem"
+ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
 
 
 def canonical(value):
@@ -324,6 +329,101 @@ def checked_identity(prepared):
             if (assets / name).read_text().strip() != identity["release_files"][artifact] + "  " + artifact:
                 raise ValueError("prepared checksum mismatch")
     return identity
+
+
+def release_keys(text):
+    """Return the DER public keys of a key list, the working key first."""
+    keys = [base64.b64decode("".join(body.split())) for body in
+            re.findall(r"-----BEGIN PUBLIC KEY-----(.*?)-----END PUBLIC KEY-----", text, re.DOTALL)]
+    if not keys or any(len(key) != 44 or not key.startswith(ED25519_SPKI_PREFIX) for key in keys):
+        raise ValueError(RELEASE_KEYS + " has no valid list of Ed25519 public keys")
+    return keys
+
+
+def candidate_release_keys(prepared):
+    """The key list in the candidate's own source; None for a candidate from before signing."""
+    with tarfile.open(prepared / "source.tar.gz") as source:
+        for name in (RELEASE_KEYS, "./" + RELEASE_KEYS):
+            if name in source.getnames():
+                return release_keys(source.extractfile(name).read().decode())
+    return None
+
+
+def write_release_description(prepared, identity):
+    """Write the statement that a release signature covers; the same candidate always gives the same bytes."""
+    path = prepared / f"subyard-{identity['version']}.release.json"
+    path.write_text(json.dumps({"kind": "subyard-release-v1", "repository": identity["repository"],
+                                "version": identity["version"], "commit": identity["commit"],
+                                "candidate": identity["candidate_id"], "files": identity["release_files"]},
+                               indent=2, sort_keys=True) + "\n")
+    return path
+
+
+def verify_release_signature(description, signature, key):
+    with tempfile.TemporaryDirectory(prefix="subyard-release-key-") as temporary:
+        public = Path(temporary) / "key.der"
+        public.write_bytes(key)
+        verified = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-keyform", "DER", "-inkey", str(public),
+                                   "-rawin", "-in", str(description), "-sigfile", str(signature)],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return verified.returncode == 0
+
+
+def sign_release(prepared, identity, signing_key):
+    """Sign the release description and return both files; the working key must be the signer."""
+    keys = candidate_release_keys(prepared)
+    if keys is None:
+        raise ValueError("the candidate has no " + RELEASE_KEYS)
+    if not signing_key.strip():
+        raise ValueError("the secret RELEASE_SIGNING_KEY of the environment release is missing; nothing was changed on GitHub")
+    description = write_release_description(prepared, identity)
+    signature = Path(str(description) + ".sig")
+    with tempfile.TemporaryDirectory(prefix="subyard-release-key-") as temporary:
+        private = Path(temporary) / "key.pem"
+        with os.fdopen(os.open(private, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
+            stream.write(signing_key.strip() + "\n")
+        # openssl may quote its input in an error, so its output is dropped.
+        signed = subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", str(private), "-rawin", "-in", str(description),
+                                 "-out", str(signature)], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if signed.returncode or not verify_release_signature(description, signature, keys[0]):
+        raise ValueError("the secret RELEASE_SIGNING_KEY does not belong to the working key, the first one in "
+                         + RELEASE_KEYS + "; nothing was changed on GitHub")
+    return description, signature
+
+
+def published_signature(github, release_id, prepared, identity):
+    """Verify the published signature and return the hashes of the two files it adds to the release."""
+    keys = candidate_release_keys(prepared)
+    if keys is None:
+        return {}
+    description = write_release_description(prepared, identity)
+    signature = Path(str(description) + ".sig")
+    assets = [item for item in github.pages(f"releases/{release_id}/assets") if item["name"] == signature.name]
+    if len(assets) != 1:
+        raise ValueError("the published release has no signature")
+    github.download(f"releases/assets/{assets[0]['id']}", signature)
+    if not verify_release_signature(description, signature, keys[0]):
+        raise ValueError("the published release signature is not valid")
+    return {path.name: a.digest(path) for path in (description, signature)}
+
+
+def release_key_refusals(commit, baseline):
+    """Refuse a working key that the previous release does not know: hosts on it could not update."""
+    def listed(revision):
+        shown = subprocess.run(["git", "show", f"{revision}:{RELEASE_KEYS}"], cwd=ROOT, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return release_keys(shown.stdout) if shown.returncode == 0 else None
+    try:
+        current, previous = listed(commit), listed(baseline) if baseline else None
+    except ValueError as error:
+        return [str(error)]
+    if current is None:
+        return [f"cannot read {RELEASE_KEYS} at the candidate commit"]
+    if previous is not None and current[0] not in previous:
+        return [f"release {baseline} does not know the working key, the first one in {RELEASE_KEYS}, so its hosts "
+                "could not update; put a key that it lists first"]
+    return []
 
 
 def verify_run(github, candidate):
@@ -890,7 +990,7 @@ def report_unrun_checks(document, root):
               + " status=not-run execution=operator-deferred", flush=True)
 
 
-def publish_remote(github, prepared, document, root):
+def publish_remote(github, prepared, document, root, signing_key):
     identity = checked_identity(prepared)
     if not same_repository(identity["repository"], github.repository) or a.source_fingerprint(root) != identity["source_fingerprint"]:
         raise ValueError("publication source/repository mismatch")
@@ -913,6 +1013,10 @@ def publish_remote(github, prepared, document, root):
     deferred = [name for name, item in document["external_obligations"].items() if "deferral" in item]
     if deferred:
         print("PUBLICATION external_deferred=" + ",".join(deferred) + " execution=not-run", flush=True)
+    sources = {name: prepared / "assets" / name for name in identity["release_files"]}
+    expected = dict(identity["release_files"])
+    for path in sign_release(prepared, identity, signing_key):
+        sources[path.name], expected[path.name] = path, a.digest(path)
     marker = "Subyard candidate " + identity["candidate_id"] + " identity " + identity_hash(identity)
     tag = "v" + identity["version"]
     releases = [item for item in github.pages("releases") if item["tag_name"] == tag]
@@ -931,7 +1035,6 @@ def publish_remote(github, prepared, document, root):
         "body": marker, "draft": True, "prerelease": False})
     if release.get("body", "").strip() != marker or release.get("prerelease"):
         raise ValueError("release is foreign or contradictory")
-    expected = identity["release_files"]
     assets = github.pages(f"releases/{release['id']}/assets")
     if len({item["name"] for item in assets}) != len(assets) or any(item["name"] not in expected for item in assets):
         raise ValueError("release has foreign or duplicate assets")
@@ -946,7 +1049,7 @@ def publish_remote(github, prepared, document, root):
         if name not in present:
             if not release["draft"]:
                 raise ValueError("published release inventory incomplete")
-            github.upload(release["id"], prepared / "assets" / name)
+            github.upload(release["id"], sources[name])
     if release["draft"]:
         verify_release_assets(github, release["id"], expected)
         github.api(f"releases/{release['id']}", "PATCH", {"draft": False, "make_latest": "true"})
@@ -1559,6 +1662,7 @@ def accept_ci(github, directory, candidate, hosted_request, level, level_reason,
     except ValueError as error:
         refusals.append(str(error))
     refusals += published_upgrade_baseline_refusals(identity["version"], identity["commit"])
+    refusals += release_key_refusals(identity["commit"], release_scope(identity["version"], identity["commit"])[0])
     external = [name for name in deferred if not name.startswith("profile:")]
     profiles = [name for name in deferred if name.startswith("profile:")]
     refusals += [f"{name}: a hosted job of this check failed; it cannot be deferred" for name in profiles if name in failed_hosted]
@@ -1759,6 +1863,8 @@ def ensure_acceptance(directory, identity, prepared):
 
 
 def main():
+    # Only the publishing step gets the key; no child process inherits it.
+    signing_key = os.environ.pop("RELEASE_SIGNING_KEY", "")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", type=Path, default=ROOT / ".build/release-publication")
     parser.add_argument("--repository", default=REPOSITORY)
@@ -1822,7 +1928,7 @@ def main():
         # Mutation entrypoint belongs only to the single native concurrency workflow.
         if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_WORKFLOW") != PUBLICATION_WORKFLOW:
             raise ValueError("publication must run in the serialized Release publication workflow")
-        actual = publish_remote(github, args.prepared.resolve(), read_attestation(args.attestation), ROOT)
+        actual = publish_remote(github, args.prepared.resolve(), read_attestation(args.attestation), ROOT, signing_key)
         print("PUBLISHED " + actual["html_url"])
         return 0
     state_dir = args.state_dir.resolve()
@@ -1922,7 +2028,8 @@ def main():
         if (release.get("draft") or release.get("immutable") is not True or release.get("body", "").strip() != marker):
             raise ValueError("actual immutable publication not confirmed")
         verify_owned_ref(github, "v" + identity["version"], marker, identity["commit"])
-        verify_release_assets(github, release["id"], identity["release_files"])
+        verify_release_assets(github, release["id"], {
+            **identity["release_files"], **published_signature(github, release["id"], directory / "prepared", identity)})
         state.update({"status": "published", "release_id": release["id"], "run_id": run["id"]})
         write_json(path, state)
         print("PUBLISHED " + release["html_url"])
