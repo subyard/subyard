@@ -235,7 +235,10 @@ def check_build(root):
         until(lambda: session.hogs() == ['reached'], 60, 'the build did not reach its memory')
         traffic = session.run(f'set -e; cd {session.home}; dd if=/dev/zero of=big bs=1M count={size // 2} 2> dd.log || {{ cat dd.log; exit 1; }}; '
                               'stat -c %s big; for i in 1 2 3; do cat big > /dev/null; done; rm big; echo ok')
-        assert traffic.split() == [str(size // 2 << 20), 'ok'], traffic
+        if traffic.split() != [str(size // 2 << 20), 'ok']:
+            time.sleep(3)
+            raise AssertionError(f'file traffic: {traffic!r}, session alive: {session.alive()}, hogs: {session.hogs()}, '
+                                 f'events: {read(f"{session.group}/memory.events")!r}, {output(*HELPER.split(), "status")}')
         until(lambda: not count('hog.py'), 90, 'the build did not end')
         assert session.hogs() == ['ended'], session.hogs()
         events = dict(line.split() for line in read(f'{session.group}/memory.events').splitlines())

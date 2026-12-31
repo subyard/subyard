@@ -1078,8 +1078,9 @@ yard -Y <yard> init
 
 `yard init` applies a change without a restart; it holds for sessions that start afterwards, and until
 then the change is listed as a pending init-owned setting. The limit
-counts the page cache too, but the kernel drops cached files before it ends a session. Files in a
-tmpfs such as `/dev/shm` cannot be dropped and count like other memory.
+counts the page cache too, but the kernel drops cached files before it ends a session. It cannot drop
+files in a tmpfs such as `/dev/shm`, nor data that still has to be written to disk: a session close to
+its limit that writes large files may be ended.
 
 - **When a session is ended,** its terminal shows
   `Subyard: this session and all it had started ended by its memory limit of 6.0 GiB; peak memory ...`.
