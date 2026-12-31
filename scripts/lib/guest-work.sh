@@ -10,14 +10,15 @@ stop() { systemctl stop "$unit" >/dev/null 2>&1; }
 
 # Work of a command that was killed may still be stopping, and a yard that is starting may
 # have no system bus yet, which a scope needs. Once it has, a boot job that hangs is no matter.
-scope=(systemd-run --scope --quiet --collect --unit="$unit" --property=TimeoutStopSec=5s --)
+# systemd 259 expands $ in the command by default.
+scope=(systemd-run --scope --quiet --collect --expand-environment=no --unit="$unit" --property=TimeoutStopSec=5s --)
 refuse() { echo "$1" >&2; exit 75; }
 state='' told=''
 while :; do
   case "$(systemctl show -P ActiveState "$unit" 2>/dev/null)" in
     active | activating | deactivating) now=busy ;;
     *)
-      timeout 5 systemd-run --scope --quiet --collect -- true </dev/null >/dev/null 2>&1 && break
+      timeout 5 systemd-run --scope --quiet --collect --expand-environment=no -- true </dev/null >/dev/null 2>&1 && break
       now="$(systemctl is-system-running 2>/dev/null | sed s/initializing/starting/)"
       ;;
   esac
