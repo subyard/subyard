@@ -404,13 +404,14 @@ def outcome(agent, group):
 def ran_out(unit):
     """Whether the user manager ended this scope for lack of memory. It forgets the scope at once, so its journal entry tells.
 
-    It wrote the entry before it removed the group, and the journal keeps the order: the entry sent here ends the search."""
+    It wrote the entry before it removed the group, and the journal keeps the order: the entry sent here ends the search.
+    Without --no-tail, systemd before 259 skips the first of two entries that arrive together."""
     with contextlib.suppress(OSError):
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as journal:
             journal.settimeout(RESULT_WAIT)
             journal.sendto(f"MESSAGE={unit} was gone before its counters were read\nSYSLOG_IDENTIFIER=subyard-agent-processes\nPRIORITY=6\n"
                            f"USER_UNIT={unit}\nUNIT_RESULT=unknown\n".encode(), "/run/systemd/journal/socket")
-        with subprocess.Popen(["/usr/bin/journalctl", "-q", "-f", "-o", "json", "--output-fields=UNIT_RESULT", f"USER_UNIT={unit}",
+        with subprocess.Popen(["/usr/bin/journalctl", "-q", "-f", "--no-tail", "-o", "json", "--output-fields=UNIT_RESULT", f"USER_UNIT={unit}",
                                "UNIT_RESULT=oom-kill", "UNIT_RESULT=unknown"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as entries:
             first = entries.stdout.readline() if select.select([entries.stdout], [], [], RESULT_WAIT)[0] else b""
             entries.kill()

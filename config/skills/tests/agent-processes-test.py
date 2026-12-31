@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Agent process owner with real processes and cgroups; a copy of Python stands for each client."""
+import concurrent.futures
 import contextlib
 import importlib.util
 import json
@@ -9,6 +10,7 @@ import pty
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -419,10 +421,38 @@ exec sleep 60
         agent = self.agent()
         self.assertRegex(self.status(), f'(?s)new sessions get no memory limit: .*wrong share.*agent {agent.pid}: owned; .*; no memory limit\n')
 
-    def test_the_reason_names_only_a_real_kill(self):
+    def load(self):
         spec = importlib.util.spec_from_file_location('hook', self.script)
         hook = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(hook)
+        return hook
+
+    def test_a_late_journal_still_gives_the_result(self):
+        """The reader waits before the journal has any entry, and then finds both at once: it is held while they are written."""
+        journal, late, unit = '/run/systemd/journal/socket', str(self.root / 'journal'), f'late-{uuid.uuid4()}.scope'
+        self.install({repr(journal).replace("'", '"'): repr(late)})
+        readers, popen = [], subprocess.Popen
+
+        def start(*arguments, **options):
+            readers.append(popen(*arguments, **options))
+            return readers[-1]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as inbox, concurrent.futures.ThreadPoolExecutor() as pool:
+            inbox.bind(late)
+            hook = self.load()
+            with patch.object(hook.subprocess, 'Popen', start):
+                answer = pool.submit(hook.ran_out, unit)
+                self.until(lambda: readers and 'poll' in Path(f'/proc/{readers[0].pid}/wchan').read_text(), 'the reader does not wait')
+            readers[0].send_signal(signal.SIGSTOP)
+            try:
+                for entry in (f'MESSAGE=a test\nUSER_UNIT={unit}\nUNIT_RESULT=oom-kill\n'.encode(), inbox.recv(4096)):
+                    inbox.sendto(entry, journal)
+                self.until(lambda: self.user('journalctl', '-q', f'USER_UNIT={unit}', 'UNIT_RESULT=unknown'), 'the journal took no entry')
+            finally:
+                readers[0].send_signal(signal.SIGCONT)
+            self.assertTrue(answer.result())
+
+    def test_the_reason_names_only_a_real_kill(self):
+        hook = self.load()
         name = hook.identity(os.getpid())
         for events, text in (({'oom': '3', 'oom_kill': '0'}, None), ({'lost': True}, None), ({'oom': '1', 'oom_kill': '2'}, 'ended by its memory limit of 30 MiB'),
                              ({'oom': '0', 'oom_kill': '2'}, 'ended because the whole machine ran out of memory'), ({}, None)):

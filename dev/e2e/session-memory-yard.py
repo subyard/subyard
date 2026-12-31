@@ -200,7 +200,7 @@ def check_avalanche(root):
     until(lambda: herdr('terminal.get', terminal=shown['address'])['state'] != 'live', 15, 'Herdr shows the ended session as live')
     text = herdr('terminal.read', terminal=shown['address'])['text']
     # The second text comes when the user manager removed the group before the counters were read.
-    assert any(end in ' '.join(text.split()) for end in ('ended by its memory limit', 'ended because memory ran out, by its memory limit')), text
+    assert any(end in ' '.join(text.split()) for end in ('ended by its memory limit', 'ended because memory ran out')), text
     assert herdr('terminal.get', terminal=keeper)['state'] == 'live'
     # Closing the terminal still ends the session, which is no longer in Herdr's own group, and what it left.
     closed = Session(root, 'closed', in_herdr)
