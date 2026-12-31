@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # An agent session that uses too much memory ends alone: a real yard on a disposable VM. The fixtures that fill
 # memory end by themselves; the avalanche also meets the limits of the yard before it can reach the VM's memory.
+# shellcheck disable=SC2024 # Root reads the journals; the caller owns the logs in its state directory.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-LANE=session-memory
+LANE='session-memory'
 # shellcheck source=dev/e2e/lib-interrupt.sh
 . "$ROOT/dev/e2e/lib-interrupt.sh"
 
