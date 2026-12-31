@@ -100,7 +100,8 @@ No private key is copied into the yard, but any process that can reach the forwa
 can use that credential; agent ask-rules are a UX safeguard, not a security boundary.
 
 The managed [per-yard SSH agent](ssh-agent.md) narrows this grant to one selected yard and one
-encrypted key with a required lifetime of at most 24 hours. It still delegates signing capability to
+encrypted key with a required lifetime. You choose it with `--ttl`, and the limit of 2147483647 seconds is
+about 68 years, so keep it as short as the work allows. The grant still delegates signing capability to
 processes running as the yard's developer user until the grant expires or is locked. Locking prevents
 new authentication but cannot terminate connections or transfers that are already established.
 
@@ -163,9 +164,10 @@ A trusted yard with the `test-vms` profile can opt in to a root-owned pool of ne
 widens the yard's device and syscall boundary enough for that dedicated facility, but does not give
 the yard the physical owner's Incus socket or L0 management access.
 
-Agents receive only a broker lease for one explicit slot and its retained VM pair. Lease release or
-expiry revokes forwarding and guest keys, trims and stops the pair, and preserves its disks for the
-next lease. Confirmed pool reconfiguration or outer-yard teardown can remove retained pairs;
-verified quarantine recovery deletes and rebuilds a failed pair. See
+Agents receive only a broker lease for one explicit slot and the VMs or system containers created for
+it. Lease release or expiry revokes forwarding and guest keys and deletes these instances with their
+disks; the next lease starts from a fresh base. If the deletion fails, the slot is not leased again
+until recovery has deleted them. Only guests kept by an old broker that reused its VMs stay until
+the operator retires them. See
 [Agent E2E VM pool](test-vms.md) for the exact ownership, fencing, network, lifecycle, and cleanup
 contract.
