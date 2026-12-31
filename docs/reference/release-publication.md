@@ -1,7 +1,7 @@
 # Release preparation, acceptance and publication
 
-A stable version is reserved only by final publication. Preparation or acceptance failures
-create no `vMAJOR.MINOR.PATCH` ref, so a corrected commit can use the same version.
+A stable version is reserved only once the owner approved the publication. Preparation or acceptance
+failures create no `vMAJOR.MINOR.PATCH` ref, so a corrected commit can use the same version.
 
 Every candidate check runs in GitHub Actions on clean runners, and acceptance and publication are
 decided there from those results. The operator's checkout only starts the workflows and watches
@@ -27,7 +27,7 @@ dev/release.sh publish --candidate rRUN_ID-aATTEMPT [--level full --level-reason
 | `prepare` | Dispatches `release.yml` on the pinned commit, downloads its artifact, then dispatches `release-vm.yml` for every hosted check. Prints `CANDIDATE ID DIRECTORY`. |
 | `accept` | Waits up to six hours for the hosted checks (`--ci-wait-seconds`, `0` for a snapshot, at most 86400), then counts their results and prints `ACCEPTANCE open=CHECK status=STATUS` for each check that blocks acceptance. Exits 0 when every required check passed. Runs no check. |
 | `retry-hosted` | Reruns the failed, cancelled and timed-out jobs of the hosted run once it finished. |
-| `publish` | Dispatches `release-publish.yml`, whose `accept` job decides acceptance from CI results, whose `sign` job signs after the owner's approval and whose `publish` job tags and publishes. Waits for the run and verifies the published release. |
+| `publish` | Dispatches `release-publish.yml`, whose `accept` job decides acceptance from CI results, whose `sign` job signs and tags after the owner's approval and whose `publish` job publishes. Waits for the run and verifies the published release. |
 
 ### Preparation
 
@@ -259,7 +259,7 @@ The `accept` job of `release-publish.yml` runs on a clean runner from the candid
    job log for 90 days, and writes the result lines to the job summary.
 
 The `sign` job runs after `accept` succeeded, in the `release` environment: this is where the run
-waits for the owner. The `publish` job runs after it, without the environment or its secret. It
+waits for the owner. The `publish` job runs after it, without the environment or its secrets. It
 downloads the acceptance artifact, the [signature](#release-signature) and the preparation, checks out the candidate commit and runs its own `publish-ci`, which
 validates the attestation again, applies the same CI-only rule, rechecks the preparation policy and
 every hosted job on GitHub, and only then mutates anything. Repeating `publish` after a failed run
@@ -304,9 +304,10 @@ decisions can be chosen before the first `publish`.
 
 ## Publication and recovery
 
-Publication validates evidence before creating an annotated stable tag bound to the candidate ID,
-identity manifest hash and source commit, once the `sign` job [signed the release](#release-signature).
-It creates an owned draft, uploads missing assets, verifies
+After the `accept` job validated the evidence and the owner approved, the `sign` job
+[signs the release](#release-signature) and creates [the annotated stable tag](#release-tag), bound to
+the candidate ID, identity manifest hash and source commit. The `publish` job validates the evidence
+again. It creates an owned draft, uploads missing assets, verifies
 the complete remote inventory and downloaded bytes, publishes, then verifies the immutable release,
 ref and assets again. Installer/updater discovery sees only the completed published release.
 
@@ -327,6 +328,9 @@ version, may the operator or the agent running the release remove that exact req
 
 Once a stable ref exists, its version belongs to that candidate even after failure: retry that
 candidate. The tooling never moves/deletes stable refs or replaces foreign/published releases.
+The ref exists from the approval on, so a release given up later costs its version number. Its tag also
+counts as the previous release and blocks the next preparation until the owner deletes it; when no release
+was ever published with it, the number is free again after that.
 Occupied legacy tags need a separate operator decision; otherwise use a free version.
 
 Immutable releases must already be enabled. A mutable published release or expired preparation
@@ -379,12 +383,12 @@ offline, outside GitHub and every yard.
 
 Any code in the job that holds the key could take it. Therefore `sign` runs only
 `dev/release-signing.py` from the workflow's commit, with the standard library, `gh` and `openssl`, and
-only pinned GitHub actions beside it. The script takes nothing from the other jobs. It checks the
-preparation run and its workflow, refuses unless that run was built from the commit of the publication
+only pinned GitHub actions beside it; `git` and `ssh` push the tag. The script takes nothing from the
+other jobs. It checks the preparation run and its workflow, refuses unless that run was built from the commit of the publication
 run, downloads the candidate and computes the file hashes itself, and verifies its signature with the
-working public key. `publish` checks the signature against the candidate it is about to publish before it
-changes anything on GitHub. A missing or wrong secret also refuses before that; correct it and repeat the
-command. Repeating gives the same two files.
+working public key. Only then it creates [the tag](#release-tag). `publish` checks the signature against
+the candidate before it creates the release. A missing or wrong secret refuses before the tag exists;
+correct it and repeat the command. Repeating gives the same two files.
 
 No signature is needed for `--rollback`, `--offline` and a `file://` `YARD_RELEASE_BASE_URL`, which
 use files already on the host. `--version` up to 0.46.0, the last release without a signature, prints
@@ -427,6 +431,32 @@ grep -E '"(subyard-install.sh|version|repository)"' subyard-X.Y.Z.release.json
 match. It reads the first key of the file; a release from before a key change needs the list of its
 own tag. This needs OpenSSL 3. The installer that passed then downloads the archive, whose hash is in
 the same description, but it compares the archive only with the checksum beside it.
+
+### Release tag
+
+`sign` pushes the tag over SSH with a deploy key, the secret `RELEASE_TAG_KEY` of the `release`
+environment, and checks GitHub's host key against the one in `dev/release-signing.py`. A tag ruleset for
+`v*` that only deploy keys bypass then keeps every other account and token from creating such a tag.
+Without the secret, publication refuses after the approval and changes nothing. The owner sets this up
+once, in this order:
+
+1. On a trusted machine outside every yard, run `ssh-keygen -t ed25519 -N '' -C release-tag -f release-tag`.
+2. **Settings > Deploy keys**: add `release-tag.pub` with **Allow write access**. The bypass covers all
+   deploy keys, so no other one may have write access.
+3. **Settings > Environments > release**: add the content of `release-tag` as the secret
+   `RELEASE_TAG_KEY`, then delete both files.
+4. **Settings > Rules > Rulesets > New tag ruleset**: status **Active**, target `v*`, **Restrict creations**,
+   **Restrict updates** and **Restrict deletions**, and **Deploy keys** as the only bypass. A release branch
+   from before this process cannot publish from then on.
+
+To rotate the key, or at once when it may be stolen, delete the old deploy key and repeat steps 1 to 3;
+the rule stays. If GitHub changes its host key, publication refuses until `GITHUB_HOST_KEY` has the
+[published one](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints).
+To delete the tag of a release that was given up, the owner disables the rule for that moment.
+
+The rule limits tags, not releases: while a `v*` tag has no published release, anyone with write access
+to contents can publish one for it. Normally that is the time between `sign` and the end of `publish`;
+delete the tag of a release that is given up.
 
 ### Build provenance
 

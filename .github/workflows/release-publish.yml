@@ -113,8 +113,9 @@ jobs:
           retention-days: 90
           if-no-files-found: ignore
 
-  # The only job with the release key. It waits for the owner's approval and runs one script, which
-  # builds on nothing from the other jobs; keep other steps and repository code out of it.
+  # The only job with the release key and the deploy key for tags. It waits for the owner's approval
+  # and runs one script, which builds on nothing from the other jobs; keep other steps and repository
+  # code out of it.
   sign:
     needs: accept
     runs-on: ubuntu-24.04
@@ -128,11 +129,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify the candidate and sign its files
+      - name: Verify the candidate, sign its files and create its tag
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE: ${{ inputs.candidate }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_TAG_KEY: ${{ secrets.RELEASE_TAG_KEY }}
         # -I keeps other files of dev/ from being imported as modules.
         run: python3 -I -B dev/release-signing.py --candidate "$CANDIDATE" --output "$RUNNER_TEMP/signed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -147,7 +149,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: read # Fetch verified preparation and acceptance artifacts.
-      contents: write # Publish the verified release and tag.
+      contents: write # Publish the verified release.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -5,6 +5,7 @@ on:
     - cron: '47 4 * * *'
   workflow_dispatch:
   push:
+    branches: ['**'] # A release tag pushed with the deploy key would start it: tags ignore paths.
     paths:
       - go.mod
       - go.sum

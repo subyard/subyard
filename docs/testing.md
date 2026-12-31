@@ -75,7 +75,7 @@ It opens or updates a drift issue when the SHA-256 hashes differ and closes it w
 a failed check also reports in the same issue.
 
 Dependency audits use current vulnerability databases separately from `make lint`/`make verify`.
-`dependency-audit.yml` runs daily at 04:47 UTC, on manual dispatch, and on pushes changing
+`dependency-audit.yml` runs daily at 04:47 UTC, on manual dispatch, and on branch pushes changing
 Go module files or the audit workflow. Run `bash dev/audit-go.sh` locally to audit Go dependencies.
 Go audits block on every symbol-reachable ID outside
 [`dev/govulncheck-allowlist.json`](../dev/govulncheck-allowlist.json), matching govulncheck's

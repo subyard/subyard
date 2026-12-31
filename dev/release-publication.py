@@ -3,7 +3,6 @@
 import argparse
 import copy
 from datetime import datetime, timezone
-import hashlib
 import importlib.util
 import json
 import os
@@ -35,6 +34,7 @@ BROKER_RUN_CONTEXT = signing.BROKER_RUN_CONTEXT
 GitHub, GitHubReadDeadline = signing.GitHub, signing.GitHubReadDeadline
 canonical, same_repository, candidate_parts = signing.canonical, signing.same_repository, signing.candidate_parts
 verify_run, release_keys = signing.verify_run, signing.release_keys
+identity_hash, release_marker, verify_owned_ref = signing.identity_hash, signing.release_marker, signing.verify_owned_ref
 write_release_description, verify_release_signature = signing.write_release_description, signing.verify_release_signature
 DISPATCH_INPUT_LIMIT = 65535
 ATTESTATION_BYTE_LIMIT = 4 << 20
@@ -42,10 +42,6 @@ ATTESTATION_BYTE_LIMIT = 4 << 20
 ATTESTATION_EXPANDED_MANIFEST_BYTE_LIMIT = 128 << 20
 
 CI_COUNTED_POLICIES = a.CI_COUNTED_POLICIES
-
-
-def identity_hash(identity):
-    return hashlib.sha256(canonical(identity).encode()).hexdigest()
 
 
 def utc_now():
@@ -159,7 +155,7 @@ def signed_release_files(prepared, identity, signed):
     description = write_release_description(prepared, identity)
     signature = signed / (description.name + ".sig")
     if not signature.is_file() or signature.is_symlink() or not verify_release_signature(description, signature, keys[0]):
-        raise ValueError("the sign job's signature does not cover this candidate; nothing was changed on GitHub")
+        raise ValueError("the sign job's signature does not cover this candidate; nothing was published")
     return description, signature
 
 
@@ -678,17 +674,6 @@ def refuse_ci(refusals):
         raise ValueError("\n".join(refusals))
 
 
-def verify_owned_ref(github, tag, marker, commit, ref=None):
-    ref = ref if ref is not None else github.api("git/ref/tags/" + tag)
-    if ref["object"]["type"] != "tag":
-        raise ValueError("stable tag is occupied by foreign/legacy state")
-    obj = github.api("git/tags/" + ref["object"]["sha"])
-    if (obj["message"].strip() != marker or obj["object"].get("type") != "commit"
-        or obj["object"].get("sha") != commit):
-        raise ValueError("stable tag belongs to another candidate")
-    return ref
-
-
 def report_ci_checks(document):
     counted = sorted(name for name, result in document["checks"].items() if result.get("execution") == "ci-preparation")
     if counted:
@@ -741,7 +726,7 @@ def publish_remote(github, prepared, document, root, signed):
     expected = dict(identity["release_files"])
     for path in signed_release_files(prepared, identity, signed):
         sources[path.name], expected[path.name] = path, a.digest(path)
-    marker = "Subyard candidate " + identity["candidate_id"] + " identity " + identity_hash(identity)
+    marker = release_marker(identity)
     tag = "v" + identity["version"]
     releases = [item for item in github.pages("releases") if item["tag_name"] == tag]
     if len(releases) > 1:
@@ -750,9 +735,7 @@ def publish_remote(github, prepared, document, root, signed):
         raise ValueError("release is foreign or contradictory")
     ref = github.api("git/ref/tags/" + tag, missing=True)
     if ref is None:
-        obj = github.api("git/tags", "POST", {"tag": tag, "message": marker, "object": identity["commit"], "type": "commit"})
-        github.api("git/refs", "POST", {"ref": "refs/tags/" + tag, "sha": obj["sha"]})
-        ref = github.api("git/ref/tags/" + tag)
+        raise ValueError("the sign job's tag " + tag + " is missing; nothing was published, repeat the publication command")
     ref = verify_owned_ref(github, tag, marker, identity["commit"], ref)
     release = releases[0] if releases else github.api("releases", "POST", {
         "tag_name": tag, "target_commitish": identity["commit"], "name": "Subyard " + identity["version"],
@@ -1725,8 +1708,8 @@ def main():
         if path.exists() and json.loads(path.read_text()).get("inputs") != inputs:
             state = json.loads(path.read_text())
             if state.get("dispatch_started") and not publication_restartable(github, state, identity):
-                refuse(["publication inputs changed while the retained run is unfinished, passed or already "
-                        "published; repeat the original decisions"])
+                refuse(["publication inputs changed while the retained run is unfinished, passed or has "
+                        "created its tag; repeat the original decisions"])
             # The acceptance job refused and nothing was published: start a request with the new decisions.
             print(f"PUBLICATION-RESTART previous={state['request']}", flush=True)
             path.unlink()
@@ -1749,7 +1732,7 @@ def main():
         write_json(path, state)
         # A failed/cancelled run with unchanged decisions is rerun natively under the same request.
         release = github.api("releases/tags/v" + identity["version"])
-        marker = "Subyard candidate " + args.candidate + " identity " + identity_hash(identity)
+        marker = release_marker(identity)
         if (release.get("draft") or release.get("immutable") is not True or release.get("body", "").strip() != marker):
             raise ValueError("actual immutable publication not confirmed")
         verify_owned_ref(github, "v" + identity["version"], marker, identity["commit"])

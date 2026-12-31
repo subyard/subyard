@@ -43,8 +43,16 @@ WORKING_KEY, SPARE_KEY = generate_key(), generate_key()
 REAL_PUBLISH_REMOTE = m.publish_remote
 
 
+def create_tag(github, identity, tag_key=None):
+    """The tag that the sign job leaves on GitHub."""
+    github.ref = {"object": {"type": "tag", "sha": "t" * 40}}
+    github.tag = {"message": m.release_marker(identity), "object": {"type": "commit", "sha": identity["commit"]}}
+
+
 def signed_publish_remote(github, prepared, document, root):
-    """Publish after a sign job that signed the stated identity."""
+    """Publish after a sign job that signed the stated identity and created its tag."""
+    if github.ref is None:
+        create_tag(github, json.loads((prepared / "identity.json").read_text()))
     with tempfile.TemporaryDirectory(prefix="subyard-publication-signed-", dir="/tmp") as signed:
         m.signing.sign_release(Path(signed), json.loads((prepared / "identity.json").read_text()),
                                m.release_keys(WORKING_KEY[1])[0], WORKING_KEY[0])
@@ -316,13 +324,6 @@ class FakeGitHub:
             return None if missing else {}
         if path == "commits/" + self.identity["commit"]:
             return {"sha": self.identity["commit"]} if self.identity["commit"] in self.files else None
-        if path == "git/tags" and method == "POST":
-            self.tag = {"message": payload["message"], "object": {"type": "commit", "sha": payload["object"]}, "sha": "t" * 40}
-            return self.tag
-        if path == "git/refs" and method == "POST":
-            self.ref = {"object": {"type": "tag", "sha": payload["sha"]}}
-            self.maybe_fail("ref")
-            return self.ref
         if path.startswith("git/tags/"):
             return copy.deepcopy(self.tag)
         if path == "releases" and method == "POST":
@@ -1339,7 +1340,7 @@ class Contracts(unittest.TestCase):
             mutate(invalid)
             with self.assertRaises(ValueError):
                 m.publish_remote(self.github, self.prepared, invalid, self.frozen)
-            self.assertIsNone(self.github.ref)
+            self.assertIsNone(self.github.release)
             self.assertFalse(any(method != "GET" for _, method in self.github.calls))
         log = self.output / "profile-sample-12345678.log"
         log.write_text("original execution evidence")
@@ -1423,7 +1424,7 @@ class Contracts(unittest.TestCase):
                     external["deferral"]["override"] = True
                 with self.assertRaises(ValueError):
                     m.publish_remote(self.github, self.prepared, document, self.frozen)
-                self.assertIsNone(self.github.ref)
+                self.assertIsNone(self.github.release)
         other = copy.deepcopy(self.identity)
         other["candidate_id"] = "r124-a1"
         document = copy.deepcopy(self.document)
@@ -1445,7 +1446,7 @@ class Contracts(unittest.TestCase):
                     document["checks"][name]["status"] = status
                     with self.assertRaises(ValueError):
                         m.publish_remote(self.github, self.prepared, document, self.frozen)
-                    self.assertIsNone(self.github.ref)
+                    self.assertIsNone(self.github.release)
         receipt = copy.deepcopy(original)
         receipt["superseded"] = True
         m.a.save(self.output, receipt)
@@ -1463,8 +1464,8 @@ class Contracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "release assets changed"):
             m.attestation(self.output, self.identity)
 
-    def test_lost_responses_resume_ref_draft_partial_upload_and_published(self):
-        for point in ("ref", "draft", "upload", "published"):
+    def test_lost_responses_resume_draft_partial_upload_and_published(self):
+        for point in ("draft", "upload", "published"):
             with self.subTest(point=point):
                 self.github = FakeGitHub(self.identity)
                 self.github.fail = point
@@ -1491,17 +1492,19 @@ class Contracts(unittest.TestCase):
         self.assertEqual([path for path in self.prepared.rglob("*")
                           if path.is_file() and b"PRIVATE KEY" in path.read_bytes()], [])
 
-    def sign(self, key=WORKING_KEY[0], commit=None):
+    def sign(self, key=WORKING_KEY[0], commit=None, tag_key="fixture deploy key"):
         """Run the sign job's script on the served candidate."""
         self.github.candidate_archive = self.prepared
         output = self.directory / "signed"
         shutil.rmtree(output, ignore_errors=True)
-        with patch.dict(os.environ, RELEASE_SIGNING_KEY=key, GITHUB_SHA=commit or self.identity["commit"]), \
+        with patch.dict(os.environ, RELEASE_SIGNING_KEY=key, RELEASE_TAG_KEY=tag_key,
+                        GITHUB_SHA=commit or self.identity["commit"]), \
+             patch.object(m.signing, "push_release_tag", side_effect=create_tag), \
              patch.object(m.signing, "GitHub", return_value=self.github), patch.object(m.signing, "ROOT", self.root), \
              patch.object(sys, "argv", ["release-signing", "--candidate", "r123-a1", "--output", str(output)]), \
              redirect_stdout(io.StringIO()):
             self.assertEqual(m.signing.main(), 0)
-            self.assertNotIn("RELEASE_SIGNING_KEY", os.environ)
+            self.assertFalse({"RELEASE_SIGNING_KEY", "RELEASE_TAG_KEY"} & os.environ.keys())
         return output
 
     def test_sign_job_output_publishes_and_covers_only_its_candidate(self):
@@ -1510,16 +1513,85 @@ class Contracts(unittest.TestCase):
                          {"subyard-1.2.3.release.json", "subyard-1.2.3.release.json.sig"})
         self.assertTrue(REAL_PUBLISH_REMOTE(self.github, self.prepared, self.document, self.frozen, signed)["immutable"])
         self.github = FakeGitHub(self.identity)
+        with self.assertRaisesRegex(ValueError, "tag v1.2.3 is missing; nothing was published"):
+            REAL_PUBLISH_REMOTE(self.github, self.prepared, self.document, self.frozen, signed)
         for damage in (lambda path: path.write_bytes(bytes(64)), lambda path: path.unlink()):
             damage(signed / "subyard-1.2.3.release.json.sig")
-            with self.assertRaisesRegex(ValueError, "does not cover this candidate; nothing was changed on GitHub"):
+            with self.assertRaisesRegex(ValueError, "does not cover this candidate; nothing was published"):
                 REAL_PUBLISH_REMOTE(self.github, self.prepared, self.document, self.frozen, signed)
         self.assertEqual({method for _, method in self.github.calls}, {"GET"})
 
     def test_missing_or_wrong_signing_key_refuses(self):
         for key in ("", generate_key()[0], SPARE_KEY[0], "not a key"):
-            with self.subTest(key=key[:9]), self.assertRaisesRegex(ValueError, "RELEASE_SIGNING_KEY .*nothing was changed on GitHub"):
+            with self.subTest(key=key[:9]), self.assertRaisesRegex(ValueError, "RELEASE_SIGNING_KEY.*nothing was changed on GitHub"):
                 self.sign(key)
+        with self.assertRaisesRegex(ValueError, "RELEASE_TAG_KEY; nothing was changed on GitHub"):
+            self.sign(tag_key="")
+        self.assertIsNone(self.github.ref)
+
+    def test_deploy_key_creates_the_tag_once_and_never_replaces_a_foreign_one(self):
+        """A real git push to a bare repository, through an ssh that admits only the deploy key."""
+        def git(*arguments, cwd=self.directory):
+            return subprocess.run(["git", *arguments], cwd=cwd, check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
+        work, checkout, remote, tools = (self.directory / name for name in ("work", "checkout", "remote.git", "tools"))
+        git("init", "-q", str(work))
+        for _ in range(2):
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                "commit", "-q", "--allow-empty", "-m", "fixture", cwd=work)
+        git("clone", "-q", "--bare", str(work), str(remote))
+        git("clone", "-q", "--depth=1", remote.as_uri(), str(checkout))  # As actions/checkout does.
+        identity = {**self.identity, "commit": git("rev-parse", "HEAD", cwd=checkout)}
+        keys = {}
+        for name in ("deploy", "other"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(self.directory / name)], check=True)
+            keys[name] = (self.directory / name).read_text()
+        tools.mkdir()
+        (tools / "ssh").write_text(f"""#!/bin/bash
+key='' hosts='' strict=''
+while [ $# -gt 1 ]; do
+  case "$1" in -i) key="$2" ;; UserKnownHostsFile=*) hosts="${{1#*=}}" ;; StrictHostKeyChecking=yes) strict=1 ;; esac
+  shift
+done
+[ "$strict" = 1 ] && grep -q '^github.com ssh-ed25519 ' "$hosts" && [ "$(stat -c %a "$key")" = 600 ] || exit 9
+echo "$key" >> '{self.directory}/key-paths'
+[ "$(ssh-keygen -y -f "$key" | cut -d' ' -f1,2)" = "$(cut -d' ' -f1,2 '{self.directory}/deploy.pub')" ] ||
+  {{ echo 'Permission denied (publickey).' >&2; exit 255; }}
+exec git-receive-pack '{remote}'
+""")
+        (tools / "ssh").chmod(0o755)
+        class Remote:
+            repository = m.REPOSITORY
+            def api(self, path, method="GET", payload=None, missing=False):
+                name = path.removeprefix("git/ref/")
+                if name != path:
+                    found = git("for-each-ref", "--format=%(objecttype) %(objectname)", "refs/" + name, cwd=remote).split()
+                    return {"object": dict(zip(("type", "sha"), found))} if found else None
+                header, message = git("cat-file", "tag", path.removeprefix("git/tags/"), cwd=remote).split("\n\n", 1)
+                sha, kind = (line.split()[1] for line in header.splitlines()[:2])
+                return {"message": message, "object": {"type": kind, "sha": sha}}
+        def push(key, identity=identity):
+            m.signing.push_release_tag(Remote(), identity, keys[key])
+        def tags():
+            return git("for-each-ref", "refs/tags", cwd=remote)
+        with patch.object(m.signing, "ROOT", checkout), \
+             patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", GIT_CONFIG_GLOBAL="/dev/null",
+                        GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="ssh"):  # Never a yard's GitHub helper.
+            with self.assertRaisesRegex(ValueError, r"(?s)RELEASE_TAG_KEY; nothing was published.*Permission denied"):
+                push("other")
+            self.assertEqual(tags(), "")
+            push("deploy")
+            created = tags()
+            m.verify_owned_ref(Remote(), "v1.2.3", m.release_marker(identity), identity["commit"])
+            # The repeat after an interruption finds its tag; another candidate is refused.
+            push("deploy")
+            with self.assertRaisesRegex(ValueError, "belongs to another candidate"):
+                push("deploy", {**identity, "candidate_id": "r124-a1"})
+            # A foreign tag that appears after the check stays too.
+            with patch.object(Remote, "api", return_value=None), self.assertRaisesRegex(ValueError, "already exists"):
+                push("deploy", {**identity, "candidate_id": "r124-a1"})
+        self.assertEqual(tags(), created)
+        used = (self.directory / "key-paths").read_text().splitlines()
+        self.assertEqual((len(used), [path for path in used if Path(path).exists()]), (3, []))
 
     def test_candidate_built_from_another_commit_is_never_fetched_signed_or_published(self):
         with self.assertRaisesRegex(ValueError, "not built from the commit of this publication run"):
@@ -1563,16 +1635,16 @@ class Contracts(unittest.TestCase):
             self.assertIn("v1.1.0 does not know the working key", REAL_KEY_REFUSALS("v1.3.0", "v1.1.0")[0])
             self.assertIn("cannot read", REAL_KEY_REFUSALS("v1.0.0", None)[0])
 
-    def test_failed_preparation_and_missing_or_extra_evidence_never_create_ref(self):
+    def test_failed_preparation_and_missing_or_extra_evidence_never_create_release(self):
         self.github.successful_run = False
         with self.assertRaisesRegex(ValueError, "did not pass"):
             self.publish()
-        self.assertIsNone(self.github.ref)
+        self.assertIsNone(self.github.release)
         self.github.successful_run = True
         self.github.complete_jobs = False
         with self.assertRaisesRegex(ValueError, "job inventory"):
             self.publish()
-        self.assertIsNone(self.github.ref)
+        self.assertIsNone(self.github.release)
         self.github.complete_jobs = True
         for change in ("missing", "extra", "failed", "external", "environment", "identity"):
             with self.subTest(change=change):
@@ -1591,7 +1663,7 @@ class Contracts(unittest.TestCase):
                     document["identity_sha256"] = "d" * 64
                 with self.assertRaises(ValueError):
                     m.publish_remote(self.github, self.prepared, document, self.frozen)
-                self.assertIsNone(self.github.ref)
+                self.assertIsNone(self.github.release)
 
     def test_local_incomplete_acceptance_and_changed_logs_reject(self):
         receipt = json.loads((self.output / "receipt.json").read_text())
@@ -1614,14 +1686,12 @@ class Contracts(unittest.TestCase):
         self.github.release = {"tag_name": "v1.2.3", "body": "foreign", "draft": True, "prerelease": False}
         with self.assertRaisesRegex(ValueError, "foreign"):
             self.publish()
-        self.assertIsNone(self.github.ref)
+        self.assertEqual({method for _, method in self.github.calls}, {"GET"})
         self.github.release["draft"] = False
         with self.assertRaisesRegex(ValueError, "foreign"):
             self.publish()
         self.github = FakeGitHub(self.identity)
-        self.github.fail = "ref"
-        with self.assertRaises(ValueError):
-            self.publish()
+        create_tag(self.github, self.identity)
         self.github.tag["message"] = "another candidate"
         with self.assertRaisesRegex(ValueError, "another candidate"):
             self.publish()
@@ -1733,7 +1803,8 @@ class Contracts(unittest.TestCase):
         self.assertEqual(sign["steps"][1]["run"],
                          'python3 -I -B dev/release-signing.py --candidate "$CANDIDATE" --output "$RUNNER_TEMP/signed"')
         self.assertEqual(sign["steps"][1]["env"]["RELEASE_SIGNING_KEY"], "${{ secrets.RELEASE_SIGNING_KEY }}")
-        self.assertEqual(sum("secrets." in value for value in scalar_strings(publish)), 1)
+        self.assertEqual(sign["steps"][1]["env"]["RELEASE_TAG_KEY"], "${{ secrets.RELEASE_TAG_KEY }}")
+        self.assertEqual(sum("secrets." in value for value in scalar_strings(publish)), 2)
         # The approval facts come from GitHub, before any repository code of the job.
         self.assertIn("$GITHUB_SHA", accept["steps"][0]["run"])
         upload, = [step for step in accept["steps"] if action(step) == "actions/upload-artifact"]
@@ -1749,9 +1820,7 @@ class Contracts(unittest.TestCase):
         self.assertIn('--signed "$RUNNER_TEMP/signed"', publish_step["run"])
 
     def test_two_operator_candidates_same_version_cannot_adopt_or_overwrite(self):
-        self.github.fail = "ref"
-        with self.assertRaises(ValueError):
-            self.publish()
+        create_tag(self.github, self.identity)
         first_ref = copy.deepcopy(self.github.ref)
         second = self.directory / "second-prepared"
         shutil.copytree(self.prepared, second)

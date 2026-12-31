@@ -70,6 +70,11 @@ CI job gets after the owner approves that release. Someone who can only change f
 releases on GitHub cannot give a host another version; at most they can hide a new release. A refusal
 leaves the current version active.
 
+A [GitHub rule](reference/release-publication.md#release-tag), once the owner has switched it on, lets only
+that job create release tags, which also helps installations that do not check the signature. It is
+weaker: it depends on GitHub's settings, and while a new tag has no published release yet, someone with
+write access can publish a false one for it.
+
 The signature does not protect:
 
 - the first installation and every rerun of the downloaded installer, which could be false itself;

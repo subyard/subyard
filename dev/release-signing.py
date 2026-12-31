@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Verify a prepared release candidate on GitHub and sign its files with the release key.
+"""Verify a prepared release candidate on GitHub, sign its files with the release key and create its tag.
 
-The sign job runs this file with the key after the owner's approval, so it uses only the standard
-library, gh and openssl and runs no other repository code. dev/release-publication.py imports the
+The sign job runs this file with both keys after the owner's approval, so it uses only the standard
+library, gh, openssl, git and ssh and runs no other repository code. dev/release-publication.py imports the
 shared parts."""
 import argparse
 import base64
@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,8 @@ ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
 PREPARATION_JOBS = frozenset({"validate", "host-free-verify", "native-engine-arm64", "prepare"})
 PARALLEL_PREPARATION_JOBS = PREPARATION_JOBS | {
     "host-free-go", "host-free-shell-1", "host-free-shell-2", "host-free-shell-3", "host-free-profiles"}
+# https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+GITHUB_HOST_KEY = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 # Git blob identities of reviewed release.yml policies. Retain historical entries
 # so the first publication checkout can recover earlier successful candidates.
 PREPARATION_WORKFLOW_POLICIES = {
@@ -65,6 +68,15 @@ def canonical(value):
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def identity_hash(identity):
+    return hashlib.sha256(canonical(identity).encode()).hexdigest()
+
+
+def release_marker(identity):
+    """The message of the stable tag and of the release, which names the candidate that owns them."""
+    return "Subyard candidate " + identity["candidate_id"] + " identity " + identity_hash(identity)
 
 
 def same_repository(left, right):
@@ -317,14 +329,29 @@ def verify_release_signature(description, signature, key):
     return verified.returncode == 0
 
 
+def verify_owned_ref(github, tag, marker, commit, ref=None):
+    ref = ref if ref is not None else github.api("git/ref/tags/" + tag)
+    if ref["object"]["type"] != "tag":
+        raise ValueError("stable tag is occupied by foreign/legacy state")
+    obj = github.api("git/tags/" + ref["object"]["sha"])
+    if (obj["message"].strip() != marker or obj["object"].get("type") != "commit"
+        or obj["object"].get("sha") != commit):
+        raise ValueError("stable tag belongs to another candidate")
+    return ref
+
+
+def write_private_key(path, text):
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
+        stream.write(text.strip() + "\n")
+
+
 def sign_release(directory, identity, key, signing_key):
     """Write the release description and its signature; signing_key must belong to the public key."""
     description = write_release_description(directory, identity)
     signature = Path(str(description) + ".sig")
     with tempfile.TemporaryDirectory(prefix="subyard-release-key-") as temporary:
         private = Path(temporary) / "key.pem"
-        with os.fdopen(os.open(private, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
-            stream.write(signing_key.strip() + "\n")
+        write_private_key(private, signing_key)
         # openssl may quote its input in an error, so its output is dropped.
         signed = subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", str(private), "-rawin", "-in", str(description),
                                  "-out", str(signature)], stdin=subprocess.DEVNULL,
@@ -334,23 +361,57 @@ def sign_release(directory, identity, key, signing_key):
                          + RELEASE_KEYS + "; nothing was changed on GitHub")
 
 
+def push_release_tag(github, identity, tag_key):
+    """Create the annotated stable tag with the deploy key; a repeated run finds its own tag."""
+    tag, marker = "v" + identity["version"], release_marker(identity)
+    ref = github.api("git/ref/tags/" + tag, missing=True)
+    if ref is not None:
+        verify_owned_ref(github, tag, marker, identity["commit"], ref)
+        return
+    tagger = "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+    # User and system settings could send the push elsewhere (url.*.insteadOf).
+    environment = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+    made = subprocess.run(["git", "mktag"], cwd=ROOT, env=environment, text=True, check=True, stdout=subprocess.PIPE,
+                          input=f"object {identity['commit']}\ntype commit\ntag {tag}\n"
+                                f"tagger {tagger} {int(time.time())} +0000\n\n{marker}\n").stdout.strip()
+    with tempfile.TemporaryDirectory(prefix="subyard-release-tag-") as temporary:
+        private, hosts = Path(temporary) / "key", Path(temporary) / "known_hosts"
+        write_private_key(private, tag_key)
+        hosts.write_text(GITHUB_HOST_KEY + "\n")
+        ssh = ["ssh", "-F", "/dev/null", "-i", str(private)]
+        for option in ("IdentitiesOnly=yes", "IdentityAgent=none", "BatchMode=yes", "StrictHostKeyChecking=yes",
+                       "UserKnownHostsFile=" + str(hosts), "GlobalKnownHostsFile=/dev/null", "ConnectTimeout=30"):
+            ssh += ["-o", option]
+        # Without force, git refuses to replace a tag that appeared meanwhile.
+        pushed = subprocess.run(["git", "push", "--quiet", f"ssh://git@github.com/{github.repository}.git",
+                                 made + ":refs/tags/" + tag], cwd=ROOT, text=True, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                env={**environment, "GIT_SSH_COMMAND": shlex.join(ssh)})
+    if pushed.returncode:
+        raise ValueError(f"cannot create {tag} with the deploy key in the secret RELEASE_TAG_KEY; nothing was published, "
+                         "repeat the command once this is corrected:\n" + pushed.stderr.strip())
+
+
 def main():
-    # gh and openssl do not inherit the key.
-    signing_key = os.environ.pop("RELEASE_SIGNING_KEY", "")
+    # gh, openssl, git and ssh do not inherit the keys.
+    keys = {name: os.environ.pop(name, "") for name in ("RELEASE_SIGNING_KEY", "RELEASE_TAG_KEY")}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    if not signing_key.strip():
-        raise ValueError("the secret RELEASE_SIGNING_KEY of the environment release is missing; nothing was changed on GitHub")
+    missing = [name for name, value in keys.items() if not value.strip()]
+    if missing:
+        raise ValueError("missing secrets of the environment release: " + ", ".join(missing) + "; nothing was changed on GitHub")
     key = release_keys((ROOT / RELEASE_KEYS).read_text())[0]
     with tempfile.TemporaryDirectory(prefix="subyard-release-candidate-") as temporary:
-        identity = fetch(GitHub(), args.candidate, Path(temporary) / "prepared")
+        github = GitHub()
+        identity = fetch(github, args.candidate, Path(temporary) / "prepared")
     # The owner approved the commit of this run, which the run page shows.
     if identity["commit"] != os.environ.get("GITHUB_SHA"):
         raise ValueError("the candidate is not built from the commit of this publication run")
     args.output.mkdir(parents=True)
-    sign_release(args.output, identity, key, signing_key)
+    sign_release(args.output, identity, key, keys["RELEASE_SIGNING_KEY"])
+    push_release_tag(github, identity, keys["RELEASE_TAG_KEY"])
     print(f"SIGNED {args.candidate} version={identity['version']} commit={identity['commit']}", flush=True)
     return 0
 
