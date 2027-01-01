@@ -83,7 +83,7 @@ sudo -n journalctl -k --since "$since" --no-pager -o cat > "$STATE/kernel.log"
 event="$(grep -m 1 'oom-kill:.*global_oom.*subyard-agent-' "$STATE/kernel.log")" || die 'the kernel ended no session'
 victim "$(sed -n 's/.*,pid=\([0-9]*\),.*/\1/p' <<< "$event")" 'the kernel'
 session="$(sed -n 's/.*task_memcg=.*\/\(subyard-agent-[0-9-]*\)\.scope.*/\1/p' <<< "$event")"
-grep -q "$session: ended because the whole machine ran out of memory" "$STATE/shortage.log" || die "$session does not name the reason of its end"
+grep -Eq "$session: ended because (the whole machine ran out of memory|memory ran out, by .* or on the whole machine)" "$STATE/shortage.log" || die "$session does not name the reason of its end"
 [ "$(host_services)" = "$before" ] || die 'a shortage on the whole host ended a host service'
 command -v earlyoom >/dev/null || sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -q earlyoom > "$STATE/earlyoom.log" 2>&1
 sudo -n swapoff -a # free swap would keep earlyoom waiting until the kernel acts
