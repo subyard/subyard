@@ -873,6 +873,7 @@ outer_dev bash -euc '
   . "$source/dev/e2e/lib-yard-access.sh"
   inner_yard() { local command; printf -v command "%q " "$launcher" "$@"; sg incus-admin -c "exec $command"; }
   yard_access_roundtrip 23222 "$HOME/.subyard/ssh/known_hosts" 127.0.0.1 "$candidate_state" inner_yard
+  yard_access_from_yard 23223 inner_yard
   # The first init on this new inner host isolated its yard: forgetting the
   # yard changes the retained project and profile, never the data.
   [ -n "$(sudo -n incus profile device get default eth0 security.acls --project subyard)" ] \
