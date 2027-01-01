@@ -175,7 +175,7 @@ func (grant *yardGrant) orLeave(revoke bool, err error, stays string) error {
 		}
 		text = text[:end] + "..."
 	}
-	if text += ": " + stays; !slices.Contains(grant.left, text) {
+	if text += "; " + stays; !slices.Contains(grant.left, text) {
 		grant.left = append(grant.left, text)
 	}
 	return nil
