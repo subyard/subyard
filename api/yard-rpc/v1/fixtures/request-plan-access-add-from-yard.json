@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-access-add-from-yard",
+  "operationId": "operation-access-add-from-yard",
+  "method": "operation.plan",
+  "params": {
+    "command": "access",
+    "arguments": [
+      "add",
+      "--from-yard",
+      "agents"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

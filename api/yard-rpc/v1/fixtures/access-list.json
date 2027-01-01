@@ -22,6 +22,15 @@
         "status": "stale"
       }
     ],
-    "otherKeys": 1
+    "otherKeys": 1,
+    "yards": [
+      {
+        "yard": "agents",
+        "fingerprint": "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA",
+        "type": "ssh-ed25519",
+        "source": "192.0.2.10",
+        "status": "active"
+      }
+    ]
   }
 }

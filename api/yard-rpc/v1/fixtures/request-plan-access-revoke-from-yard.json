@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-access-revoke-from-yard",
+  "operationId": "operation-access-revoke-from-yard",
+  "method": "operation.plan",
+  "params": {
+    "command": "access",
+    "arguments": [
+      "revoke",
+      "--from-yard",
+      "agents"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

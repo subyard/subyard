@@ -405,7 +405,8 @@ func (hostileAccessOwner) Capabilities() []string { return []string{rpc.Capabili
 func (hostileAccessOwner) Call(_ context.Context, _, _ string, _, result any) error {
 	const bad = "\x1b\x7f\u009b"
 	*result.(*accessList) = accessList{SchemaVersion: 1, Yard: "evil" + bad, Source: "10.0.0.1" + bad, Computers: []yardaccess.Entry{{
-		Fingerprint: "SHA256:x" + bad, Type: "ssh-ed25519" + bad, Label: "lap" + bad + "[31mtop", Source: bad, Status: "active" + bad}}}
+		Fingerprint: "SHA256:x" + bad, Type: "ssh-ed25519" + bad, Label: "lap" + bad + "[31mtop", Source: bad, Status: "active" + bad}},
+		Yards: []yardaccess.YardEntry{{Yard: "other" + bad, Fingerprint: bad, Type: bad, Source: bad, Status: "stale" + bad}}}
 	return nil
 }
 

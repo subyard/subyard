@@ -530,7 +530,11 @@ resource with its state, plannable verbs and client data. `host.list` (`host-lis
 pinned SSH keys and the age of their cached inventories without contacting them. `access.list`
 (`yard-access-v1`) returns the computers that `yard access add` let into the running yard; adding and
 revoking are exact plans of the `access` command. The guest can edit that file, so the owner keeps
-at most 256 KiB of it, parses it as untrusted input and computes the fingerprints itself. `host.check`
+at most 256 KiB of it, parses it as untrusted input and computes the fingerprints itself. With
+`yard-access-from-yard-v1` the list also has the yards that `access add --from-yard` let in. That form
+joins the network planner's steps with the key, the line and the alias in one exact plan. It marks a
+network pair that it created on the target's Incus project, `user.subyard.access_pair.<source yard ID>`,
+so that a revoke removes no other pair. `host.check`
 (`host-check-v1`) returns the host preflight findings and the available root access, also before the
 first `init`. `network.status` (`network-status-v1`) returns the isolation, links, ports, services
 and convergence that `yard network status` computes, through the same `CLI.networkStatus`, without

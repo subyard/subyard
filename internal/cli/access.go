@@ -32,6 +32,8 @@ type accessList struct {
 	OtherKeys int `json:"otherKeys"`
 	// Omitted counts managed lines beyond those listed.
 	Omitted int `json:"omitted,omitempty"`
+	// Yards are the yards of the same host let in with --from-yard.
+	Yards []yardaccess.YardEntry `json:"yards"`
 }
 
 // accessState is one observation of a running yard.
@@ -86,8 +88,12 @@ func (cli *CLI) queryAccess(ctx context.Context, loaded config.Loaded) (accessLi
 		return accessList{}, observed.fault, err
 	}
 	computers, omitted, others := observed.file.Entries(observed.source, observed.owner)
+	yards, err := cli.yardAccess(ctx, loaded, observed.file)
+	if err != nil {
+		return accessList{}, rpc.CodeOperationFailed, err
+	}
 	return accessList{SchemaVersion: 1, Yard: loaded.Context.YardName, Source: observed.source,
-		Computers: computers, OtherKeys: others, Omitted: omitted}, "", nil
+		Computers: computers, OtherKeys: others, Omitted: omitted, Yards: yards}, "", nil
 }
 
 func (handler *rpcHandler) accessList(ctx context.Context) (accessList, error) {
@@ -108,7 +114,7 @@ func (cli *CLI) printAccess(list accessList, machine bool) {
 		return
 	}
 	out := cli.options.Stdout
-	if len(list.Computers) == 0 {
+	if len(list.Computers)+len(list.Yards) == 0 {
 		fmt.Fprintf(out, "No computer was let into yard %s with %s access add.\n", list.Yard, cli.options.Program)
 	}
 	for _, entry := range list.Computers {
@@ -118,6 +124,16 @@ func (cli *CLI) printAccess(list accessList, machine bool) {
 			fmt.Fprintln(out, "  does not work: the address of this host on the yard's bridge changed; run yard init")
 		case yardaccess.StatusChanged:
 			fmt.Fprintln(out, "  the line was edited in the yard; revoke it, or add the key again to restore it")
+		}
+	}
+	for _, entry := range list.Yards {
+		fmt.Fprintf(out, "%-24s %-8s %s %s from yard %s\n", entry.Yard, entry.Status, entry.Fingerprint, entry.Type, entry.Yard)
+		again := fmt.Sprintf("%s -Y %s access add --from-yard %s", cli.options.Program, list.Yard, entry.Yard)
+		switch entry.Status {
+		case yardaccess.StatusStale:
+			fmt.Fprintf(out, "  does not work: that yard is gone, or its address or network pair changed; repeat %s, or revoke it\n", again)
+		case yardaccess.StatusChanged:
+			fmt.Fprintf(out, "  the line was edited in the yard; revoke it, or restore it with %s\n", again)
 		}
 	}
 	if list.Omitted != 0 {
@@ -141,6 +157,9 @@ func (prepared *preparedCommand) prepareAccess(ctx context.Context, _ *setup.Dra
 		}
 		prepared.displayOnly = func() { cli.printAccess(list, request.JSON) }
 		return nil
+	}
+	if request.FromYard != "" {
+		return prepared.prepareYardAccess(ctx, request)
 	}
 	var key yardaccess.Key
 	var refusals []error
@@ -275,6 +294,9 @@ func (prepared *preparedCommand) prepareRemoteAccess(ctx context.Context, sessio
 	if !slices.Contains(session.Capabilities(), rpc.CapabilityYardAccessV1) {
 		return false, errors.New("the owner host's Subyard cannot manage access yet; update Subyard there")
 	}
+	if request.FromYard != "" && !slices.Contains(session.Capabilities(), rpc.CapabilityYardAccessFromYardV1) {
+		return false, errors.New("the owner host's Subyard cannot let one of its yards into another yet; update Subyard there")
+	}
 	if request.Verb != "list" {
 		return false, nil
 	}
@@ -289,6 +311,13 @@ func (prepared *preparedCommand) prepareRemoteAccess(ctx context.Context, sessio
 	for index, entry := range list.Computers {
 		list.Computers[index] = yardaccess.Entry{Fingerprint: yardaccess.Printable(entry.Fingerprint), Type: yardaccess.Printable(entry.Type),
 			Label: yardaccess.Printable(entry.Label), Source: yardaccess.Printable(entry.Source), Status: yardaccess.Printable(entry.Status)}
+	}
+	if list.Yards == nil {
+		list.Yards = []yardaccess.YardEntry{} // An older owner sends none.
+	}
+	for index, entry := range list.Yards {
+		list.Yards[index] = yardaccess.YardEntry{Yard: yardaccess.Printable(entry.Yard), Fingerprint: yardaccess.Printable(entry.Fingerprint),
+			Type: yardaccess.Printable(entry.Type), Source: yardaccess.Printable(entry.Source), Status: yardaccess.Printable(entry.Status)}
 	}
 	prepared.displayOnly = func() { prepared.CLI.printAccess(list, request.JSON) }
 	return true, nil

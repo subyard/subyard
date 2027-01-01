@@ -62,6 +62,47 @@
     "omitted": {
       "type": "integer",
       "minimum": 1
+    },
+    "yards": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "yard": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^SHA256:[A-Za-z0-9+/]{43}$"
+          },
+          "type": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "status": {
+            "type": "string",
+            "maxLength": 128,
+            "examples": [
+              "active",
+              "stale",
+              "changed"
+            ]
+          }
+        },
+        "required": [
+          "yard",
+          "fingerprint",
+          "type",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 1024
     }
   },
   "required": [

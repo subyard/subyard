@@ -1,7 +1,7 @@
 === access --help
 exit: 0
 --- stdout
-Usage: yard access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+Usage: yard access add --key <public key> --label <name> | add --from-yard <yard> | list [--json] | revoke <fingerprint> | revoke --from-yard <yard>
 --- stderr
 --- effects
 --- audit
@@ -29,7 +29,7 @@ TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- access add --key broken --
 exit: 2
 --- stdout
 --- stderr
-yard: prepare access: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+yard: prepare access: usage: access add --key <public key> --label <name> | add --from-yard <yard> | list [--json] | revoke <fingerprint> | revoke --from-yard <yard>
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
