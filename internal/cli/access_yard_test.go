@@ -535,6 +535,10 @@ func TestYardAccessFollowsTheYards(t *testing.T) {
 		if !fixture.works() {
 			t.Error("the repeat does not repair")
 		}
+		fixture.change(yardnetwork.Change{Unpair: &yardnetwork.Pair{From: "agents", To: "default", Protocol: "tcp", Port: 22}})
+		if output := fixture.must("revoke", "--from-yard", "agents", yes); fixture.left() != "" || len(fixture.host.Events) != 0 || strings.Contains(output, "which restarts") {
+			t.Errorf("revoke without the pair: left %s, events %v\n%s", fixture.left(), fixture.host.Events, output)
+		}
 	})
 }
 

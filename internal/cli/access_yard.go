@@ -514,7 +514,8 @@ func (grant *yardGrant) networkSteps(approved *yardnetwork.Plan, desired, conseq
 		step := domain.OperationStep{ID: "network.policy", Target: "owner host registered yard network policy",
 			Observed: desired, Desired: desired, Decision: domain.StepSkip, Verify: "none"}
 		if grant.unmark {
-			step.Observed, step.Decision, step.Verify = "a mark of an earlier access add", domain.StepApply, "read the mark back"
+			step.Observed, step.Desired = "a mark of an earlier access add whose pair is gone", "no mark; no yard restarts"
+			step.Decision, step.Verify = domain.StepApply, "read the mark back"
 			step.Consequence = "forget that access add created a pair that is gone"
 		}
 		return []domain.OperationStep{step}
