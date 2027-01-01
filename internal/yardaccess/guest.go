@@ -11,8 +11,9 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
-// Both scripts run as the developer, never as root: whatever the guest puts in
-// place of a path, they reach only what the developer can reach anyway.
+// The scripts for a developer's files run as the developer, never as root:
+// whatever the guest puts in place of a path, they reach only what the
+// developer can reach anyway.
 const (
 	exitLink = 40 + iota
 	exitForeign
@@ -35,7 +36,8 @@ head -c "$1" -- "$file"`
 	writeScript = locate + `
 umask 077
 [ -d "$dir" ] || mkdir -- "$dir"
-next="$dir/.authorized_keys.subyard-access"
+` + replaceFile
+	replaceFile = `next="$dir/.$(basename -- "$file").subyard-access"
 sum() { sha256sum < "$1" | cut -d" " -f1; }
 rm -f -- "$next"
 trap 'rm -f -- "$next"' EXIT
@@ -48,13 +50,21 @@ now=absent
 mv -fT -- "$next" "$file"`
 )
 
-func run(ctx context.Context, executor ports.InstanceExecutor, yard domain.Context, stdin []byte, script string, arguments ...string) ([]byte, error) {
+// runAs runs a script in the yard as user, or as root without one.
+func runAs(ctx context.Context, executor ports.InstanceExecutor, yard domain.Context, user string, stdin []byte, script string, arguments ...string) (ports.InstanceExecResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	result, err := executor.Exec(ctx, yard.IncusProject, yard.YardInstanceName, ports.InstanceExecRequest{
-		Command: append([]string{"/usr/sbin/runuser", "-u", yard.DevUser, "--", "sh", "-eu", "-c", script, "sh"}, arguments...),
-		Stdin:   stdin, MaxOutput: maxFileBytes + 1,
+	command := append([]string{"sh", "-eu", "-c", script, "sh"}, arguments...)
+	if user != "" {
+		command = append([]string{"/usr/sbin/runuser", "-u", user, "--"}, command...)
+	}
+	return executor.Exec(ctx, yard.IncusProject, yard.YardInstanceName, ports.InstanceExecRequest{
+		Command: command, Stdin: stdin, MaxOutput: maxFileBytes + 1,
 	})
+}
+
+func run(ctx context.Context, executor ports.InstanceExecutor, yard domain.Context, stdin []byte, script string, arguments ...string) ([]byte, error) {
+	result, err := runAs(ctx, executor, yard, yard.DevUser, stdin, script, arguments...)
 	switch result.ExitCode {
 	case 0:
 		if err != nil {
