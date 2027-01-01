@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -42,8 +43,11 @@ type yardGrant struct {
 	names        map[string]string // yard names by stable ID
 	service      *yardnetwork.Service
 	yards        []yardnetwork.Yard
-	// left are what a revoke cannot take back now.
-	left []string
+	// left are what a revoke cannot take back now, failed whether an error is a
+	// reason for it and not only a source yard that is stopped or gone.
+	left         []string
+	failed       bool
+	unregistered bool // no yard here has the source's name
 	yardGrantState
 }
 
@@ -59,11 +63,11 @@ type yardGrantState struct {
 	key                yardaccess.Key
 	keyFound           bool
 	file               yardaccess.File
+	fileUnread         bool // a revoke could not read it and does the rest
 	lines              yardaccess.YardChange
 	hostKey            yardaccess.Key
 	client             yardaccess.Client
 	targets            []yardaccess.Target
-	retired            []string // IDs of yards that are gone, whose blocks and keys go too
 }
 
 type yardPower struct {
@@ -120,15 +124,15 @@ func (grant *yardGrant) resolve(selector string, revoke bool) error {
 	switch {
 	case otherHost:
 	case errors.Is(err, config.ErrUnknownYard):
-		err = fmt.Errorf("yard %s is not registered on this host", grant.fromName)
+		grant.unregistered, err = true, fmt.Errorf("yard %s is not registered on this host", grant.fromName)
 	case err != nil:
-		err = fmt.Errorf("read yard %s: %w", grant.fromName, err)
+		grant.failed, err = true, fmt.Errorf("read yard %s: %w", grant.fromName, err)
 	case grant.from.Context.AccessKind != domain.AccessLocal:
 		refusals, err = append(refusals, anotherHost(grant.fromName)), nil
 		grant.from = config.Loaded{}
 	default:
 		if grant.fromID = ids[grant.fromName]; grant.fromID == "" {
-			err = missingYardID(grant.fromName)
+			grant.failed, err = true, missingYardID(grant.fromName)
 		}
 	}
 	if err != nil {
@@ -142,7 +146,7 @@ func (grant *yardGrant) resolve(selector string, revoke bool) error {
 		}
 	}
 	if err != nil {
-		grant.service = nil
+		grant.service, grant.failed = nil, true
 		refusals = append(refusals, grant.orLeave(revoke, err, "a pair that access add created stays; see yard network status"))
 		return domain.CollectRefusals(refusals...)
 	}
@@ -313,7 +317,7 @@ func (grant *yardGrant) observeAdd(ctx context.Context) error {
 	if grant.keyFound {
 		grant.lines = grant.file.WithYard(grant.fromID, grant.fromName, grant.fromIP, grant.key, grant.owns)
 	} else {
-		grant.lines = grant.file.WithoutYard(grant.owns)
+		grant.lines = grant.file.WithoutYard(grant.owns, "")
 		grant.lines.Changed = true
 	}
 	return nil
@@ -364,12 +368,16 @@ func (grant *yardGrant) observePair(ctx context.Context) error {
 		}
 	}
 	saved := admission(grant.policy, want) != ""
-	restarts := slices.ContainsFunc(plan.Updates, func(update yardnetwork.Update) bool { return update.Yard.Name == to })
-	if saved && !restarts && !converging(grant.policy) {
+	if saved && !updates(plan, to) && !converging(grant.policy) {
 		return nil
 	}
 	grant.network = &plan
 	return grant.egressRefusal(plan)
+}
+
+// updates reports whether the plan changes the yard, which restarts it.
+func updates(plan yardnetwork.Plan, yard string) bool {
+	return slices.ContainsFunc(plan.Updates, func(update yardnetwork.Update) bool { return update.Yard.Name == yard })
 }
 
 // egressRefusal keeps a change that needs root on the host out of this command.
@@ -383,20 +391,17 @@ func (grant *yardGrant) egressRefusal(plan yardnetwork.Plan) error {
 // chooseTargets plans the yards in the source's client configuration: the new
 // one and those that this host still has.
 func (grant *yardGrant) chooseTargets() error {
-	grant.targets, grant.retired = nil, nil
+	grant.targets = nil
 	var refusal error
 	for _, target := range grant.client.Targets {
-		switch {
-		case target.ID == grant.toID:
-		case grant.names[target.ID] == "":
-			grant.retired = append(grant.retired, target.ID)
-		default:
-			if target.Alias == grant.to.Context.SSHHost {
-				refusal = fmt.Errorf("yard %s already uses the SSH alias %s in yard %s; give one of them another SSH_HOST",
-					grant.names[target.ID], target.Alias, grant.fromName)
-			}
-			grant.targets = append(grant.targets, target)
+		if target.ID == grant.toID || grant.names[target.ID] == "" {
+			continue
 		}
+		if target.Alias == grant.to.Context.SSHHost {
+			refusal = fmt.Errorf("yard %s already uses the SSH alias %s in yard %s; give one of them another SSH_HOST",
+				grant.names[target.ID], target.Alias, grant.fromName)
+		}
+		grant.targets = append(grant.targets, target)
 	}
 	if grant.hostKey.Type == "" || grant.toIP == "" {
 		return refusal
@@ -408,7 +413,7 @@ func (grant *yardGrant) chooseTargets() error {
 
 func (grant *yardGrant) addChanged() (line, alias bool) {
 	return grant.lines.Changed || !grant.toPower.running,
-		!grant.client.Holds(grant.targets) || len(grant.retired) != 0 || !grant.fromPower.running || !grant.toPower.running
+		!grant.client.Holds(grant.targets) || !grant.fromPower.running || !grant.toPower.running
 }
 
 func (grant *yardGrant) addSteps(approved *yardnetwork.Plan) []domain.OperationStep {
@@ -463,12 +468,10 @@ func (grant *yardGrant) addSteps(approved *yardnetwork.Plan) []domain.OperationS
 		aliasObserved = "current"
 	}
 	aliasDesired := fmt.Sprintf("Host %s at %s as %s, host key %s, strict checking, no agent", to.SSHHost, grant.toIP, to.DevUser, hostKey)
-	if len(grant.retired) != 0 {
-		aliasDesired += fmt.Sprintf("; aliases and keys of %d yard(s) that no longer exist are removed", len(grant.retired))
-	}
 	lineDesired := fmt.Sprintf("one line for yard %s from %s, without agent, port and X11 forwarding", grant.fromName, grant.fromIP)
 	lineConsequence := fmt.Sprintf("let every process of %s in yard %s into yard %s as %s", from.DevUser, grant.fromName, to.YardName, to.DevUser)
 	if grant.lines.Unmarked {
+		lineDesired += "; " + unmanagedAccess["add"]
 		lineConsequence += "; " + unmanagedAccess["add"]
 	}
 	login := domain.StepSkip
@@ -610,11 +613,6 @@ func (grant *yardGrant) add(ctx context.Context, diagnostics io.Writer) error {
 	if err := grant.client.Write(ctx, executor, from, grant.targets); err != nil {
 		return err
 	}
-	for _, id := range grant.retired {
-		if err := yardaccess.RemoveYardKey(ctx, executor, from, id); err != nil {
-			return err
-		}
-	}
 	if err := grant.observeAdd(ctx); err != nil {
 		return err
 	}
@@ -632,7 +630,11 @@ func (grant *yardGrant) add(ctx context.Context, diagnostics io.Writer) error {
 func (grant *yardGrant) observeRevoke(ctx context.Context) error {
 	left := grant.left
 	grant.yardGrantState = yardGrantState{}
-	policyErr := grant.orLeave(true, grant.readPolicy(ctx), "a pair that access add created stays; see yard network status")
+	policyErr := grant.readPolicy(ctx)
+	if policyErr != nil {
+		grant.failed = true
+		_ = grant.orLeave(true, policyErr, "a pair that access add created stays; see yard network status")
+	}
 	to := grant.to.Context
 	var err error
 	if grant.toPower, err = grant.power(ctx, to, grant.policy); err != nil {
@@ -641,18 +643,24 @@ func (grant *yardGrant) observeRevoke(ctx context.Context) error {
 	_, executor := grant.cli.statusPorts()
 	if grant.toPower.running {
 		if grant.file, err = yardaccess.Read(ctx, executor, to); err != nil {
-			return err
+			grant.fileUnread, grant.failed = true, true
+			_ = grant.orLeave(true, err, "a line for yard "+grant.fromName+" stays; repeat the revoke after that is repaired")
 		}
-		grant.lines = grant.file.WithoutYard(grant.owns)
 	}
-	if grant.fromID == "" && len(grant.lines.Yards) != 0 {
-		grant.fromID = grant.lines.Yards[0].ID
+	if lines := grant.file.WithoutYard(grant.owns, "").Yards; grant.fromID == "" && len(lines) != 0 {
+		grant.fromID = lines[0].ID
 	}
 	if grant.from.Context.YardName != "" {
 		stays := "its key and alias for yard " + to.YardName + ", if any, stay there and open nothing; repeat the revoke when it runs"
 		grant.fromPower, err = grant.power(ctx, grant.from.Context, grant.policy)
-		if err == nil && grant.fromPower.running {
+		switch {
+		case grant.fromPower.running:
 			err = grant.readSource(ctx)
+			grant.failed = grant.failed || err != nil
+		case grant.fromPower.pending:
+			err = fmt.Errorf("yard %s is stopped by an unfinished network change", grant.fromName)
+		case errors.Unwrap(err) != nil: // not merely stopped or gone
+			grant.failed = true
 		}
 		if err != nil {
 			grant.fromPower = yardPower{}
@@ -660,6 +668,7 @@ func (grant *yardGrant) observeRevoke(ctx context.Context) error {
 			_ = grant.orLeave(true, err, stays)
 		}
 	}
+	grant.lines = grant.file.WithoutYard(grant.owns, grant.key.Fingerprint)
 	for _, target := range grant.client.Targets {
 		if target.ID != grant.toID {
 			grant.targets = append(grant.targets, target)
@@ -669,13 +678,22 @@ func (grant *yardGrant) observeRevoke(ctx context.Context) error {
 		return err
 	}
 	if grant.marked && policyErr == nil && grant.service != nil {
-		err := grant.observeUnpair(ctx)
-		_ = grant.orLeave(true, err, "the pair "+grant.fromName+" -> "+to.YardName+" tcp/22 stays; repeat the revoke after that is repaired")
+		if err := grant.observeUnpair(ctx); err != nil {
+			repair := "repeat the revoke after that is repaired"
+			if grant.unregistered {
+				repair = "run yard -Y " + grant.fromName + " init to register that yard again, then repeat the revoke"
+			}
+			grant.failed = true
+			_ = grant.orLeave(true, err, "the pair "+grant.fromName+" -> "+to.YardName+" tcp/22 stays; "+repair)
+		}
 	}
 	if !grant.toPower.running && grant.network == nil {
 		return fmt.Errorf("yard %s is stopped by an unfinished network change; run yard network reconcile", to.YardName)
 	}
-	if len(grant.lines.Yards) == 0 && !grant.aliasLeft() && !grant.marked {
+	if len(grant.lines.Yards) == 0 && !grant.aliasLeft() && !grant.unmark {
+		if grant.failed {
+			return fmt.Errorf("nothing more can be taken back now: %s", strings.Join(grant.left, "; "))
+		}
 		grant.left = left
 		return fmt.Errorf("yard %s was not let into yard %s with access add; see yard -Y %s access list", grant.fromName, to.YardName, to.YardName)
 	}
@@ -710,17 +728,36 @@ func (grant *yardGrant) aliasLeft() bool {
 	return grant.fromPower.running && (grant.keyFound || len(grant.targets) != len(grant.client.Targets))
 }
 
+// stillOpen names what admits the source yard to the SSH port after the revoke.
+func (grant *yardGrant) stillOpen() string {
+	if grant.network == nil {
+		return ""
+	}
+	if !grant.network.Policy.Isolation {
+		return "yard isolation is off"
+	}
+	if other := admission(grant.network.Policy, grant.pair()); other != "" {
+		return "a " + other + " for these yards remains"
+	}
+	return ""
+}
+
 func (grant *yardGrant) revokeSteps(approved *yardnetwork.Plan) []domain.OperationStep {
 	to, from := grant.to.Context, grant.from.Context
 	name := to.YardName
 	consequence := fmt.Sprintf("take access to yard %s from yard %s; SSH connections that are already open stay until they close or yard %s restarts", name, grant.fromName, name)
+	lineDesired := "no managed line for yard " + grant.fromName
 	if grant.lines.Unmarked {
+		lineDesired += "; " + unmanagedAccess["revoke"]
 		consequence += "; " + unmanagedAccess["revoke"]
 	}
 	steps := []domain.OperationStep{{ID: "access.revoke", Target: yardPath(to, "~"+to.DevUser+"/.ssh/authorized_keys"),
-		Observed: describeYards(grant.lines.Yards), Desired: "no managed line for yard " + grant.fromName,
+		Observed: describeYards(grant.lines.Yards), Desired: lineDesired,
 		Decision: domain.StepSkip, Verify: "read the file back and find no such line", Consequence: consequence}}
 	switch {
+	case grant.fileUnread:
+		steps[0].Observed = "the file cannot be read"
+		steps[0].Desired = steps[0].Observed
 	case !grant.toPower.running:
 		steps[0].Decision, steps[0].Observed = domain.StepConditional, "unknown until the yard runs again"
 	case grant.lines.Changed:
@@ -733,8 +770,16 @@ func (grant *yardGrant) revokeSteps(approved *yardnetwork.Plan) []domain.Operati
 	}
 	if grant.marked {
 		pair := fmt.Sprintf("%s -> %s tcp/22", grant.fromName, name)
-		network := grant.networkSteps(approved, "no pair "+pair+", which restarts yard "+name,
-			fmt.Sprintf("close TCP port 22 of yard %s to yard %s; this restarts yard %s, so its connections close and its services stop for that time", name, grant.fromName, name))
+		desired, consequence := "no pair "+pair, fmt.Sprintf("close TCP port 22 of yard %s to yard %s", name, grant.fromName)
+		if open := grant.stillOpen(); open != "" {
+			desired += "; the port stays open: " + open
+			consequence = "remove the pair " + pair + "; the port stays open: " + open
+		}
+		if grant.network != nil && updates(*grant.network, name) {
+			desired += "; this restarts yard " + name
+			consequence += "; this restarts yard " + name + ", so its connections close and its services stop for that time"
+		}
+		network := grant.networkSteps(approved, desired, consequence)
 		if network[0].Decision == domain.StepSkip {
 			network[0].Observed = "the pair " + pair + " stays"
 			network[0].Desired = network[0].Observed
@@ -748,53 +793,68 @@ func (grant *yardGrant) revokeSteps(approved *yardnetwork.Plan) []domain.Operati
 	return steps
 }
 
-// revoke closes the login first, so an interruption later leaves no access.
+// revoke closes the login first, so an interruption later leaves no access. A
+// failed step keeps no other one from its work, above all not the network pair:
+// both yards can make the commands in them fail.
 func (grant *yardGrant) revoke(ctx context.Context, diagnostics io.Writer) error {
 	to, from := grant.to.Context, grant.from.Context
 	_, executor := grant.cli.statusPorts()
-	if err := grant.file.Write(ctx, executor, to, grant.lines.Change); err != nil {
-		return err
+	var failures []error
+	if grant.failed {
+		for _, left := range grant.left {
+			failures = append(failures, errors.New(left))
+		}
 	}
+	lineErr := grant.file.Write(ctx, executor, to, grant.lines.Change)
 	if grant.aliasLeft() {
-		if err := grant.client.Write(ctx, executor, from, grant.targets); err != nil {
-			return err
-		}
-		if err := yardaccess.RemoveYardKey(ctx, executor, from, grant.toID); err != nil {
-			return err
-		}
+		failures = append(failures, grant.client.Write(ctx, executor, from, grant.targets),
+			yardaccess.RemoveYardKey(ctx, executor, from, grant.toID))
 	}
+	var networkErr error
 	if grant.network != nil {
-		if err := grant.applyNetwork(ctx, diagnostics); err != nil {
-			return err
-		}
+		networkErr = grant.applyNetwork(ctx, diagnostics)
 	}
-	if grant.unmark {
-		if err := grant.mark(ctx, ""); err != nil {
-			return err
-		}
+	// The mark stays with a pair that stays, for the repeated command.
+	if networkErr == nil && grant.unmark {
+		networkErr = grant.mark(ctx, "")
 	}
-	if grant.network != nil {
-		if err := grant.waitGuests(ctx, to); err != nil {
-			return err
-		}
+	if networkErr != nil {
+		failures = append(failures, fmt.Errorf("the network pair may stay: %w", networkErr))
+	} else if grant.network != nil {
+		failures = append(failures, grant.waitGuests(ctx, to))
 	}
-	// A yard that did not run when the revoke started is read only now.
-	file, err := yardaccess.Read(ctx, executor, to)
-	if err != nil {
-		return err
+	// This also covers a yard that did not run when the revoke started.
+	if !grant.fileUnread {
+		failures = append(failures, grant.checkLine(ctx, lineErr))
 	}
-	if !grant.toPower.running {
-		if err := file.Write(ctx, executor, to, file.WithoutYard(grant.owns).Change); err != nil {
-			return err
-		}
-		if file, err = yardaccess.Read(ctx, executor, to); err != nil {
-			return err
-		}
-	}
-	if file.WithoutYard(grant.owns).Changed {
-		return errors.New("the yard's authorized_keys does not hold the change; something in the yard rewrote it")
+	if err := domain.CollectOrderedRefusals(failures...); err != nil {
+		return fmt.Errorf("the access was not taken back completely; what is not named here is gone: %w", err)
 	}
 	return nil
+}
+
+// checkLine reads the target's file again and removes a line that is still
+// there; lineErr is why the first try failed.
+func (grant *yardGrant) checkLine(ctx context.Context, lineErr error) error {
+	_, executor := grant.cli.statusPorts()
+	for try := 0; ; try++ {
+		file, err := yardaccess.Read(ctx, executor, grant.to.Context)
+		if err != nil {
+			return fmt.Errorf("the line in yard %s may stay: %w", grant.to.Context.YardName, errors.Join(lineErr, err))
+		}
+		lines := file.WithoutYard(grant.owns, grant.key.Fingerprint)
+		grant.lines.Unmarked = grant.lines.Unmarked || lines.Unmarked
+		if !lines.Changed {
+			return nil
+		}
+		if try > 0 {
+			return fmt.Errorf("the line in yard %s stays: %w", grant.to.Context.YardName,
+				cmp.Or(lineErr, errors.New("something in the yard rewrote its authorized_keys")))
+		}
+		if err := file.Write(ctx, executor, grant.to.Context, lines.Change); err != nil {
+			lineErr = err
+		}
+	}
 }
 
 func (prepared *preparedCommand) prepareYardAccess(ctx context.Context, request grammar.Access) error {
@@ -861,15 +921,17 @@ func (prepared *preparedCommand) prepareYardAccess(ctx context.Context, request 
 		}
 		return result, grant.add(ctx, diagnostics)
 	}
-	unmarked := grant.lines.Unmarked
 	prepared.printResult = func(domain.AdapterResult) {
 		out, to := cli.options.Stdout, grant.to.Context
-		if revoke {
+		switch {
+		case revoke && grant.lines.Unmarked:
+			fmt.Fprintf(out, "  [ ok ] what access add gave yard %s in yard %s is taken back\n", grant.fromName, to.YardName)
+		case revoke:
 			fmt.Fprintf(out, "  [ ok ] yard %s can no longer enter yard %s\n", grant.fromName, to.YardName)
-		} else {
+		default:
 			fmt.Fprintf(out, "  [ ok ] yard %s can enter yard %s; in yard %s run: ssh %s\n", grant.fromName, to.YardName, grant.fromName, to.SSHHost)
 		}
-		if unmarked {
+		if grant.lines.Unmarked {
 			fmt.Fprintf(out, "  [warn] %s\n", unmanagedAccess[request.Verb])
 		}
 		for _, text := range left {

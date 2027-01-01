@@ -233,8 +233,10 @@ that `ssh yard-web` works in `agents`; the result names the alias.
   address or pair changed) or `changed` (the line was edited). Repeat `access add` after you recreated
   either yard; until then the login fails. Without changes it neither asks nor restarts anything.
 - **Take everything back.** `yard -Y web access revoke --from-yard agents` removes the line, the alias, the key
-  pair and the network pair, and restarts `web`. A pair or link that existed before stays. If
-  `agents` is stopped or gone, the command still removes the line and says what stays behind.
+  pair and the network pair, and restarts `web`. A pair or link that existed before stays. A pair that
+  `access add` created belongs to it until the revoke, also when you unlinked it and linked it again in
+  between. If `agents` is stopped or gone, the command still removes the line and says what stays behind.
+  If an error keeps something in place, the command does the rest and fails; repeat it after the repair.
 
 What `web` can do with this access is in the [security notes](security.md#access-between-yards).
 

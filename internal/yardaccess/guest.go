@@ -20,11 +20,15 @@ const (
 	exitAbsent
 	exitChanged
 
-	locate = `
+	locateDir = `
 home="$(getent passwd "$(id -u)" | cut -d: -f6)"
-dir="$home/.ssh"; file="$dir/authorized_keys"
-if [ -L "$dir" ] || [ -L "$file" ]; then exit 40; fi
+dir="$home/.ssh"
+if [ -L "$dir" ]; then exit 40; fi
 if [ -e "$dir" ]; then { [ -d "$dir" ] && [ -O "$dir" ]; } || exit 41; fi
+`
+	locate = locateDir + `
+file="$dir/authorized_keys"
+if [ -L "$file" ]; then exit 40; fi
 if [ -e "$file" ]; then { [ -f "$file" ] && [ -O "$file" ]; } || exit 41; fi
 `
 	readScript = locate + `

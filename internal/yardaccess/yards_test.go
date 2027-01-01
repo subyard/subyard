@@ -3,6 +3,7 @@ package yardaccess
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,7 +69,7 @@ func TestYardLinesInAHostileFile(t *testing.T) {
 	if change := file.Without(key.Fingerprint, source); string(change.next) != without(0) || !change.Unmarked {
 		t.Errorf("revoke of a computer: %q", change.next)
 	}
-	if change := file.WithoutYard(ownedBy(yardA)); string(change.next) != without(1, 2, 3) || !change.Unmarked || len(change.Yards) != 3 {
+	if change := file.WithoutYard(ownedBy(yardA), ""); string(change.next) != without(1, 2, 3) || !change.Unmarked || len(change.Yards) != 3 {
 		t.Errorf("revoke of a yard: %q", change.next)
 	}
 	if change := file.Renewed("10.0.0.1"); change.Changed {
@@ -183,6 +184,11 @@ func TestYardKeyLifecycle(t *testing.T) {
 	if _, found, err := ReadYardKey(ctx, guest, yard, yardB); found || err != nil {
 		t.Fatalf("found=%v err=%v", found, err)
 	}
+	// The yard's own authorized_keys does not concern its key files.
+	authorized := filepath.Join(guest.Home, ".ssh/authorized_keys")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(authorized), 0o700), os.Symlink("/dev/null", authorized)); err != nil {
+		t.Fatal(err)
+	}
 	key, err := CreateYardKey(ctx, guest, yard, yardB)
 	if err != nil {
 		t.Fatal(err)
@@ -206,7 +212,7 @@ func TestYardKeyLifecycle(t *testing.T) {
 	if err := RemoveYardKey(ctx, guest, yard, yardB); err != nil {
 		t.Fatal(err)
 	}
-	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 0 {
+	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
 		t.Errorf("left %v", entries)
 	}
 	if err := os.Symlink("/dev/null", path); err != nil {

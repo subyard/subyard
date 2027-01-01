@@ -114,8 +114,10 @@ type YardChange struct {
 	Yards []YardEntry
 }
 
-// WithoutYard plans the removal of the lines that owns selects.
-func (file File) WithoutYard(owns func(YardEntry) bool) YardChange {
+// WithoutYard plans the removal of the lines that owns selects. The change is
+// Unmarked when another line admits one of their keys or fingerprint, the
+// yard's own key, which is empty when unknown.
+func (file File) WithoutYard(owns func(YardEntry) bool, fingerprint string) YardChange {
 	var change YardChange
 	for _, line := range file.lines("") {
 		if line.yard != nil && owns(line.yardEntry()) {
@@ -126,7 +128,8 @@ func (file File) WithoutYard(owns func(YardEntry) bool) YardChange {
 	}
 	change.Changed = len(change.Yards) != 0
 	for _, line := range file.lines("") {
-		if line.key != nil && line.yard == nil && slices.ContainsFunc(change.Yards, func(entry YardEntry) bool { return entry.Fingerprint == line.key.Fingerprint }) {
+		if line.key != nil && line.yard == nil && (line.key.Fingerprint == fingerprint ||
+			slices.ContainsFunc(change.Yards, func(entry YardEntry) bool { return entry.Fingerprint == line.key.Fingerprint })) {
 			change.Unmarked = true
 		}
 	}
@@ -135,7 +138,7 @@ func (file File) WithoutYard(owns func(YardEntry) bool) YardChange {
 
 // WithYard plans exactly one line for the yard, in place of those owns selects.
 func (file File) WithYard(id, name, source string, key Key, owns func(YardEntry) bool) YardChange {
-	change := file.WithoutYard(owns)
+	change := file.WithoutYard(owns, key.Fingerprint)
 	want := renderYard(source, id, name, key) + "\n"
 	if len(change.Yards) == 1 && bytes.Contains(append([]byte("\n"), file.contents...), []byte("\n"+want)) {
 		change.Changed, change.next = false, file.contents
@@ -269,7 +272,7 @@ umask 022
 ` + replaceFile
 	removeRootScript = locateRoot + `rm -f -- "$file"`
 
-	locateKey = locate + `
+	locateKey = locateDir + `
 key="$dir/$1"
 `
 	// A key that ssh-keygen cannot read without a passphrase counts as absent.
@@ -361,6 +364,8 @@ func (client Client) Write(ctx context.Context, executor ports.InstanceExecutor,
 	return client.config.write(ctx, executor, yard, configFile, config)
 }
 
+func keyFile(target string) string { return "the yard's ~/.ssh or its " + YardKey(target) }
+
 // ReadYardKey returns the public half of the yard's key for target, or false
 // when it has no usable one.
 func ReadYardKey(ctx context.Context, executor ports.InstanceExecutor, yard domain.Context, target string) (Key, bool, error) {
@@ -368,7 +373,7 @@ func ReadYardKey(ctx context.Context, executor ports.InstanceExecutor, yard doma
 	if result.ExitCode == exitAbsent {
 		return Key{}, false, nil
 	}
-	if err := guestError("the yard's ~/.ssh/"+YardKey(target), result, err); err != nil {
+	if err := guestError(keyFile(target), result, err); err != nil {
 		return Key{}, false, err
 	}
 	key, err := ParseKey(string(bytes.TrimSuffix(result.Stdout, []byte("\n"))))
@@ -382,7 +387,7 @@ func ReadYardKey(ctx context.Context, executor ports.InstanceExecutor, yard doma
 // an unusable one.
 func CreateYardKey(ctx context.Context, executor ports.InstanceExecutor, yard domain.Context, target string) (Key, error) {
 	result, err := runAs(ctx, executor, yard, yard.DevUser, nil, createKeyScript, YardKey(target))
-	if err := guestError("the yard's ~/.ssh/"+YardKey(target), result, err); err != nil {
+	if err := guestError(keyFile(target), result, err); err != nil {
 		return Key{}, err
 	}
 	key, found, err := ReadYardKey(ctx, executor, yard, target)
@@ -395,7 +400,7 @@ func CreateYardKey(ctx context.Context, executor ports.InstanceExecutor, yard do
 // RemoveYardKey deletes the key pair.
 func RemoveYardKey(ctx context.Context, executor ports.InstanceExecutor, yard domain.Context, target string) error {
 	result, err := runAs(ctx, executor, yard, yard.DevUser, nil, removeKeyScript, YardKey(target))
-	return guestError("the yard's ~/.ssh/"+YardKey(target), result, err)
+	return guestError(keyFile(target), result, err)
 }
 
 // ReadHostKey returns the yard's SSH host key through Incus.
