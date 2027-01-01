@@ -1,5 +1,12 @@
 # Release notes
 
+## Unreleased
+
+- `yard -Y web access add --from-yard agents` lets the agents of one yard log in to another yard of the same host with
+  `ssh yard-web`, and not the other way round. It needs yard isolation and restarts `web` once. `access list` shows such
+  access and `access revoke --from-yard agents` takes it back. Revoke it before you go back to 0.47.0: that version keeps
+  it working but cannot list or revoke it. See [a service in its own yard](workflows.md#a-service-in-its-own-yard).
+
 ## 0.47.0
 
 - From this version on, `yard update` installs a release from GitHub only when it carries the signature of Subyard's

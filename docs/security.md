@@ -109,6 +109,17 @@ Subyard protects the owner-host boundary. It does not isolate credentials betwee
 processes operating as the same user inside one yard. Use separate yards when workloads must not
 share a delegated credential or other in-yard state.
 
+### Access between yards
+
+`yard -Y B access add --from-yard A` lets every process of A's developer user into B as B's developer
+user: the key has no passphrase and is not limited to one agent or project. The private key is made in
+A and never leaves it. B's line accepts the key only from A's fixed address and forwards no agent, port
+or X11. A keeps B's host key and refuses another one.
+
+B cannot connect to A, which needs [yard isolation](control-plane.md#yard-network-policy). But what A's agents
+read from B, such as files, logs and command output, is untrusted input: a compromised B can put
+instructions for an agent there. Do not let agents run what they copied from B.
+
 ## Project environments
 
 A project targeting an active environment profile runs in its own L2 Docker container inside
