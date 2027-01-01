@@ -127,6 +127,13 @@ func (cli *CLI) printAccess(list accessList, machine bool) {
 		}
 	}
 	for _, entry := range list.Yards {
+		// Another name than a yard's comes from the guest: it must not reach a
+		// command that somebody pastes, and no yard of that name can be revoked.
+		if !domain.SafeName(entry.Yard) {
+			fmt.Fprintf(out, "%-24q %-8s %s %s\n", entry.Yard, entry.Status, entry.Fingerprint, entry.Type)
+			fmt.Fprintln(out, "  the line names no yard; delete it from ~/.ssh/authorized_keys in the yard")
+			continue
+		}
 		fmt.Fprintf(out, "%-24s %-8s %s %s from yard %s\n", entry.Yard, entry.Status, entry.Fingerprint, entry.Type, entry.Yard)
 		again := fmt.Sprintf("%s -Y %s access add --from-yard %s", cli.options.Program, list.Yard, entry.Yard)
 		switch entry.Status {
@@ -251,7 +258,7 @@ func (prepared *preparedCommand) prepareAccess(ctx context.Context, _ *setup.Dra
 // terminal shows it in the plan's desired state and, with --yes too, in the result.
 var unmanagedAccess = map[string]string{
 	"add":    "a line added by hand also admits this key, with its own limits",
-	"revoke": "the computer KEEPS access through a line added by hand in ~/.ssh/authorized_keys in the yard",
+	"revoke": "the same key KEEPS access through a line added by hand in ~/.ssh/authorized_keys in the yard",
 }
 
 func accessStep(yard domain.Context, request grammar.Access, key yardaccess.Key, source string, change yardaccess.Change) domain.OperationStep {
