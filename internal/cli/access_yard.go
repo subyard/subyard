@@ -294,10 +294,15 @@ func (grant *yardGrant) observeAdd(ctx context.Context) error {
 	var err error
 	grant.toPower, err = grant.power(ctx, to, grant.policy)
 	refusals = append(refusals, err)
-	if from.YardName != "" && from.YardName != to.YardName {
+	known := from.YardName != "" && from.YardName != to.YardName
+	if known {
 		grant.fromPower, err = grant.power(ctx, from, grant.policy)
-		refusals = append(refusals, err, grant.readGuests(ctx))
-		if policyErr == nil && grant.service != nil {
+		refusals = append(refusals, err)
+	}
+	refusals = append(refusals, grant.readGuests(ctx))
+	if policyErr == nil && grant.service != nil {
+		isolation := grant.checkIsolation()
+		if refusals = append(refusals, isolation); isolation == nil && known {
 			refusals = append(refusals, grant.observePair(ctx))
 		}
 	}
@@ -323,14 +328,19 @@ func (grant *yardGrant) address(name string) string {
 	return ""
 }
 
-func (grant *yardGrant) observePair(ctx context.Context) error {
-	to, from := grant.to.Context.YardName, grant.fromName
+func (grant *yardGrant) checkIsolation() error {
+	name := grant.to.Context.YardName
 	if !grant.policy.Isolation {
-		return fmt.Errorf("yard isolation is off, so yard %s could connect to yard %s; switch it on with yard network isolation on, which restarts running yards", to, from)
+		return fmt.Errorf("yard isolation is off, so yard %s could connect to other yards; switch it on with yard network isolation on, which restarts running yards", name)
 	}
 	if !grant.policy.AppliedIsolation {
-		return fmt.Errorf("yard isolation is not applied yet, so yard %s could connect to yard %s; run yard network reconcile", to, from)
+		return fmt.Errorf("yard isolation is not applied yet, so yard %s could connect to other yards; run yard network reconcile", name)
 	}
+	return nil
+}
+
+func (grant *yardGrant) observePair(ctx context.Context) error {
+	to, from := grant.to.Context.YardName, grant.fromName
 	var refusals []error
 	grant.toIP, grant.fromIP = grant.address(to), grant.address(from)
 	for name, address := range map[string]string{to: grant.toIP, from: grant.fromIP} {

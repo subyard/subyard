@@ -609,6 +609,7 @@ func TestYardAccessRefusals(t *testing.T) {
 	refuse("another host", "elsewhere/agents", "another host")
 	off := false
 	fixture.change(yardnetwork.Change{Isolation: &off})
+	refuse("unknown yard without isolation", "nobody", "nobody is not registered", "yard network isolation on")
 	fixture.host.Snapshot.Yards[2].InstanceInfo.Status = "Stopped"
 	fixture.Write(filepath.Join(fixture.Root, "config/yards/profiles/closed.env"), "ALLOWS_HOST_ACCESS=false\nHOST_LINKS=\nHOST_MOUNTS=\n", 0o600)
 	fixture.Write(filepath.Join(fixture.ConfigHome, "yards/other/config.env"), "SSH_PORT=2232\nYARD_TEMPLATE=closed\n", 0o600)
