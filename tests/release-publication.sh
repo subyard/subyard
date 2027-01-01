@@ -270,6 +270,7 @@ class FakeGitHub:
         self.data = {}
         self.calls = []
         self.fail = None
+        self.unavailable = []  # Writes whose answer is lost after they took effect.
         self.successful_run = True
         self.complete_jobs = True
         self.workflow_revision = identity["commit"]
@@ -381,6 +382,9 @@ class FakeGitHub:
         if self.fail == point:
             self.fail = None
             raise ValueError("fixture lost response " + point)
+        if point in self.unavailable:
+            self.unavailable.remove(point)
+            raise m.signing.GitHubUnavailable("fixture lost connection " + point)
 
 
 class ReadRetries(unittest.TestCase):
@@ -453,6 +457,21 @@ class ReadRetries(unittest.TestCase):
                     m.GitHub().api("actions/runs/123", retry_until=deadline)
                 self.assertEqual(run.call_count, requests)
         sleep.assert_not_called()
+
+    def test_failed_request_tells_a_refusal_from_a_missing_answer(self):
+        lost = 'Patch "https://api.github.com/x": read tcp: connection reset by peer\nmore'
+        for stderr, unavailable, text in (
+            (lost, True, 'PATCH releases/7 without an answer from GitHub: ' + lost.partition("\n")[0]),
+            ("gh: Bad Gateway (HTTP 502)", True, "PATCH releases/7 HTTP 502; inspect"),
+            ("gh: Validation Failed (HTTP 422)", False, "PATCH releases/7 HTTP 422; inspect"),
+            ("gh: Resource not accessible by integration (HTTP 403)", False, "PATCH releases/7 HTTP 403; inspect")):
+            with self.subTest(stderr=stderr), patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 1, stdout="", stderr=stderr)) as run, self.assertRaises(ValueError) as caught:
+                m.GitHub().api("releases/7", "PATCH", {"draft": False})
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(isinstance(caught.exception, m.signing.GitHubUnavailable), unavailable)
+            self.assertIn(text, str(caught.exception))
+
 
 class Downloads(unittest.TestCase):
     def test_download_failure_reports_only_http_status(self):
@@ -1625,6 +1644,31 @@ class Contracts(unittest.TestCase):
         self.github.tag["message"] = "another candidate"
         with self.assertRaisesRegex(ValueError, "another candidate"):
             self.publish()
+
+    def test_publication_continues_by_itself_after_lost_connections(self):
+        writes = ["ref", "draft", "upload", "published"]
+        for lost, waits in ((writes[:3], [5, 20, 60]), (writes[3:], [5])):
+            with self.subTest(lost=lost), patch.object(m.signing.time, "sleep") as sleep, redirect_stdout(io.StringIO()) as shown:
+                self.github = FakeGitHub(self.identity)
+                self.github.unavailable = list(lost)
+                self.assertTrue(m.signing.until_available(self.publish)["immutable"])
+                self.assertEqual([call.args[0] for call in sleep.call_args_list], waits)
+                self.assertIn("fixture lost connection " + lost[0], shown.getvalue())
+                made = [call for call in self.github.calls if call[1] != "GET"]
+                self.assertEqual(len(made), len(set(made)), made)
+                self.assertEqual(len(self.github.assets), len(self.identity["release_files"]) + 2)
+        self.github = FakeGitHub(self.identity)
+        self.github.unavailable = ["upload"] * 9
+        with patch.object(m.signing.time, "sleep") as sleep, redirect_stdout(io.StringIO()), \
+             self.assertRaises(m.signing.GitHubUnavailable):
+            m.signing.until_available(self.publish)
+        self.assertEqual(sleep.call_count, 3)
+        self.assertTrue(self.github.release["draft"])
+        self.github = FakeGitHub(self.identity)
+        self.github.fail = "published"  # An error that GitHub did answer with is not repeated.
+        with patch.object(m.signing.time, "sleep") as sleep, self.assertRaises(ValueError):
+            m.signing.until_available(self.publish)
+        sleep.assert_not_called()
 
     def test_starter_upload_can_resume_only_on_owned_unpublished_draft(self):
         self.github.fail = "draft"

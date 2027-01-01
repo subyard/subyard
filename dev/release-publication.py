@@ -1652,8 +1652,8 @@ def main():
         # Mutation entrypoint belongs only to the single native concurrency workflow.
         if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_WORKFLOW") != PUBLICATION_WORKFLOW:
             raise ValueError("publication must run in the serialized Release publication workflow")
-        actual = publish_remote(github, args.prepared.resolve(), read_attestation(args.attestation), ROOT,
-                                args.signed.resolve())
+        actual = signing.until_available(lambda: publish_remote(
+            github, args.prepared.resolve(), read_attestation(args.attestation), ROOT, args.signed.resolve()))
         print("PUBLISHED " + actual["html_url"])
         return 0
     state_dir = args.state_dir.resolve()

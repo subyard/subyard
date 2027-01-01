@@ -310,6 +310,10 @@ It creates an owned draft, uploads missing assets, verifies
 the complete remote inventory and downloaded bytes, publishes, then verifies the immutable release,
 ref and assets again. Installer/updater discovery sees only the completed published release.
 
+When GitHub does not answer a request of the `sign` or `publish` job, or answers with a server error,
+the job tries again after 5, 20 and 60 seconds and continues from the state on GitHub, so the owner is
+not asked again. A refusal by GitHub ends the job at once. The log names the lost request.
+
 Repeat the same command after interruption or a lost response. Active workflows are watched;
 failed or cancelled ones rerun with their original inputs and workflow SHA unless the decisions
 changed, as described in [exceptions](#explicit-publication-exceptions). A matching owned ref
