@@ -115,24 +115,25 @@ type YardChange struct {
 }
 
 // WithoutYard plans the removal of the lines that owns selects. The change is
-// Unmarked when another line admits one of their keys or fingerprint, the
-// yard's own key, which is empty when unknown.
+// Unmarked when a line that stays, whatever its marker, has one of their keys
+// or fingerprint, the yard's own key, which is empty when unknown.
 func (file File) WithoutYard(owns func(YardEntry) bool, fingerprint string) YardChange {
 	var change YardChange
+	var kept []string
 	for _, line := range file.lines("") {
 		if line.yard != nil && owns(line.yardEntry()) {
 			change.Yards = append(change.Yards, line.yardEntry())
 			continue
 		}
 		change.next = append(change.next, line.raw...)
-	}
-	change.Changed = len(change.Yards) != 0
-	for _, line := range file.lines("") {
-		if line.key != nil && line.yard == nil && (line.key.Fingerprint == fingerprint ||
-			slices.ContainsFunc(change.Yards, func(entry YardEntry) bool { return entry.Fingerprint == line.key.Fingerprint })) {
-			change.Unmarked = true
+		if line.key != nil {
+			kept = append(kept, line.key.Fingerprint)
 		}
 	}
+	change.Changed = len(change.Yards) != 0
+	change.Unmarked = slices.Contains(kept, fingerprint) || slices.ContainsFunc(change.Yards, func(entry YardEntry) bool {
+		return slices.Contains(kept, entry.Fingerprint)
+	})
 	return change
 }
 
@@ -302,7 +303,7 @@ func guestError(what string, result ports.InstanceExecResult, err error) error {
 	case exitLink:
 		return fmt.Errorf("%s is a symbolic link, which is not followed", what)
 	case exitForeign:
-		return fmt.Errorf("%s has another owner or type, or others can write to its directory", what)
+		return fmt.Errorf("%s has another owner or type, or its directory cannot be opened or is open to changes by others", what)
 	case exitChanged:
 		return domain.ErrPlanStale
 	case 0:

@@ -20,11 +20,14 @@ const (
 	exitAbsent
 	exitChanged
 
+	// A directory without search permission hides its files, which is not
+	// the same as having none.
 	locateDir = `
 home="$(getent passwd "$(id -u)" | cut -d: -f6)"
 dir="$home/.ssh"
+[ -x "$home" ] || exit 41
 if [ -L "$dir" ]; then exit 40; fi
-if [ -e "$dir" ]; then { [ -d "$dir" ] && [ -O "$dir" ]; } || exit 41; fi
+if [ -e "$dir" ]; then { [ -d "$dir" ] && [ -O "$dir" ] && [ -x "$dir" ]; } || exit 41; fi
 `
 	locate = locateDir + `
 file="$dir/authorized_keys"
@@ -78,7 +81,7 @@ func run(ctx context.Context, executor ports.InstanceExecutor, yard domain.Conte
 	case exitLink:
 		return nil, errors.New("the yard's ~/.ssh or authorized_keys is a symbolic link, which is not followed; replace it with the file itself")
 	case exitForeign:
-		return nil, errors.New("the yard's ~/.ssh or authorized_keys is not a plain directory and file of the developer account")
+		return nil, errors.New("the yard's ~/.ssh or authorized_keys is not a plain directory and file that the developer account owns and can open")
 	case exitChanged:
 		return nil, domain.ErrPlanStale
 	}
