@@ -407,7 +407,8 @@ func TestYardAccessRoundTrip(t *testing.T) {
 	}
 
 	output = fixture.must("revoke", "--from-yard", "agents", yes)
-	if !strings.Contains(output, "can no longer enter") || fixture.left() != "" || fixture.works() {
+	if !strings.Contains(output, "removed for yard agents: its line in yard default, its alias, host key and key pair for yard default, the network pair agents -> default tcp/22\n") ||
+		!strings.Contains(output, "keeps TCP port 22 of yard default closed to yard agents") || strings.Contains(output, "stays open") || fixture.left() != "" || fixture.works() {
 		t.Errorf("left=%q\n%s", fixture.left(), output)
 	}
 	if got := fixture.read("default", "authorized_keys"); got != computer {
@@ -551,8 +552,9 @@ func TestYardAccessDoesNotClaimAnExistingPair(t *testing.T) {
 		t.Errorf("events=%v\n%s", fixture.host.Events, output)
 	}
 	output = fixture.must("revoke", "--from-yard", "agents", yes)
-	if plan, result, _ := strings.Cut(output, "[ ok ]"); !strings.Contains(plan, "stays open to yard agents: a pair admits it") || strings.Contains(result, "can no longer enter") ||
-		!strings.Contains(result, "may have added another key") || !strings.Contains(result, "yard network unlink agents default --port tcp/22") {
+	if plan, result, _ := strings.Cut(output, "[ ok ]"); !strings.Contains(plan, "stays open to yard agents: a pair admits it; see yard network status") ||
+		!strings.Contains(result, "stays open to yard agents: a pair admits it; see yard network status") || strings.Contains(result, "closed to") ||
+		!strings.Contains(result, "removed for yard agents: its line in yard default, its alias, host key and key pair for yard default\n") {
 		t.Errorf("the revoke hides the open port:\n%s", output)
 	}
 	if got := fixture.left(); got != "agents->default" {
@@ -583,24 +585,75 @@ func TestYardAccessRevokeWithoutTheSource(t *testing.T) {
 					t.Errorf("status=%s", got)
 				}
 			}
-			// The network planner keeps the pair of an instance without a registration.
-			stays := state == "unregistered"
-			got := fixture.access("revoke", "--from-yard", "agents", yes)
-			output, left := got.Stdout, fixture.left()
-			if (got.Code != 0) != stays || strings.Contains(output, "[warn]") == stays || fixture.works() {
-				t.Errorf("code %d, the result does not say what stays:\n%s%s", got.Code, output, got.Stderr)
+			unknown := strings.Contains(state, "unregistered")
+			output := fixture.must("revoke", "--from-yard", "agents", yes)
+			if !strings.Contains(output, "[warn]") || !strings.Contains(output, "removed for yard agents: its line in yard default") || fixture.works() ||
+				strings.Contains(output, "closed to yard agents") == unknown || strings.Contains(output, "yard agents is not registered on this host") != unknown ||
+				strings.Contains(output, "may stay: see yard network status") != unknown {
+				t.Errorf("the result does not say what stays:\n%s", output)
 			}
-			if stays && !strings.Contains(got.Stderr, "put yards/agents/config.env back") {
-				t.Errorf("the error names no repair: %s", got.Stderr)
+			// Without a registration the host does not know whose pair it is.
+			if left := fixture.left(); strings.Contains(left, "line") || strings.Contains(left, "->") != unknown || strings.Contains(left, "mark") != unknown {
+				t.Errorf("left %s", left)
 			}
-			if again := fixture.access("revoke", "--from-yard", "agents", yes); again.Code == 0 || strings.Contains(again.Stderr, "was not let into") == stays || strings.Contains(again.Stderr, "put yards/agents/config.env back") != stays {
+			if again := fixture.access("revoke", "--from-yard", "agents", yes); again.Code == 0 || strings.Contains(again.Stderr, "no line in yard default names yard agents") != unknown {
 				t.Errorf("repeat: %s", again.Stderr)
 			}
-			if strings.Contains(left, "line") || strings.Contains(left, "->") != stays || strings.Contains(left, "mark") != stays ||
-				strings.Contains(output, "the pair agents -> default tcp/22 stays;") != stays {
-				t.Errorf("left %s\n%s", left, output)
-			}
 		})
+	}
+}
+
+// The ID in a line is the guest's text: it selects no pair, no mark and no
+// statement about the network.
+func TestYardAccessRevokeTakesNoIDFromTheLine(t *testing.T) {
+	for _, registered := range []bool{true, false} {
+		fixture := newGrantFixture(t)
+		fixture.must(add, "--from-yard", "agents", yes)
+		line := strings.Replace(fixture.read("default", "authorized_keys"), grantIDs["agents"], "44444444-4444-4444-8444-444444444444", 1)
+		testkit.WriteFile(t, filepath.Join(fixture.ssh("default"), "authorized_keys"), []byte(line), 0o600)
+		if !registered {
+			if err := os.RemoveAll(filepath.Join(fixture.ConfigHome, "yards/agents")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		output, left := fixture.must("revoke", "--from-yard", "agents", yes), fixture.left()
+		if strings.Contains(output, "closed to yard agents") != registered || (left == "") != registered || strings.Contains(left, "line") ||
+			!registered && (!strings.Contains(left, "->") || !strings.Contains(left, "mark") || !strings.Contains(output, "not registered") || !strings.Contains(output, "yard network status")) {
+			t.Errorf("registered %v: left %s\n%s", registered, left, output)
+		}
+	}
+}
+
+// The usual unknown source: its teardown took its pair out of the policy.
+func TestYardAccessRevokeAfterTheSourcesTeardown(t *testing.T) {
+	fixture := newGrantFixture(t)
+	fixture.must(add, "--from-yard", "agents", yes)
+	fixture.change(yardnetwork.Change{Unpair: &yardnetwork.Pair{From: "agents", To: "default", Protocol: "tcp", Port: 22}})
+	off := false // What the policy says about a yard that the host does not know is no statement about it.
+	fixture.change(yardnetwork.Change{Isolation: &off})
+	if err := os.RemoveAll(filepath.Join(fixture.ConfigHome, "yards/agents")); err != nil {
+		t.Fatal(err)
+	}
+	output := fixture.must("revoke", "--from-yard", "agents", yes)
+	if strings.Contains(fixture.left(), "line") || strings.Contains(output, "stays open") || strings.Contains(output, "closed to") || len(fixture.host.Events) != 0 {
+		t.Errorf("left %s events=%v\n%s", fixture.left(), fixture.host.Events, output)
+	}
+	if got := fixture.access("revoke", "--from-yard", "agents", yes); got.Code == 0 || !strings.Contains(got.Stderr, "no line in yard default names yard agents, which is not registered") {
+		t.Errorf("repeat: %+v", got)
+	}
+}
+
+// A lost ID record is a fault with a repair: the line goes, the command fails.
+func TestYardAccessRevokeWithoutTheSourcesID(t *testing.T) {
+	fixture := newGrantFixture(t)
+	fixture.must(add, "--from-yard", "agents", yes)
+	if err := os.Remove(filepath.Join(fixture.ConfigHome, "yards/agents/identity.json")); err != nil {
+		t.Fatal(err)
+	}
+	got := fixture.access("revoke", "--from-yard", "agents", yes)
+	if left := fixture.left(); got.Code == 0 || strings.Contains(left, "line") || !strings.Contains(left, "mark") ||
+		!strings.Contains(got.Stderr, "run yard -Y agents init") || !strings.Contains(got.Stderr, "then repeat the revoke") || strings.Contains(got.Stdout+got.Stderr, "TCP port 22") {
+		t.Errorf("code=%d left %s\n%s%s", got.Code, left, got.Stdout, got.Stderr)
 	}
 }
 
@@ -769,7 +822,7 @@ func TestYardAccessNamesALineAddedByHand(t *testing.T) {
 		line = strings.Replace(line, strings.Fields(public)[1], key, 1)
 		testkit.WriteFile(t, file, []byte(line), 0o600)
 		output = fixture.must("revoke", "--from-yard", "agents", yes)
-		if plan, result, _ := strings.Cut(output, "[ ok ]"); !strings.Contains(plan, "has the same key") || !strings.Contains(result, "has the same key") || strings.Contains(result, "can no longer enter") {
+		if plan, result, _ := strings.Cut(output, "[ ok ]"); !strings.Contains(plan, "has the same key") || !strings.Contains(result, "has the same key") {
 			t.Errorf("revoke does not name the line:\n%s", output)
 		}
 		if got := fixture.read("default", "authorized_keys"); got != line {
@@ -807,7 +860,8 @@ func TestYardAccessRevokeTellsItsEffect(t *testing.T) {
 		fixture.change(change)
 		output := fixture.must("revoke", "--from-yard", "agents", yes)
 		if restarted := slices.Contains(fixture.host.Events, "stop:default"); strings.Contains(output, "restarts yard default") != restarted ||
-			!strings.Contains(output, "TCP port 22 of yard default stays open to yard agents: "+reason) || strings.Contains(output, "can no longer enter") || strings.Contains(output, "close TCP port 22") {
+			!strings.Contains(output, "[warn] TCP port 22 of yard default stays open to yard agents: "+reason+"; see yard network status") ||
+			!strings.Contains(output, "removed for yard agents: its line in yard default") || strings.Contains(output, "closed to yard") {
 			t.Errorf("%s: events=%v\n%s", reason, fixture.host.Events, output)
 		}
 	}
@@ -854,7 +908,7 @@ func TestYardAccessStepsFitTheirLimit(t *testing.T) {
 			YardName: strings.Repeat(letter, 63), DevUser: strings.Repeat("d", 32), SSHHost: strings.Repeat("s", 64)}}
 	}
 	grant := &yardGrant{to: yard("t"), from: yard("f"), fromName: strings.Repeat("f", 63), toID: grantIDs["default"], fromID: grantIDs["agents"]}
-	_ = grant.orLeave(true, errors.New(strings.Repeat("\u00e9", 2000)), unpairedText(grant.fromName, grant.to.Context.YardName, true))
+	_ = grant.orLeave(true, errors.New(strings.Repeat("\u00e9", 2000)), "the pair "+grant.fromName+" -> "+grant.to.Context.YardName+" tcp/22 stays; repeat the revoke after that is repaired")
 	entry := yardaccess.YardEntry{Yard: strings.Repeat(`"`, 64), Status: "active", Source: "255.255.255.255", Fingerprint: "SHA256:" + strings.Repeat("f", 43)}
 	grant.lines = yardaccess.YardChange{Yards: slices.Repeat([]yardaccess.YardEntry{entry}, 2000)}
 	grant.lines.Changed, grant.lines.Unmarked = true, true

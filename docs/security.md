@@ -117,8 +117,9 @@ A and never leaves it. B's line accepts the key only from A's fixed address and 
 or X11. A keeps B's host key and refuses another one. A `Host *` block with `StrictHostKeyChecking no`
 in the `~/.ssh/config` of A's developer wins over that managed setting.
 
-Whoever was logged in to B may have added another key there, which `access revoke` cannot recognize. Only
-the closed network port proves that A is locked out, so the result of the revoke says when it stays open.
+Whoever was logged in to B may have left another key or a listening service there, which `access revoke`
+cannot recognize. The revoke removes what `access add` made and reports whether the network policy still
+opens B's port 22 to A.
 
 B cannot connect to A, which needs [yard isolation](control-plane.md#yard-network-policy). But what A's agents
 read from B, such as files, logs and command output, is untrusted input: a compromised B can put

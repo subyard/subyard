@@ -534,7 +534,8 @@ at most 256 KiB of it, parses it as untrusted input and computes the fingerprint
 `yard-access-from-yard-v1` the list also has the yards that `access add --from-yard` let in. That form
 joins the network planner's steps with the key, the line and the alias in one exact plan. It marks a
 network pair that it created on the target's Incus project, `user.subyard.access_pair.<source yard ID>`,
-so that a revoke removes no other pair. `host.check`
+so that a revoke removes no other pair. A mark whose source yard is gone has no effect and goes with the
+target's Incus project. `host.check`
 (`host-check-v1`) returns the host preflight findings and the available root access, also before the
 first `init`. `network.status` (`network-status-v1`) returns the isolation, links, ports, services
 and convergence that `yard network status` computes, through the same `CLI.networkStatus`, without
