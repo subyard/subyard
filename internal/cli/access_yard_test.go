@@ -550,7 +550,11 @@ func TestYardAccessDoesNotClaimAnExistingPair(t *testing.T) {
 	if len(fixture.host.Events) != 0 || !strings.Contains(output, "not claimed") || !fixture.works() {
 		t.Errorf("events=%v\n%s", fixture.host.Events, output)
 	}
-	fixture.must("revoke", "--from-yard", "agents", yes)
+	output = fixture.must("revoke", "--from-yard", "agents", yes)
+	if plan, result, _ := strings.Cut(output, "[ ok ]"); !strings.Contains(plan, "stays open to yard agents: a pair admits it") || strings.Contains(result, "can no longer enter") ||
+		!strings.Contains(result, "may have added another key") || !strings.Contains(result, "yard network unlink agents default --port tcp/22") {
+		t.Errorf("the revoke hides the open port:\n%s", output)
+	}
 	if got := fixture.left(); got != "agents->default" {
 		t.Errorf("left %s", got)
 	}
@@ -588,6 +592,9 @@ func TestYardAccessRevokeWithoutTheSource(t *testing.T) {
 			}
 			if stays && !strings.Contains(got.Stderr, "put yards/agents/config.env back") {
 				t.Errorf("the error names no repair: %s", got.Stderr)
+			}
+			if again := fixture.access("revoke", "--from-yard", "agents", yes); again.Code == 0 || strings.Contains(again.Stderr, "was not let into") == stays || strings.Contains(again.Stderr, "put yards/agents/config.env back") != stays {
+				t.Errorf("repeat: %s", again.Stderr)
 			}
 			if strings.Contains(left, "line") || strings.Contains(left, "->") != stays || strings.Contains(left, "mark") != stays ||
 				strings.Contains(output, "the pair agents -> default tcp/22 stays;") != stays {
@@ -643,24 +650,103 @@ func TestYardAccessRevokeDespiteTheSource(t *testing.T) {
 	}
 }
 
-// The source's agents can also make the target's own file unusable.
+// The source's agents can also make the target's own file unusable, or hide it.
 func TestYardAccessRevokeDespiteTheTargetsFile(t *testing.T) {
+	for want, trouble := range map[string]func(file string) (repair func() error, err error){
+		"symbolic link": func(file string) (func() error, error) {
+			return func() error { return os.Rename(file+".kept", file) }, errors.Join(os.Rename(file, file+".kept"), os.Symlink(file+".kept", file))
+		},
+		"can open": func(file string) (func() error, error) {
+			return func() error { return os.Chmod(filepath.Dir(file), 0o700) }, os.Chmod(filepath.Dir(file), 0)
+		},
+	} {
+		t.Run(want, func(t *testing.T) {
+			fixture := newGrantFixture(t)
+			fixture.must(add, "--from-yard", "agents", yes)
+			repair, err := trouble(filepath.Join(fixture.ssh("default"), "authorized_keys"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := fixture.access("revoke", "--from-yard", "agents", yes)
+			others := []fixtureRun{fixture.access("list"), fixture.access("revoke", "SHA256:"+strings.Repeat("A", 43), yes),
+				fixture.access(add, "--key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ0000000000000000000000000000000000000000000", "--label", "laptop", yes)}
+			if err := repair(); err != nil {
+				t.Fatal(err)
+			}
+			if left := fixture.left(); got.Code == 0 || !strings.Contains(got.Stderr, want) || !strings.Contains(got.Stderr, "a line for yard agents stays") || left != "line" {
+				t.Errorf("code=%d left %s\n%s%s", got.Code, left, got.Stdout, got.Stderr)
+			}
+			for _, other := range others {
+				if other.Code == 0 || !strings.Contains(other.Stderr, want) {
+					t.Errorf("another access command: %+v", other)
+				}
+			}
+			fixture.must("revoke", "--from-yard", "agents", yes)
+			if left := fixture.left(); left != "" {
+				t.Errorf("left %s", left)
+			}
+		})
+	}
+}
+
+// A failed revoke names everything that stays, not only what failed.
+func TestYardAccessFailedRevokeNamesTheRest(t *testing.T) {
 	fixture := newGrantFixture(t)
+	fixture.change(yardnetwork.Change{Pair: &yardnetwork.Pair{From: "agents", To: "default", Protocol: "tcp", Port: 22}})
 	fixture.must(add, "--from-yard", "agents", yes)
 	file := filepath.Join(fixture.ssh("default"), "authorized_keys")
-	if err := errors.Join(os.Rename(file, file+".kept"), os.Symlink(file+".kept", file)); err != nil {
+	testkit.WriteFile(t, file, []byte(fixture.read("default", "authorized_keys")+fixture.read("agents", "subyard-"+grantIDs["default"]+".pub")), 0o600)
+	fixture.host.Snapshot.Yards[1].InstanceInfo.Status = "Stopped"
+	if err := os.Chmod(fixture.ssh("default"), 0o500); err != nil {
 		t.Fatal(err)
 	}
 	got := fixture.access("revoke", "--from-yard", "agents", yes)
-	if left := fixture.left(); got.Code == 0 || !strings.Contains(got.Stderr, "symbolic link") || left != "line" {
-		t.Errorf("code=%d left %s\n%s%s", got.Code, left, got.Stdout, got.Stderr)
-	}
-	if err := os.Rename(file+".kept", file); err != nil {
+	if err := os.Chmod(fixture.ssh("default"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	fixture.must("revoke", "--from-yard", "agents", yes)
-	if left := fixture.left(); left != "" {
-		t.Errorf("left %s", left)
+	for _, want := range []string{"the line in yard default stays", "its key and alias for yard default, if any, stay there", "has the same key", "TCP port 22 of yard default stays open"} {
+		if got.Code == 0 || !strings.Contains(got.Stderr, want) {
+			t.Errorf("code=%d, no %q: %s", got.Code, want, got.Stderr)
+		}
+	}
+}
+
+// flippingGuest lets a process in the source yard change its files after each read.
+type flippingGuest struct {
+	*grantGuest
+	flip func()
+}
+
+func (guest *flippingGuest) Exec(ctx context.Context, project, name string, request ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
+	result, err := guest.grantGuest.Exec(ctx, project, name, request)
+	if strings.Contains(strings.Join(request.Command, " "), "ssh-keygen -y") {
+		guest.flip()
+	}
+	return result, err
+}
+
+func TestYardAccessStaleRevokeNamesTheWayOut(t *testing.T) {
+	for _, name := range []string{"", "/subyard-" + grantIDs["default"]} { // the directory, the key
+		fixture := newGrantFixture(t)
+		fixture.must(add, "--from-yard", "agents", yes)
+		path, hidden := fixture.ssh("agents")+name, false
+		options := fixture.options()
+		options.Executor = &flippingGuest{fixture.guest, func() {
+			if hidden = !hidden; hidden {
+				_ = errors.Join(os.Rename(path, path+".kept"), os.Symlink(path+".kept", path))
+			} else {
+				_ = os.Rename(path+".kept", path+".next")
+				_ = errors.Join(os.Remove(path), os.Rename(path+".next", path))
+			}
+		}}
+		got := fixture.Run(options, "access", "revoke", "--from-yard", "agents", yes)
+		if got.Code == 0 || !strings.Contains(got.Stderr, "stale") || !strings.Contains(got.Stderr, "yard -Y agents stop") {
+			t.Errorf("code=%d %s", got.Code, got.Stderr)
+		}
+		fixture.host.Snapshot.Yards[1].InstanceInfo.Status = "Stopped"
+		if fixture.must("revoke", "--from-yard", "agents", yes); strings.Contains(fixture.left(), "line") || strings.Contains(fixture.left(), "->") {
+			t.Errorf("left %s", fixture.left())
+		}
 	}
 }
 
@@ -677,13 +763,18 @@ func TestYardAccessNamesALineAddedByHand(t *testing.T) {
 	if plan, result, _ := strings.Cut(output, "[ ok ]"); !strings.Contains(plan, unmanagedAccess[add]) || !strings.Contains(result, unmanagedAccess[add]) {
 		t.Errorf("add does not name the line:\n%s", output)
 	}
-	testkit.WriteFile(t, file, []byte(public), 0o600)
-	output = fixture.must("revoke", "--from-yard", "agents", yes)
-	if plan, result, _ := strings.Cut(output, "[ ok ]"); !strings.Contains(plan, "KEEPS access") || !strings.Contains(result, "KEEPS access") || strings.Contains(result, "can no longer enter") {
-		t.Errorf("revoke does not name the line:\n%s", output)
-	}
-	if got := fixture.read("default", "authorized_keys"); got != public {
-		t.Errorf("authorized_keys=%q", got)
+	for _, line := range []string{public, "no-pty " + strings.Join(strings.Fields(public)[:2], " ") + " subyard-yard-access:x:y\n"} {
+		fixture.must(add, "--from-yard", "agents", yes)
+		key := strings.Fields(fixture.read("agents", "subyard-"+grantIDs["default"]+".pub"))[1]
+		line = strings.Replace(line, strings.Fields(public)[1], key, 1)
+		testkit.WriteFile(t, file, []byte(line), 0o600)
+		output = fixture.must("revoke", "--from-yard", "agents", yes)
+		if plan, result, _ := strings.Cut(output, "[ ok ]"); !strings.Contains(plan, "has the same key") || !strings.Contains(result, "has the same key") || strings.Contains(result, "can no longer enter") {
+			t.Errorf("revoke does not name the line:\n%s", output)
+		}
+		if got := fixture.read("default", "authorized_keys"); got != line {
+			t.Errorf("authorized_keys=%q", got)
+		}
 	}
 }
 
@@ -708,15 +799,15 @@ func TestYardAccessListSuggestsNoGuestText(t *testing.T) {
 func TestYardAccessRevokeTellsItsEffect(t *testing.T) {
 	off := false
 	for reason, change := range map[string]yardnetwork.Change{
-		"yard isolation is off":          {Isolation: &off},
-		"a link for these yards remains": {Link: &yardnetwork.Link{A: "agents", B: "default"}},
+		"yard isolation is off": {Isolation: &off},
+		"a link admits it":      {Link: &yardnetwork.Link{A: "agents", B: "default"}},
 	} {
 		fixture := newGrantFixture(t)
 		fixture.must(add, "--from-yard", "agents", yes)
 		fixture.change(change)
 		output := fixture.must("revoke", "--from-yard", "agents", yes)
 		if restarted := slices.Contains(fixture.host.Events, "stop:default"); strings.Contains(output, "restarts yard default") != restarted ||
-			!strings.Contains(output, "the port stays open: "+reason) || strings.Contains(output, "close TCP port 22") {
+			!strings.Contains(output, "TCP port 22 of yard default stays open to yard agents: "+reason) || strings.Contains(output, "can no longer enter") || strings.Contains(output, "close TCP port 22") {
 			t.Errorf("%s: events=%v\n%s", reason, fixture.host.Events, output)
 		}
 	}
@@ -772,7 +863,8 @@ func TestYardAccessStepsFitTheirLimit(t *testing.T) {
 	grant.hostKey = grant.key
 	grant.fromIP, grant.toIP, grant.pairOrigin = "255.255.255.255", "255.255.255.255", "link"
 	pair := grant.pair()
-	plan := yardnetwork.Plan{}
+	plan := yardnetwork.Plan{Policy: yardnetwork.Policy{Links: []yardnetwork.Link{{A: pair.From, B: pair.To}},
+		Pairs: []yardnetwork.Pair{pair, {From: pair.From, To: pair.To, Protocol: "tcp", Port: 22, Profile: strings.Repeat("p", 63)}}}}
 	for name, steps := range map[string]func() []domain.OperationStep{
 		"add": func() []domain.OperationStep { return grant.addSteps(nil) },
 		"add with a pair": func() []domain.OperationStep {

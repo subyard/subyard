@@ -55,10 +55,12 @@ type yardGrant struct {
 type yardGrantState struct {
 	toPower, fromPower yardPower
 	policy             yardnetwork.Policy
+	policyUnknown      bool
 	pairOrigin         string // what admits the connection already
 	change             yardnetwork.Change
 	network            *yardnetwork.Plan // nil without network work
 	marked, unmark     bool
+	strayPair          string // the ID of a yard that is not registered, but has a marked pair
 	fromIP, toIP       string
 	key                yardaccess.Key
 	keyFound           bool
@@ -212,6 +214,13 @@ func (grant *yardGrant) readMark(ctx context.Context) error {
 		return fmt.Errorf("inspect yard %s: %w", to.YardName, err)
 	}
 	grant.marked = grant.fromID != "" && state.ProjectConfig[accessPairKey+grant.fromID] != ""
+	for key := range state.ProjectConfig {
+		id, marked := strings.CutPrefix(key, accessPairKey)
+		pair := yardnetwork.Pair{From: id, To: to.YardName, Protocol: "tcp", Port: 22}
+		if marked && domain.YardIDShape(id) && grant.names[id] == "" && slices.Contains(grant.policy.Pairs, pair) {
+			grant.strayPair = max(grant.strayPair, id)
+		}
+	}
 	return nil
 }
 
@@ -227,18 +236,27 @@ func (grant *yardGrant) mark(ctx context.Context, value string) error {
 
 // admission names what lets the source yard connect to the target's SSH port.
 func admission(policy yardnetwork.Policy, want yardnetwork.Pair) string {
+	if all := admissions(policy, want); len(all) != 0 {
+		return all[0]
+	}
+	return ""
+}
+
+func admissions(policy yardnetwork.Policy, want yardnetwork.Pair) []string {
+	var found []string
 	if slices.Contains(policy.Peers(want.To), want.From) {
-		return "link"
+		found = append(found, "link")
 	}
 	for _, pair := range policy.Pairs {
 		if profile := pair.Profile; pair.From == want.From && pair.To == want.To && pair.Protocol == want.Protocol && pair.Port == want.Port {
 			if profile != "" {
-				return "pair of profile " + profile
+				found = append(found, "pair of profile "+profile)
+			} else {
+				found = append(found, "pair")
 			}
-			return "pair"
 		}
 	}
-	return ""
+	return found
 }
 
 func converging(policy yardnetwork.Policy) bool {
@@ -246,6 +264,7 @@ func converging(policy yardnetwork.Policy) bool {
 }
 
 func (grant *yardGrant) readPolicy(ctx context.Context) error {
+	grant.policyUnknown = true
 	if grant.service == nil {
 		return nil
 	}
@@ -253,7 +272,7 @@ func (grant *yardGrant) readPolicy(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read the network policy: %w", err)
 	}
-	grant.policy = stored.Policy
+	grant.policy, grant.policyUnknown = stored.Policy, false
 	return nil
 }
 
@@ -651,7 +670,7 @@ func (grant *yardGrant) observeRevoke(ctx context.Context) error {
 		grant.fromID = lines[0].ID
 	}
 	if grant.from.Context.YardName != "" {
-		stays := "its key and alias for yard " + to.YardName + ", if any, stay there and open nothing; repeat the revoke when it runs"
+		stays := "its key and alias for yard " + to.YardName + ", if any, stay there; repeat the revoke when it runs"
 		grant.fromPower, err = grant.power(ctx, grant.from.Context, grant.policy)
 		switch {
 		case grant.fromPower.running:
@@ -688,7 +707,11 @@ func (grant *yardGrant) observeRevoke(ctx context.Context) error {
 	}
 	if len(grant.lines.Yards) == 0 && !grant.aliasLeft() && !grant.unmark {
 		if grant.failed {
-			return fmt.Errorf("nothing more can be taken back now: %s", strings.Join(grant.left, "; "))
+			return fmt.Errorf("nothing more can be taken back now: %w", domain.CollectOrderedRefusals(grant.remains(grant.finalPolicy())...))
+		}
+		if grant.unregistered && grant.strayPair != "" {
+			return fmt.Errorf("no line in yard %s names yard %s, but the pair %s -> %s tcp/22 of an earlier access add stays; if that is yard %s, %s",
+				to.YardName, grant.fromName, grant.strayPair, to.YardName, grant.fromName, registerAgain(grant.fromName))
 		}
 		grant.left = left
 		return fmt.Errorf("yard %s was not let into yard %s with access add; see yard -Y %s access list", grant.fromName, to.YardName, to.YardName)
@@ -696,13 +719,18 @@ func (grant *yardGrant) observeRevoke(ctx context.Context) error {
 	return nil
 }
 
-// unpairedText says that the pair stays and how to get rid of it. The network
-// planner changes no pair of an instance without a registration, and yard
-// migrate gives a registered one its ID back.
+// registerAgain is the way to a pair of an instance without a registration,
+// which the network planner does not change: yard migrate gives a registered
+// yard its ID back.
+func registerAgain(name string) string {
+	return "put yards/" + name + "/config.env back in the Subyard configuration directory, run yard migrate and repeat the revoke"
+}
+
+// unpairedText says that the pair stays and how to get rid of it.
 func unpairedText(from, to string, unregistered bool) string {
 	repair := "repeat the revoke after that is repaired"
 	if unregistered {
-		repair = "put yards/" + from + "/config.env back in the Subyard configuration directory, run yard migrate and repeat the revoke"
+		repair = registerAgain(from)
 	}
 	return "the pair " + from + " -> " + to + " tcp/22 stays; " + repair
 }
@@ -735,28 +763,93 @@ func (grant *yardGrant) aliasLeft() bool {
 	return grant.fromPower.running && (grant.keyFound || len(grant.targets) != len(grant.client.Targets))
 }
 
-// stillOpen names what admits the source yard to the SSH port after the revoke.
-func (grant *yardGrant) stillOpen() string {
+// finalPolicy is the applied network policy after the planned revoke.
+func (grant *yardGrant) finalPolicy() yardnetwork.Policy {
 	if grant.network == nil {
-		return ""
+		return grant.policy
 	}
-	if !grant.network.Policy.Isolation {
-		return "yard isolation is off"
+	return grant.network.FinalPolicy()
+}
+
+// openPort says why the policy lets the source yard connect to the target's
+// SSH port, and with which commands the operator closes it. Whoever was logged
+// in to the target may have left any other way in, so only a closed port
+// proves that the source yard is locked out.
+func (grant *yardGrant) openPort(policy yardnetwork.Policy) (reasons, commands []string) {
+	if grant.policyUnknown {
+		return []string{"the network policy cannot be read"}, nil
 	}
-	if other := admission(grant.network.Policy, grant.pair()); other != "" {
-		return "a " + other + " for these yards remains"
+	if !policy.Isolation {
+		reasons, commands = append(reasons, "yard isolation is off"), append(commands, "yard network isolation on")
+	} else if !policy.AppliedIsolation || converging(policy) {
+		reasons, commands = append(reasons, "the network policy is not applied yet"), append(commands, "yard network reconcile")
 	}
-	return ""
+	// The policy names a yard without a registration by its ID. Without the ID
+	// any such yard may be the source.
+	sources := []string{grant.fromName, grant.fromID}
+	if grant.unregistered && grant.fromID == "" {
+		for _, binding := range policy.Bindings {
+			if domain.YardIDShape(binding.Yard.Name) {
+				sources = append(sources, binding.Yard.Name)
+			}
+		}
+	}
+	for _, from := range sources {
+		pair := grant.pair()
+		pair.From = from
+		for _, origin := range admissions(policy, pair) {
+			reasons = append(reasons, "a "+origin+" admits it")
+			switch unlink := "yard network unlink " + from + " " + pair.To; {
+			case grant.unregistered:
+			case origin == "link":
+				commands = append(commands, unlink)
+			case origin == "pair":
+				commands = append(commands, unlink+" --port tcp/22")
+			}
+		}
+	}
+	return reasons, commands
+}
+
+func (grant *yardGrant) openPortText(reasons []string) string {
+	stays := "stays"
+	if grant.policyUnknown {
+		stays = "may stay"
+	}
+	return fmt.Sprintf("TCP port 22 of yard %s %s open to yard %s: %s", grant.to.Context.YardName, stays, grant.fromName, strings.Join(reasons, ", "))
+}
+
+func (grant *yardGrant) sameKeyText() string {
+	return "another line in ~/.ssh/authorized_keys of yard " + grant.to.Context.YardName + " has the same key"
+}
+
+// remains names everything that a revoke leaves under the policy.
+func (grant *yardGrant) remains(policy yardnetwork.Policy) []error {
+	var remains []error
+	for _, text := range grant.left {
+		remains = append(remains, errors.New(text))
+	}
+	if grant.lines.Unmarked {
+		remains = append(remains, errors.New(grant.sameKeyText()))
+	}
+	if reasons, commands := grant.openPort(policy); len(reasons) != 0 {
+		text := grant.openPortText(reasons) + "; agents that were in yard " + grant.to.Context.YardName + " may have added another key there"
+		if len(commands) != 0 {
+			text += "; close the port with " + strings.Join(commands, " and ")
+		}
+		remains = append(remains, errors.New(text))
+	}
+	return remains
 }
 
 func (grant *yardGrant) revokeSteps(approved *yardnetwork.Plan) []domain.OperationStep {
 	to, from := grant.to.Context, grant.from.Context
 	name := to.YardName
-	consequence := fmt.Sprintf("take access to yard %s from yard %s; SSH connections that are already open stay until they close or yard %s restarts", name, grant.fromName, name)
+	consequence := fmt.Sprintf("remove the line that lets yard %[2]s into yard %[1]s; SSH connections that are already open stay until they close or yard %[1]s restarts", name, grant.fromName)
 	lineDesired := "no managed line for yard " + grant.fromName
 	if grant.lines.Unmarked {
-		lineDesired += "; " + unmanagedAccess["revoke"]
-		consequence += "; " + unmanagedAccess["revoke"]
+		lineDesired += "; " + grant.sameKeyText()
+		consequence += "; " + grant.sameKeyText()
 	}
 	steps := []domain.OperationStep{{ID: "access.revoke", Target: yardPath(to, "~"+to.DevUser+"/.ssh/authorized_keys"),
 		Observed: describeYards(grant.lines.Yards), Desired: lineDesired,
@@ -775,12 +868,12 @@ func (grant *yardGrant) revokeSteps(approved *yardnetwork.Plan) []domain.Operati
 			Observed: "alias, host key or key pair for yard " + name, Desired: "none of them, also no ~/.ssh/" + yardaccess.YardKey(grant.toID),
 			Verify: "read them back", Consequence: fmt.Sprintf("delete the alias %s, its host key and the key pair in yard %s", to.SSHHost, grant.fromName)})
 	}
+	open, _ := grant.openPort(grant.finalPolicy())
 	if grant.marked {
 		pair := fmt.Sprintf("%s -> %s tcp/22", grant.fromName, name)
 		desired, consequence := "no pair "+pair, fmt.Sprintf("close TCP port 22 of yard %s to yard %s", name, grant.fromName)
-		if open := grant.stillOpen(); open != "" {
-			desired += "; the port stays open: " + open
-			consequence = "remove the pair " + pair + "; the port stays open: " + open
+		if len(open) != 0 {
+			consequence = "remove the pair " + pair
 		}
 		if grant.network != nil && updates(*grant.network, name) {
 			desired += "; this restarts yard " + name
@@ -792,6 +885,11 @@ func (grant *yardGrant) revokeSteps(approved *yardnetwork.Plan) []domain.Operati
 			network[0].Desired = network[0].Observed
 		}
 		steps = append(steps, network...)
+	}
+	if len(open) != 0 {
+		text := grant.openPortText(open)
+		steps = append(steps, domain.OperationStep{ID: "access.port", Target: "left in place",
+			Observed: text, Desired: text, Decision: domain.StepSkip, Verify: "none"})
 	}
 	for index, left := range grant.left {
 		steps = append(steps, domain.OperationStep{ID: fmt.Sprintf("access.left.%d", index), Target: "left in place",
@@ -807,37 +905,39 @@ func (grant *yardGrant) revoke(ctx context.Context, diagnostics io.Writer) error
 	to, from := grant.to.Context, grant.from.Context
 	_, executor := grant.cli.statusPorts()
 	var failures []error
-	if grant.failed {
-		for _, left := range grant.left {
-			failures = append(failures, errors.New(left))
+	failed := func(what string, err error) {
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", what, err))
 		}
 	}
 	lineErr := grant.file.Write(ctx, executor, to, grant.lines.Change)
 	if grant.aliasLeft() {
-		failures = append(failures, grant.client.Write(ctx, executor, from, grant.targets),
-			yardaccess.RemoveYardKey(ctx, executor, from, grant.toID))
+		failed("the alias in yard "+grant.fromName+" may stay", grant.client.Write(ctx, executor, from, grant.targets))
+		failed("the key in yard "+grant.fromName+" may stay", yardaccess.RemoveYardKey(ctx, executor, from, grant.toID))
 	}
 	var networkErr error
 	if grant.network != nil {
 		networkErr = grant.applyNetwork(ctx, diagnostics)
+		failed("the network pair may stay", networkErr)
 	}
 	// The mark stays with a pair that stays, for the repeated command.
 	if networkErr == nil && grant.unmark {
-		networkErr = grant.mark(ctx, "")
+		failed("the mark of the network pair stays", grant.mark(ctx, ""))
 	}
-	if networkErr != nil {
-		failures = append(failures, fmt.Errorf("the network pair may stay: %w", networkErr))
-	} else if grant.network != nil {
+	if networkErr == nil && grant.network != nil {
 		failures = append(failures, grant.waitGuests(ctx, to))
 	}
 	// This also covers a yard that did not run when the revoke started.
 	if !grant.fileUnread {
 		failures = append(failures, grant.checkLine(ctx, lineErr))
 	}
-	if err := domain.CollectOrderedRefusals(failures...); err != nil {
-		return fmt.Errorf("the access was not taken back completely; what is not named here is gone: %w", err)
+	failed("whether the port is closed is unknown", grant.readPolicy(ctx))
+	failure := domain.CollectOrderedRefusals(failures...)
+	if failure == nil && !grant.failed {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("the access was not taken back completely: %w",
+		domain.CollectOrderedRefusals(append([]error{failure}, grant.remains(grant.policy)...)...))
 }
 
 // checkLine reads the target's file again and removes a line that is still
@@ -907,7 +1007,7 @@ func (prepared *preparedCommand) prepareYardAccess(ctx context.Context, request 
 		changed := slices.ContainsFunc(steps(), func(step domain.OperationStep) bool { return step.Decision != domain.StepSkip })
 		return domain.ActionID("access." + request.Verb + "-yard"), domain.ActionDelta{Changed: changed}, nil
 	}
-	prepared.refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
+	refresh := func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		if err := observe(ctx); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
@@ -919,7 +1019,18 @@ func (prepared *preparedCommand) prepareYardAccess(ctx context.Context, request 
 				return "", domain.ActionDelta{}, err
 			}
 		}
+		if err := domain.CheckOperationSteps(prepared.Plan.Steps, steps()); err != nil {
+			return "", domain.ActionDelta{}, err
+		}
 		return prepared.assess(ctx)
+	}
+	prepared.refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
+		action, delta, err := refresh(ctx)
+		if revoke && errors.Is(err, domain.ErrPlanStale) && grant.from.Context.YardName != "" {
+			// A process there can change what each observation finds.
+			err = fmt.Errorf("%w; if this repeats, stop yard %s with yard -Y %s stop and repeat the revoke", err, grant.fromName, grant.fromName)
+		}
+		return action, delta, err
 	}
 	prepared.execute = func(ctx context.Context, _ *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
 		result := domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok"}
@@ -930,18 +1041,21 @@ func (prepared *preparedCommand) prepareYardAccess(ctx context.Context, request 
 	}
 	prepared.printResult = func(domain.AdapterResult) {
 		out, to := cli.options.Stdout, grant.to.Context
-		switch {
-		case revoke && grant.lines.Unmarked:
-			fmt.Fprintf(out, "  [ ok ] what access add gave yard %s in yard %s is taken back\n", grant.fromName, to.YardName)
-		case revoke:
-			fmt.Fprintf(out, "  [ ok ] yard %s can no longer enter yard %s\n", grant.fromName, to.YardName)
-		default:
+		if !revoke {
 			fmt.Fprintf(out, "  [ ok ] yard %s can enter yard %s; in yard %s run: ssh %s\n", grant.fromName, to.YardName, grant.fromName, to.SSHHost)
+			if grant.lines.Unmarked {
+				fmt.Fprintf(out, "  [warn] %s\n", unmanagedAccess["add"])
+			}
+			return
 		}
-		if grant.lines.Unmarked {
-			fmt.Fprintf(out, "  [warn] %s\n", unmanagedAccess[request.Verb])
+		if open, _ := grant.openPort(grant.policy); len(open) == 0 {
+			fmt.Fprintf(out, "  [ ok ] yard %s can no longer enter yard %s\n", grant.fromName, to.YardName)
+		} else if grant.fromPower.running {
+			fmt.Fprintf(out, "  [ ok ] the line and the key of yard %s for yard %s are removed\n", grant.fromName, to.YardName)
+		} else {
+			fmt.Fprintf(out, "  [ ok ] the line of yard %s in yard %s is removed\n", grant.fromName, to.YardName)
 		}
-		for _, text := range left {
+		for _, text := range grant.remains(grant.policy) {
 			fmt.Fprintf(out, "  [warn] %s\n", text)
 		}
 	}

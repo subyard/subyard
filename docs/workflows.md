@@ -236,7 +236,9 @@ that `ssh yard-web` works in `agents`; the result names the alias.
   pair and the network pair, and restarts `web`. A pair or link that existed before stays. A pair that
   `access add` created belongs to it until the revoke, also when you unlinked it and linked it again in
   between. If `agents` is stopped or gone, the command still removes the line and says what stays behind.
-  If an error keeps something in place, the command does the rest and fails; repeat it after the repair.
+  If an error keeps something in place, the command does the rest, names what stays and fails; repeat it
+  after the repair. The result says that `agents` can no longer enter only when port 22 is closed to it.
+  Otherwise it says why the port stays open and how to close it.
 
 What `web` can do with this access is in the [security notes](security.md#access-between-yards).
 

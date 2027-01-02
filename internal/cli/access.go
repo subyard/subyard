@@ -258,7 +258,7 @@ func (prepared *preparedCommand) prepareAccess(ctx context.Context, _ *setup.Dra
 // terminal shows it in the plan's desired state and, with --yes too, in the result.
 var unmanagedAccess = map[string]string{
 	"add":    "a line added by hand also admits this key, with its own limits",
-	"revoke": "the same key KEEPS access through a line added by hand in ~/.ssh/authorized_keys in the yard",
+	"revoke": "the computer KEEPS access through a line added by hand in ~/.ssh/authorized_keys in the yard",
 }
 
 func accessStep(yard domain.Context, request grammar.Access, key yardaccess.Key, source string, change yardaccess.Change) domain.OperationStep {
