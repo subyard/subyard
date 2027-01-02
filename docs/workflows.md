@@ -192,6 +192,57 @@ from the other computer to the owner host.
   rollback but cannot list, revoke or renew them.
 - A yard that runs the test VM service admits only its owner's key.
 
+## A service in its own yard
+
+Agents in one yard can build and run a service in another yard of the same host. They log in there
+with plain `ssh`, and the service's yard gets no way back. Here the agents work in the yard `agents`
+and the service runs in `web`:
+
+```bash
+yard network isolation on
+yard -Y web init
+yard -Y web start
+yard -Y web access add --from-yard agents
+```
+
+Isolation restarts the running yards. Without it every yard can connect to every other one, so the
+last command refuses. It shows one plan: a key pair made inside `agents`, the
+[network pair](control-plane.md#yard-network-policy) `agents -> web tcp/22`, which restarts `web`, one
+line in `web`'s `authorized_keys`, and the SSH alias in `agents`. It ends with a test login. After
+that `ssh yard-web` works in `agents`; the result names the alias.
+
+- **When to use a VM.** A container shares the host's kernel. Give a service that the internet reaches
+  its own kernel: before the first `init`, write `~/.config/subyard/yards/web/config.env`
+  (directory mode 0700, file mode 0600):
+
+  ```bash
+  YARD_KIND=vm
+  SSH_PORT=2232
+  LIMITS_CPU=2
+  LIMITS_MEMORY=4GiB
+  YARD_TEMPLATE=''
+  ENVIRONMENT_PROFILES=''
+  CODING_TOOL_INTEGRATIONS=''
+  ```
+
+- **View the service from `agents`.** The grant forwards no ports. Run `ssh yard-web curl -s http://127.0.0.1:8080`,
+  or open one more port with `yard network link agents web --port tcp/8080`.
+- **Reach it from the internet.** Start an outbound tunnel inside `web`, such as `cloudflared` or an SSH
+  tunnel to your own server. The host opens no port, and the tunnel's credential stays in `web`.
+- **Check and repair.** `yard -Y web access list` shows the access as `active`, `stale` (that yard is gone, or its
+  address or pair changed) or `changed` (the line was edited). Repeat `access add` after you recreated
+  either yard; until then the login fails. Without changes it neither asks nor restarts anything.
+- **Take everything back.** `yard -Y web access revoke --from-yard agents` removes the line, the alias, the key
+  pair and the network pair, and restarts `web`. A pair or link that existed before stays. A pair that
+  `access add` created belongs to it until the revoke, also when you unlinked it and linked it again in
+  between. If `agents` is stopped or gone, the command still removes the line and says what stays behind.
+  If an error keeps something in place, the command does the rest, names what stays and fails; repeat it
+  after the repair. The result lists what was removed and says whether the network policy still opens port
+  22 of `web` to `agents`, and why; `yard network status` shows the links and pairs. If `agents` is not
+  registered on this host, the command removes only the line in `web`.
+
+What `web` can do with this access is in the [security notes](security.md#access-between-yards).
+
 ## Product environments and shared staging
 
 A yard can host agents, their project checkouts, and shared environments for the services they

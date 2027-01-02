@@ -11,19 +11,27 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
-// Both scripts run as the developer, never as root: whatever the guest puts in
-// place of a path, they reach only what the developer can reach anyway.
+// The scripts for a developer's files run as the developer, never as root:
+// whatever the guest puts in place of a path, they reach only what the
+// developer can reach anyway.
 const (
 	exitLink = 40 + iota
 	exitForeign
 	exitAbsent
 	exitChanged
 
-	locate = `
+	// A directory without search permission hides its files, which is not
+	// the same as having none.
+	locateDir = `
 home="$(getent passwd "$(id -u)" | cut -d: -f6)"
-dir="$home/.ssh"; file="$dir/authorized_keys"
-if [ -L "$dir" ] || [ -L "$file" ]; then exit 40; fi
-if [ -e "$dir" ]; then { [ -d "$dir" ] && [ -O "$dir" ]; } || exit 41; fi
+dir="$home/.ssh"
+[ -x "$home" ] || exit 41
+if [ -L "$dir" ]; then exit 40; fi
+if [ -e "$dir" ]; then { [ -d "$dir" ] && [ -O "$dir" ] && [ -x "$dir" ]; } || exit 41; fi
+`
+	locate = locateDir + `
+file="$dir/authorized_keys"
+if [ -L "$file" ]; then exit 40; fi
 if [ -e "$file" ]; then { [ -f "$file" ] && [ -O "$file" ]; } || exit 41; fi
 `
 	readScript = locate + `
@@ -35,7 +43,8 @@ head -c "$1" -- "$file"`
 	writeScript = locate + `
 umask 077
 [ -d "$dir" ] || mkdir -- "$dir"
-next="$dir/.authorized_keys.subyard-access"
+` + replaceFile
+	replaceFile = `next="$dir/.$(basename -- "$file").subyard-access"
 sum() { sha256sum < "$1" | cut -d" " -f1; }
 rm -f -- "$next"
 trap 'rm -f -- "$next"' EXIT
@@ -48,13 +57,21 @@ now=absent
 mv -fT -- "$next" "$file"`
 )
 
-func run(ctx context.Context, executor ports.InstanceExecutor, yard domain.Context, stdin []byte, script string, arguments ...string) ([]byte, error) {
+// runAs runs a script in the yard as user, or as root without one.
+func runAs(ctx context.Context, executor ports.InstanceExecutor, yard domain.Context, user string, stdin []byte, script string, arguments ...string) (ports.InstanceExecResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	result, err := executor.Exec(ctx, yard.IncusProject, yard.YardInstanceName, ports.InstanceExecRequest{
-		Command: append([]string{"/usr/sbin/runuser", "-u", yard.DevUser, "--", "sh", "-eu", "-c", script, "sh"}, arguments...),
-		Stdin:   stdin, MaxOutput: maxFileBytes + 1,
+	command := append([]string{"sh", "-eu", "-c", script, "sh"}, arguments...)
+	if user != "" {
+		command = append([]string{"/usr/sbin/runuser", "-u", user, "--"}, command...)
+	}
+	return executor.Exec(ctx, yard.IncusProject, yard.YardInstanceName, ports.InstanceExecRequest{
+		Command: command, Stdin: stdin, MaxOutput: maxFileBytes + 1,
 	})
+}
+
+func run(ctx context.Context, executor ports.InstanceExecutor, yard domain.Context, stdin []byte, script string, arguments ...string) ([]byte, error) {
+	result, err := runAs(ctx, executor, yard, yard.DevUser, stdin, script, arguments...)
 	switch result.ExitCode {
 	case 0:
 		if err != nil {
@@ -64,7 +81,7 @@ func run(ctx context.Context, executor ports.InstanceExecutor, yard domain.Conte
 	case exitLink:
 		return nil, errors.New("the yard's ~/.ssh or authorized_keys is a symbolic link, which is not followed; replace it with the file itself")
 	case exitForeign:
-		return nil, errors.New("the yard's ~/.ssh or authorized_keys is not a plain directory and file of the developer account")
+		return nil, errors.New("the yard's ~/.ssh or authorized_keys is not a plain directory and file that the developer account owns and can open")
 	case exitChanged:
 		return nil, domain.ErrPlanStale
 	}

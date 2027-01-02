@@ -280,6 +280,8 @@ func TestGuestFile(t *testing.T) {
 		"linked directory": func(ssh, _, target string) error {
 			return errors.Join(os.Mkdir(target, 0o700), os.Symlink(target, ssh))
 		},
+		"hidden directory": func(ssh, _, _ string) error { return os.Mkdir(ssh, 0) },
+		"hidden home":      func(ssh, _, _ string) error { return os.Chmod(filepath.Dir(ssh), 0) },
 		"named pipe": func(ssh, path, _ string) error {
 			return errors.Join(os.Mkdir(ssh, 0o700), syscall.Mkfifo(path, 0o600))
 		},

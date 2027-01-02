@@ -30,6 +30,16 @@ func NewCoreActionRegistry() (*domain.ActionRegistry, error) {
 			Recovery: domain.RecoveryReversible,
 		},
 		{
+			Action: "access.add-yard", Summary: "Let another yard of this host into the yard", Effect: domain.ActionMutation,
+			Impacts:  []domain.ActionImpact{domain.ImpactLocalMetadata, domain.ImpactAccess, domain.ImpactTrust, domain.ImpactYardRuntime},
+			Recovery: domain.RecoveryReversible,
+		},
+		{
+			Action: "access.revoke-yard", Summary: "Take back another yard's access to the yard", Effect: domain.ActionMutation,
+			Impacts:  []domain.ActionImpact{domain.ImpactLocalMetadata, domain.ImpactAccess, domain.ImpactYardRuntime},
+			Recovery: domain.RecoveryReversible,
+		},
+		{
 			Action: "ssh-agent.status", Summary: "Inspect temporary SSH-key access", Effect: domain.ActionRead,
 			Recovery: domain.RecoveryNotNeeded,
 		},

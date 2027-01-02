@@ -649,7 +649,11 @@ bare public key without options; LABEL has 1-64 letters, digits, `.`, `_`, `-` o
 `@`. `status` is `active`, `stale` (the owner's bridge address changed, so the key
 does not work until `init` runs) or `changed` (someone edited the line in the yard).
 `otherKeys` counts authorized keys that are not managed here, without the owner's
-own; `omitted` counts managed lines beyond the listed 1024. The guest can edit the
+own; `omitted` counts managed lines beyond the listed 1024. With the capability
+`yard-access-from-yard-v1`, `yards` lists the yards of the same host that
+`access add --from-yard YARD` let in, which also is plannable then, as is
+`access revoke --from-yard YARD`. YARD names a yard of the owner host. Here `stale`
+means that the yard is gone, or its address or network pair changed. The guest can edit the
 file, so treat labels as untrusted text. The query fails with
 `incus_disconnected` when Incus cannot be read, `session_yard_unavailable` when the
 yard is missing, stopped or has no bridge address, `session_ssh_unavailable` when
@@ -775,7 +779,7 @@ frames; matching `.frame` files contain their production-encoded frames. The
 `request-plan-*` fixtures are the `operation.plan` invocation forms clients send
 (lifecycle, init with and without a bootstrap profile, provision, `config set`
 with and without `--pull`, `config unset`, `config sync`, also with `--set-aside`, `keys sync`, `ssh-agent lock`, `access add` and
-`revoke`, and `host add`, `remove`, `repair` and `rename`; `clone`, `remove`, `update`, `migrate`, `cleanup`, `teardown` and
+`revoke`, both also with `--from-yard`, and `host add`, `remove`, `repair` and `rename`; `clone`, `remove`, `update`, `migrate`, `cleanup`, `teardown` and
 `integration enable` and `disable`; and a resource verb, on a synthetic resource
 `demo`). Host-free tests require the current
 fixtures and those from the latest released revision to reach operation

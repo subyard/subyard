@@ -72,6 +72,15 @@ var rpcPlanRequestSessions = map[string]func(*testing.T) *rpcHandler{
 		fixture, _ := newResourceExactFixture(t)
 		return rpcFixtureSession(t, fixture, Options{})
 	},
+	"request-plan-access-add-from-yard": func(t *testing.T) *rpcHandler {
+		fixture := newGrantFixture(t)
+		return rpcFixtureSession(t, fixture.cliFixture, fixture.options())
+	},
+	"request-plan-access-revoke-from-yard": func(t *testing.T) *rpcHandler {
+		fixture := newGrantFixture(t)
+		fixture.must(add, "--from-yard", "agents", yes)
+		return rpcFixtureSession(t, fixture.cliFixture, fixture.options())
+	},
 	"request-plan-clone":               rpcRunningYardSession,
 	"request-plan-remove":              rpcRunningYardSession,
 	"request-plan-cleanup":             rpcRunningYardSession,

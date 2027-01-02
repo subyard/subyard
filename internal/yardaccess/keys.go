@@ -129,6 +129,8 @@ type line struct {
 	label string
 	// source is set only for a line this package could have written.
 	source string
+	// yard is the yard a line of the yard marker names.
+	yard *yardRef
 }
 
 func render(source, label string, key Key) string {
@@ -158,6 +160,7 @@ func (file File) lines(source string) []line {
 				string(bytes.TrimSuffix(raw, []byte("\n"))) == render(string(options[1]), parsed.label, key) {
 				parsed.source = string(options[1])
 			}
+			parsed.readYard(comment)
 		}
 		lines = append(lines, parsed)
 	}
@@ -206,7 +209,7 @@ func (file File) Entries(source, owner string) (entries []Entry, omitted, others
 			omitted++
 		case line.marked:
 			entries = append(entries, line.entry(source))
-		case line.key.Fingerprint != owner:
+		case line.yard == nil && line.key.Fingerprint != owner:
 			others++
 		}
 	}
@@ -227,7 +230,7 @@ type Change struct {
 func (file File) Without(fingerprint, source string) Change {
 	var change Change
 	for _, line := range file.lines(source) {
-		if line.key != nil && line.key.Fingerprint == fingerprint {
+		if line.key != nil && line.yard == nil && line.key.Fingerprint == fingerprint {
 			if line.marked {
 				change.Marked = append(change.Marked, line.entry(source))
 				continue
@@ -269,6 +272,9 @@ func (file File) Renewed(source string) Change {
 	}
 	return change
 }
+
+// Digest identifies the observed contents.
+func (file File) Digest() string { return file.digest() }
 
 func (file File) digest() string {
 	if !file.present {

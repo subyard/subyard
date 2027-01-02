@@ -1,5 +1,5 @@
 {
-  "revision": 7,
+  "revision": 8,
   "rpcVersion": 1,
   "capabilities": {
     "snapshot": {
@@ -312,6 +312,14 @@
     },
     "yard-access-v1": {
       "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "yard-access-from-yard-v1": {
+      "since": 8,
       "stability": "stable",
       "sessions": [
         "workspace"

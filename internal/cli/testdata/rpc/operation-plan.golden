@@ -187,28 +187,28 @@ invalid_params: delete needs a valid credential ID
 interactive_or_payload_command: credentials require dedicated owner-local transport
 
 === access
-invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+invalid_params: usage: access add --key <public key> --label <name> | add --from-yard <yard> | list [--json] | revoke <fingerprint> | revoke --from-yard <yard>
 
 === access add
-invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+invalid_params: usage: access add --key <public key> --label <name> | add --from-yard <yard> | list [--json] | revoke <fingerprint> | revoke --from-yard <yard>
 
 === access list
 plan_failed: inspect yard "default": get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory; this host's own SSH key for its yards is missing or damaged; run yard init
 
 === access revoke
-invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+invalid_params: usage: access add --key <public key> --label <name> | add --from-yard <yard> | list [--json] | revoke <fingerprint> | revoke --from-yard <yard>
 
 === {"exact":true} access
-invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+invalid_params: usage: access add --key <public key> --label <name> | add --from-yard <yard> | list [--json] | revoke <fingerprint> | revoke --from-yard <yard>
 
 === {"exact":true} access add
-invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+invalid_params: usage: access add --key <public key> --label <name> | add --from-yard <yard> | list [--json] | revoke <fingerprint> | revoke --from-yard <yard>
 
 === {"exact":true} access list
 plan_failed: inspect yard "default": get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory; this host's own SSH key for its yards is missing or damaged; run yard init
 
 === {"exact":true} access revoke
-invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+invalid_params: usage: access add --key <public key> --label <name> | add --from-yard <yard> | list [--json] | revoke <fingerprint> | revoke --from-yard <yard>
 
 === ssh-agent
 interactive_or_payload_command: ssh-agent

@@ -6,12 +6,14 @@ import (
 )
 
 // AccessUsage is the usage of the access command behind its name.
-const AccessUsage = "add --key <public key> --label <name> | list [--json] | revoke <fingerprint>"
+const AccessUsage = "add --key <public key> --label <name> | add --from-yard <yard> | list [--json] | revoke <fingerprint> | revoke --from-yard <yard>"
 
 // Access is an access invocation.
 type Access struct {
 	Verb, Key, Label, Fingerprint string
-	JSON                          bool
+	// FromYard is another yard of the owner host, in place of a key.
+	FromYard string
+	JSON     bool
 }
 
 // ParseAccess reads the form of an access invocation; prepare checks its values.
@@ -24,11 +26,14 @@ func ParseAccess(arguments []string) (Access, error) {
 		case "--yes", "-y":
 		case "--json":
 			request.JSON = true
-		case "--key", "--label":
+		case "--key", "--label", "--from-yard":
 			index++
 			value := &request.Key
-			if argument == "--label" {
+			switch argument {
+			case "--label":
 				value = &request.Label
+			case "--from-yard":
+				value = &request.FromYard
 			}
 			if index == len(arguments) || arguments[index] == "" || *value != "" {
 				return request, usage
@@ -49,6 +54,10 @@ func ParseAccess(arguments []string) (Access, error) {
 	}
 	adds := request.Key != "" || request.Label != ""
 	switch {
+	case request.FromYard != "":
+		if request.Verb != "add" && request.Verb != "revoke" || adds || request.Fingerprint != "" || request.JSON {
+			return request, usage
+		}
 	case request.Verb == "add" && request.Key != "" && request.Label != "" && !request.JSON:
 	case request.Verb == "list" && !adds:
 	case request.Verb == "revoke" && request.Fingerprint != "" && !adds && !request.JSON:

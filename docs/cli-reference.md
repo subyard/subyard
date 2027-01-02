@@ -148,10 +148,10 @@ Profile consumer: github-app-key (global zone).
 
 ## access
 
-let other computers into the yard by SSH key, list them and take access back.
+let other computers or another yard of this host into the yard by SSH key, list them and take access back.
 
 ```text
-Usage: yard access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+Usage: yard access add --key <public key> --label <name> | add --from-yard <yard> | list [--json] | revoke <fingerprint> | revoke --from-yard <yard>
 ```
 
 ## ssh-agent
