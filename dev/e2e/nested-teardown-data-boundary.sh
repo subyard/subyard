@@ -810,7 +810,7 @@ for outer_path in /home/dev/.ssh /home/dev/.ssh/authorized_keys; do
   yard access list > "$STATE/foreign-owner.log" 2>&1 || access_rc=$?
   incus exec "$OUTER_INSTANCE" --project "$OUTER_PROJECT" -- chown dev "$outer_path"
   [ "$access_rc" -ne 0 ] || die "access accepted another owner of $outer_path"
-  grep -F 'is not a plain directory and file of the developer account' "$STATE/foreign-owner.log" >/dev/null \
+  grep -F 'is not a plain directory and file that the developer account owns' "$STATE/foreign-owner.log" >/dev/null \
     || { tail -n 20 "$STATE/foreign-owner.log" >&2; die "access did not name the foreign owner of $outer_path"; }
 done
 yard access list > /dev/null || die 'access did not recover after the owner was restored'
