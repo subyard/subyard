@@ -72,8 +72,7 @@ func (runtime Runtime) InspectYardAdoption(ctx context.Context) (ports.Reconcile
 		metadata[adoptedContextKey] = before[adoptedContextKey]
 	}
 	for key, value := range before {
-		if key == domain.YardIDKey && domain.YardIDShape(value) {
-			// The additive stable yard ID marker is no ownership claim.
+		if domain.AdditiveProjectMarker(key, value) {
 			delete(state.ProjectConfig, key)
 			continue
 		}

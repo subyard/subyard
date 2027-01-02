@@ -56,7 +56,7 @@ func validateLegacyFullYard(loaded config.Loaded, installation uninstall.Install
 		return errors.New("legacy workload has no exact dedicated project and instance")
 	}
 	for name, value := range state.ProjectConfig {
-		if strings.HasPrefix(name, "user.subyard.") && !(name == domain.YardIDKey && domain.YardIDShape(value)) {
+		if strings.HasPrefix(name, "user.subyard.") && !domain.AdditiveProjectMarker(name, value) {
 			return errors.New("legacy project has conflicting or partial installation ownership")
 		}
 	}

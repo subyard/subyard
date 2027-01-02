@@ -24,11 +24,6 @@ import (
 )
 
 const (
-	// accessPairKey, with the source yard's ID, marks on the target's Incus
-	// project that access add created the pair, so a revoke may remove it. The
-	// pair and the project both outlive a recreated instance, and teardown
-	// removes both.
-	accessPairKey = "user.subyard.access_pair."
 	// yardLoginLimit covers the boot of a VM yard that the pair restarted.
 	yardLoginLimit = 3 * time.Minute
 )
@@ -105,7 +100,7 @@ func (grant *yardGrant) resolve(selector string, revoke bool) error {
 	if parsed.HostID != "" {
 		hostID, _, err := configsync.ResolveHostID(home, grant.to.Environment)
 		if otherHost = err != nil || parsed.HostID != hostID; otherHost && err == nil {
-			err = anotherHost(selector)
+			grant.fromName, err = selector, anotherHost(selector)
 		}
 		refusals = append(refusals, err)
 	}
@@ -217,7 +212,7 @@ func (grant *yardGrant) readMark(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("inspect yard %s: %w", to.YardName, err)
 	}
-	grant.marked = grant.fromID != "" && state.ProjectConfig[accessPairKey+grant.fromID] != ""
+	grant.marked = grant.fromID != "" && state.ProjectConfig[domain.AccessPairKey+grant.fromID] != ""
 	return nil
 }
 
@@ -228,7 +223,7 @@ func (grant *yardGrant) mark(ctx context.Context, value string) error {
 	if !ok {
 		return errors.New("Incus project config writer is unavailable")
 	}
-	return writer.SetProjectConfig(ctx, grant.to.Context.IncusProject, map[string]string{accessPairKey + grant.fromID: value})
+	return writer.SetProjectConfig(ctx, grant.to.Context.IncusProject, map[string]string{domain.AccessPairKey + grant.fromID: value})
 }
 
 // admission names what lets the source yard connect to the target's SSH port.
@@ -554,7 +549,7 @@ func (grant *yardGrant) replan(ctx context.Context) (yardnetwork.Plan, error) {
 	if err != nil {
 		return fresh, err
 	}
-	approved, key := *grant.network, accessPairKey+grant.fromID
+	approved, key := *grant.network, domain.AccessPairKey+grant.fromID
 	approved.Snapshot.Yards = slices.Clone(approved.Snapshot.Yards)
 	for index := range approved.Snapshot.Yards {
 		before := &approved.Snapshot.Yards[index]

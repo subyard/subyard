@@ -71,6 +71,10 @@ func TestLegacyFullYardRequiresEntireExactNativeScope(t *testing.T) {
 			s.State.ProjectConfig[domain.YardIDKey] = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
 			s.State.Instance.Config[domain.YardIDKey] = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
 		}},
+		{"accepted: mark of an access pair", func(s *uninstall.TeardownSnapshot) {
+			s.State.ProjectConfig[domain.AccessPairKey+"0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"] = "true"
+		}},
+		{"malformed mark of an access pair", func(s *uninstall.TeardownSnapshot) { s.State.ProjectConfig[domain.AccessPairKey+"demo"] = "true" }},
 		{"malformed project yard ID", func(s *uninstall.TeardownSnapshot) { s.State.ProjectConfig[domain.YardIDKey] = "demo" }},
 		{"changed proxy binding", func(s *uninstall.TeardownSnapshot) { s.State.Instance.Devices["ssh"]["bind"] = "instance" }},
 		{"changed KVM target", func(s *uninstall.TeardownSnapshot) { s.State.Instance.Devices["kvm"]["path"] = "/foreign/device" }},

@@ -1344,6 +1344,33 @@ func TestYardAdoptionAcceptsOnlyProcessLabelsInStampedContext(t *testing.T) {
 	}
 }
 
+// Markers that claim no ownership stay and do not stop the adoption of an older
+// yard, neither the first one nor a repeat.
+func TestYardAdoptionKeepsAdditiveProjectMarkers(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	program, execution, fake := adoptionFixture(t)
+	fake.Reconcile.ProjectConfig[domain.YardIDKey] = id
+	fake.Reconcile.ProjectConfig[domain.AccessPairKey+id] = "true"
+	for _, round := range []string{"first", "repeated"} {
+		if err := program.setup().PrepareAdoption(context.Background(), execution, setup.Request{Adopt: true}, true); err != nil {
+			t.Fatalf("%s adoption: %v", round, err)
+		}
+		if execution.Adoption != nil {
+			if err := execution.Adoption.Apply(context.Background(), program.setup(), execution); err != nil {
+				t.Fatalf("%s adoption: %v", round, err)
+			}
+			execution.Adoption = nil
+		}
+		if project := fake.Reconcile.ProjectConfig; project["user.subyard.installation"] != domain.AdoptedInstallation || project[domain.AccessPairKey+id] != "true" {
+			t.Fatalf("%s adoption left %v", round, project)
+		}
+	}
+	fake.Reconcile.ProjectConfig[domain.AccessPairKey+"foreign"] = "true"
+	if err := program.setup().PrepareAdoption(context.Background(), execution, setup.Request{Adopt: true}, true); err == nil {
+		t.Fatal("a malformed marker was accepted")
+	}
+}
+
 // The ownership binding a journal records must hold in every later process, for a
 // new adoption and for a project stamped by an earlier process as found.
 func TestRegisteredAdoptionBindingIsStableAcrossProcessLabels(t *testing.T) {

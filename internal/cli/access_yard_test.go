@@ -358,7 +358,7 @@ func (fixture *grantFixture) left() string {
 		found = append(found, pair.From+"->"+pair.To)
 	}
 	for key := range fixture.host.Snapshot.Yards[0].ProjectConfig {
-		if strings.HasPrefix(key, accessPairKey) {
+		if strings.HasPrefix(key, domain.AccessPairKey) {
 			found = append(found, "mark")
 		}
 	}
@@ -885,6 +885,9 @@ func TestYardAccessRefusals(t *testing.T) {
 	refuse("same yard", "default", "cannot be let into itself")
 	refuse("unknown yard", "nobody", "nobody is not registered")
 	refuse("another host", "elsewhere/agents", "another host")
+	if got := fixture.access("revoke", "--from-yard", "elsewhere/other", yes); got.Code == 0 || !strings.Contains(got.Stderr, "another host") || strings.Contains(got.Stderr, "yard other, which is not registered") {
+		t.Errorf("revoke for another host: code=%d %s", got.Code, got.Stderr)
+	}
 	off := false
 	fixture.change(yardnetwork.Change{Isolation: &off})
 	refuse("unknown yard without isolation", "nobody", "nobody is not registered", "yard network isolation on")
