@@ -83,6 +83,32 @@ class GitHubReadDeadline(ValueError):
     """The caller's read budget cannot accommodate another attempt."""
 
 
+class GitHubUnavailable(ValueError):
+    """GitHub gave no answer or a server error; a write may have taken effect."""
+
+
+def until_available(action):
+    """Repeat an action that continues from the state on GitHub while GitHub is unavailable."""
+    for delay in (5, 20, 60, None):
+        try:
+            return action()
+        except GitHubUnavailable as error:
+            if delay is None:
+                raise
+            print(f"{error}; trying again in {delay}s", flush=True)
+            time.sleep(delay)
+
+
+def request_failure(message, stderr, hint, show_reason=False):
+    """Return the error of a failed gh request: GitHub refused it, or did not serve it."""
+    status = re.search(r"HTTP ([0-9]{3})", stderr)
+    if status is None:
+        reason = "".join(filter(str.isprintable, stderr.strip().partition("\n")[0]))[:200] if show_reason else ""
+        return GitHubUnavailable(message + " without an answer from GitHub" + (": " + reason if reason else ""))
+    kind = GitHubUnavailable if status[1] == "429" or status[1].startswith("5") else ValueError
+    return kind(message + " HTTP " + status[1] + "; " + hint)
+
+
 class GitHub:
     def __init__(self, repository=REPOSITORY):
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
@@ -151,10 +177,9 @@ class GitHub:
         if result.returncode:
             if missing and "(HTTP 404)" in result.stderr:
                 return None
-            status = re.search(r"HTTP ([0-9]{3})", result.stderr)
-            diagnostic = " HTTP " + status[1] if status else ""
-            raise ValueError("GitHub API failed: " + method + " " + path + diagnostic +
-                             "; inspect workflow permissions (historical workflow changes may require Workflows:write), then retry; never change the pinned SHA")
+            raise request_failure("GitHub API failed: " + method + " " + path, result.stderr,
+                                  "inspect workflow permissions (historical workflow changes may require Workflows:write), then retry; never change the pinned SHA",
+                                  show_reason=True)
         return json.loads(result.stdout) if result.stdout.strip() else None
 
     def pages(self, path, key=None, retry_until=None):
@@ -177,9 +202,8 @@ class GitHub:
             if not result.returncode or attempt or not self._refresh_token(result):
                 break
         if result.returncode:
-            status = re.search(rb"HTTP ([0-9]{3})", result.stderr)
-            diagnostic = " HTTP " + status[1].decode() if status else ""
-            raise ValueError("GitHub download failed" + diagnostic + "; retry with retained candidate")
+            raise request_failure("GitHub download failed", result.stderr.decode(errors="replace"),
+                                  "retry with retained candidate")
 
     def upload(self, release_id, path):
         # gh api supports streaming the exact file body to the uploads endpoint.
@@ -188,7 +212,8 @@ class GitHub:
                                  "-H", "Content-Type: application/octet-stream", "--input", str(path)],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if result.returncode:
-            raise ValueError("asset upload unfinished; retry reconciles remote assets")
+            raise request_failure("asset upload unfinished", result.stderr.decode(errors="replace"),
+                                  "retry reconciles remote assets")
 
 
 def candidate_parts(candidate):
@@ -344,8 +369,10 @@ def main():
     if not signing_key.strip():
         raise ValueError("the secret RELEASE_SIGNING_KEY of the environment release is missing; nothing was changed on GitHub")
     key = release_keys((ROOT / RELEASE_KEYS).read_text())[0]
-    with tempfile.TemporaryDirectory(prefix="subyard-release-candidate-") as temporary:
-        identity = fetch(GitHub(), args.candidate, Path(temporary) / "prepared")
+    def prepared_identity():
+        with tempfile.TemporaryDirectory(prefix="subyard-release-candidate-") as temporary:
+            return fetch(GitHub(), args.candidate, Path(temporary) / "prepared")
+    identity = until_available(prepared_identity)
     # The owner approved the commit of this run, which the run page shows.
     if identity["commit"] != os.environ.get("GITHUB_SHA"):
         raise ValueError("the candidate is not built from the commit of this publication run")
