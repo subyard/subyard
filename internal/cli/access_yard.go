@@ -172,8 +172,8 @@ func (grant *yardGrant) orLeave(revoke bool, err error, stays string) error {
 		return err
 	}
 	text := strings.Join(strings.Fields(err.Error()), " ")
-	if len(text) > 200 {
-		end := 200
+	if len(text) > 160 {
+		end := 160
 		for !utf8.RuneStart(text[end]) {
 			end--
 		}
@@ -679,12 +679,8 @@ func (grant *yardGrant) observeRevoke(ctx context.Context) error {
 	}
 	if grant.marked && policyErr == nil && grant.service != nil {
 		if err := grant.observeUnpair(ctx); err != nil {
-			repair := "repeat the revoke after that is repaired"
-			if grant.unregistered {
-				repair = "run yard -Y " + grant.fromName + " init to register that yard again, then repeat the revoke"
-			}
 			grant.failed = true
-			_ = grant.orLeave(true, err, "the pair "+grant.fromName+" -> "+to.YardName+" tcp/22 stays; "+repair)
+			_ = grant.orLeave(true, err, unpairedText(grant.fromName, to.YardName, grant.unregistered))
 		}
 	}
 	if !grant.toPower.running && grant.network == nil {
@@ -698,6 +694,17 @@ func (grant *yardGrant) observeRevoke(ctx context.Context) error {
 		return fmt.Errorf("yard %s was not let into yard %s with access add; see yard -Y %s access list", grant.fromName, to.YardName, to.YardName)
 	}
 	return nil
+}
+
+// unpairedText says that the pair stays and how to get rid of it. The network
+// planner changes no pair of an instance without a registration, and yard
+// migrate gives a registered one its ID back.
+func unpairedText(from, to string, unregistered bool) string {
+	repair := "repeat the revoke after that is repaired"
+	if unregistered {
+		repair = "put yards/" + from + "/config.env back in the Subyard configuration directory, run yard migrate and repeat the revoke"
+	}
+	return "the pair " + from + " -> " + to + " tcp/22 stays; " + repair
 }
 
 func (grant *yardGrant) observeUnpair(ctx context.Context) error {

@@ -586,7 +586,7 @@ func TestYardAccessRevokeWithoutTheSource(t *testing.T) {
 			if (got.Code != 0) != stays || strings.Contains(output, "[warn]") == stays || fixture.works() {
 				t.Errorf("code %d, the result does not say what stays:\n%s%s", got.Code, output, got.Stderr)
 			}
-			if stays && !strings.Contains(got.Stderr, "run yard -Y agents init") {
+			if stays && !strings.Contains(got.Stderr, "put yards/agents/config.env back") {
 				t.Errorf("the error names no repair: %s", got.Stderr)
 			}
 			if strings.Contains(left, "line") || strings.Contains(left, "->") != stays || strings.Contains(left, "mark") != stays ||
@@ -763,7 +763,7 @@ func TestYardAccessStepsFitTheirLimit(t *testing.T) {
 			YardName: strings.Repeat(letter, 63), DevUser: strings.Repeat("d", 32), SSHHost: strings.Repeat("s", 64)}}
 	}
 	grant := &yardGrant{to: yard("t"), from: yard("f"), fromName: strings.Repeat("f", 63), toID: grantIDs["default"], fromID: grantIDs["agents"]}
-	_ = grant.orLeave(true, errors.New(strings.Repeat("\u00e9", 2000)), "its key stays")
+	_ = grant.orLeave(true, errors.New(strings.Repeat("\u00e9", 2000)), unpairedText(grant.fromName, grant.to.Context.YardName, true))
 	entry := yardaccess.YardEntry{Yard: strings.Repeat(`"`, 64), Status: "active", Source: "255.255.255.255", Fingerprint: "SHA256:" + strings.Repeat("f", 43)}
 	grant.lines = yardaccess.YardChange{Yards: slices.Repeat([]yardaccess.YardEntry{entry}, 2000)}
 	grant.lines.Changed, grant.lines.Unmarked = true, true
